@@ -32,6 +32,20 @@ const same = (a, b) => Buffer.compare(a, b) === 0;
 
 const octets = (name) => wire().domain.octets(name);
 
+/** The labels of an owner that an RRSIG counts: not the root, and not a leading "*" (RFC 4034 3.1.3). */
+function counted(owner) {
+	const name = octets(owner);
+	return wire().domain.count(owner) - (name[0] === 1 && name[1] === 0x2a ? 1 : 0);
+}
+
+/**
+ * Was a set made from a wildcard? Its RRSIG counts fewer labels than the owner has.
+ * @param {string} owner
+ * @param {number} labels - the RRSIG's Labels field
+ * @returns {boolean}
+ */
+export const expanded = (owner, labels) => labels < counted(owner);
+
 /** The labels of a name in wire form, each with its length octet, without the root. */
 function labelsOf(name) {
 	const labels = [];
@@ -68,14 +82,13 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 	const labels = labelsOf(name);
 	const top = labelsOf(apex);
 	// The owner is the zone or below it, at a label edge.
-	if (top.length > labels.length || !top.every((label, i) => same(label, labels[labels.length - top.length + i]))) return bad;
+	if (!wire().domain.within(owner, zone)) return bad;
 	if (!same(octets(key.record.name), apex) || key.record.class !== signature.class || key.algorithm !== rrsig.algorithm || key.tag !== rrsig.keyTag) return { reason: "key" };
 
-	// RFC 4034 3.1.3: the root and a leading "*" are not counted. A wildcard above the zone is not this zone's.
-	const star = labels.length > 0 && labels[0].length === 2 && labels[0][1] === 0x2a;
-	const count = labels.length - (star ? 1 : 0);
+	// A wildcard above the zone is not this zone's.
+	const count = counted(owner);
 	if (rrsig.labels > count || rrsig.labels < top.length) return bad;
-	const wildcard = rrsig.labels < count;
+	const wildcard = expanded(owner, rrsig.labels);
 
 	// Serial number arithmetic (RFC 4034 3.1.5): "| 0" is the signed distance modulo 2^32.
 	const now = clock.wall();

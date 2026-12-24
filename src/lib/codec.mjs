@@ -36,7 +36,13 @@ const REQUIRED = [
 	"type.mnemonic",
 	"rdata.canonical",
 	"domain.octets",
-	"key.tag"
+	"key.tag",
+	"domain.within",
+	"domain.last",
+	"domain.count",
+	"domain.compare",
+	"domain.equal",
+	"base32.decode"
 ];
 
 /** The captured surface, or null before the first capture. */
