@@ -204,6 +204,24 @@ describe("what a referral teaches", () => {
 		}
 	});
 
+	it("P11d: reads no private glue from a public server that the list holds, inside or outside", () => {
+		const parts = { authorities: nameServers("ns.example.com."), additionals: [a("ns.example.com.", "10.0.30.5")] };
+		for (const lan of [true, false]) {
+			const world = createWorld({ list: ["0.0.0.0/0"] });
+			expect(glue(read(world, parts, { lan }))).toEqual([]);
+			expect(glue(read(world, parts, { server: PRIVATE, lan }))).toEqual(["ns.example.com. 10.0.30.5"]);
+		}
+	});
+
+	it("P11e: reads no private glue from a public server with the list missing, empty or with a bad entry", () => {
+		const parts = { authorities: nameServers("ns.example.com."), additionals: [a("ns.example.com.", "10.0.40.5")] };
+		for (const list of [null, [], ["bad"]]) {
+			const world = createWorld({ list });
+			expect(glue(read(world, parts)), String(list)).toEqual([]);
+			expect(glue(read(world, parts, { server: PRIVATE })), String(list)).toEqual(["ns.example.com. 10.0.40.5"]);
+		}
+	});
+
 	it("tells ranges the client's side for glue", () => {
 		const world = createWorld({ own: [{ address: "203.0.113.129", prefix: 25 }] });
 		const parts = { authorities: nameServers("ns.example.com."), additionals: [a("ns.example.com.", "203.0.113.130")] };
