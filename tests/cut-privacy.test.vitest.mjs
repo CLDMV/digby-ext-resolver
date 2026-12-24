@@ -169,8 +169,11 @@ function expected(made) {
 function run({ ranges, zoneRead } = {}) {
 	const wrong = [];
 	const cases = new Set();
+	const scenes = new Set();
 	for (let seed = 1; seed <= 300; seed++) {
 		const made = scene(seed);
+		// The functions are left out by JSON: what is left is what was made up.
+		scenes.add(JSON.stringify(made));
 		const world = createWorld({ seed, list: ["198.51.100.0/24"], own: OWN, ranges });
 		const reply = made.reply(made);
 		const server = { address: made.server.address, port: 53, origin: made.origin, route: null, from: null };
@@ -200,13 +203,15 @@ function run({ ranges, zoneRead } = {}) {
 		for (const each of made.additionals) cases.add(`${each.group} ${made.server.address} ${made.lan} ${below(each.host, made.zone)}`);
 		cases.add(`cut ${made.origin} ${made.lan} ${model.length > 0}`);
 	}
-	return { wrong, cases };
+	return { wrong, cases, scenes };
 }
 
 describe("a random run", () => {
 	it("keeps no host and no address against a condition of 5.4, over seeds 1 to 300", () => {
-		const { wrong, cases } = run();
-		console.log(`cut-privacy random run: seeds 1 to 300, ${cases.size} different cases`);
+		const { wrong, cases, scenes } = run();
+		console.log(`cut-privacy random run: seeds 1 to 300, ${scenes.size} different scenes, ${cases.size} different cases`);
+		// Each seed has to make a scene of its own, or the run covers less than it says.
+		expect(scenes.size).toBeGreaterThan(290);
 		expect(wrong).toEqual([]);
 		for (const group of ["public", "private", "list", "own", "never"]) {
 			for (const server of SERVERS) expect([...cases].some((each) => each.startsWith(`${group} ${server.address} `)), `${group} from ${server.address}`).toBe(true);

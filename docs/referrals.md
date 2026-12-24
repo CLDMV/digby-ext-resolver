@@ -10,9 +10,9 @@ A reply without an error whose name server records all belong to one name, below
 
 - The names of the new zone's name servers, at most 13 of them.
 - Their addresses ("glue"), only for a server whose name lies below the zone that was answering. A server for `com.` may say where `ns1.example.com.` is, not where `ns1.example.net.` is. At most 4 addresses of each kind for a name.
-- The DNSSEC records of the delegation, at most 32. Nothing has checked them at this point.
+- The DNSSEC records of the delegation, if there are no more than 32. With more, none are kept. Nothing has checked them at this point.
 
-Glue is kept as part of the referral and used to reach that zone. It is never remembered as the address of that host, so it can't answer a later question about the host.
+Glue is kept as part of the referral, for reaching that zone. It is never remembered as the address of that host, so it can't answer a later question about the host.
 
 ## Which addresses are followed
 

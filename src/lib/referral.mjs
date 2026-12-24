@@ -21,6 +21,16 @@
 import { wire } from "./codec.mjs";
 
 /**
+ * The records that say who a reply refers to: NS records of the authority section, class IN.
+ * @param {object} message a decoded reply
+ * @returns {object[]}
+ */
+export function delegation(message) {
+	const { constants } = wire();
+	return message.authorities.filter((record) => record.type === constants.type().NS && record.class === constants.class().IN);
+}
+
+/**
  * A referral is a NOERROR reply whose NS records in the authority section have one owner, strictly below `zone` and at or above
  * `name`. The AA bit isn't looked at: what it means for a server is for the one who reads the reply.
  * @param {object} message a decoded reply
@@ -30,7 +40,7 @@ import { wire } from "./codec.mjs";
 export function referral(message, { name, zone }) {
 	const { domain, constants } = wire();
 	if (message.rcode !== constants.rcode().NOERROR) return null;
-	const records = message.authorities.filter((record) => record.type === constants.type().NS && record.class === constants.class().IN);
+	const records = delegation(message);
 	if (new Set(records.map((record) => domain.key(record.name))).size !== 1) return null;
 	const owner = records[0].name;
 	return domain.within(owner, zone) && !domain.equal(owner, zone) && domain.within(name, owner) ? owner : null;

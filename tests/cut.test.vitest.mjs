@@ -221,6 +221,7 @@ describe("what a referral teaches", () => {
 			}),
 			{ name: "www.example.com.", zone, server: PUBLIC, lan: true }
 		);
+		expect(found.ds).not.toBeNull();
 		expect(found.ds.records.map((each) => `${each.name} ${each.type}`).sort()).toEqual(
 			owners.flatMap((owner) => [`${owner} ${types.NSEC3}`, `${owner} ${types.RRSIG}`]).sort()
 		);

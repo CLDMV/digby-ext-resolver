@@ -24,7 +24,7 @@
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import { kept } from "./origin.mjs";
-import { referral } from "./referral.mjs";
+import { delegation, referral } from "./referral.mjs";
 import { sets } from "./sets.mjs";
 import { still } from "./store.mjs";
 
@@ -128,13 +128,10 @@ export function createCuts({ ranges, clock, random }) {
 	function read(message, { name, zone, server, lan }) {
 		const owner = referral(message, { name, zone });
 		if (owner === null) return null;
-		const { domain, constants } = wire();
+		const { domain } = wire();
 		const cut = fold(owner);
-		const [nameServers] = sets(
-			message.authorities.filter(
-				(record) => record.type === constants.type().NS && record.class === constants.class().IN && domain.equal(record.name, cut)
-			)
-		);
+		// A referral's delegation has one owner: one set.
+		const [nameServers] = sets(delegation(message));
 		const targets = new Map(nameServers.records.map((record) => [domain.key(record.data.target), fold(record.data.target)]));
 		const hosts = shuffle([...targets.values()], random).slice(0, limits.lookup.names);
 		return {
