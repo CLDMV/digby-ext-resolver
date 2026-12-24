@@ -33,7 +33,10 @@ const REQUIRED = [
 	"rdata.encode",
 	"rdata.decode",
 	"rdata.parse",
-	"type.mnemonic"
+	"type.mnemonic",
+	"rdata.canonical",
+	"domain.octets",
+	"key.tag"
 ];
 
 /** The captured surface, or null before the first capture. */
