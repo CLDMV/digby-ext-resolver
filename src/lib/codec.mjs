@@ -33,7 +33,17 @@ const REQUIRED = [
 	"rdata.encode",
 	"rdata.decode",
 	"rdata.parse",
-	"type.mnemonic"
+	"type.mnemonic",
+	"domain.equal",
+	"domain.within",
+	"domain.last",
+	"domain.count",
+	"address.octets",
+	"address.standard",
+	"address.private",
+	"address.inner",
+	"address.range",
+	"address.holds"
 ];
 
 /** The captured surface, or null before the first capture. */

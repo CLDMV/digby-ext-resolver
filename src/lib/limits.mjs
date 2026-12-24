@@ -98,5 +98,7 @@ export const limits = freeze({
 		field: 16,
 		bytes: { small: 256, large: 384, edge: 64 },
 		key: 2048
-	}
+	},
+	// A referral. The most DS, NSEC, NSEC3 and RRSIG records kept with a cut, together.
+	referral: { records: 32 }
 });
