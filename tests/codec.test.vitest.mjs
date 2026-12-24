@@ -18,8 +18,9 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createSurface } from "./helpers/surface.mjs";
 
-/** The leaves this package calls, written out here: a surface lacking one of them must be refused. */
+/** The leaves of the first slice, written out here: a surface lacking one of them must be refused. */
 const LEAVES = [
 	"decode",
 	"encode",
@@ -38,18 +39,7 @@ const LEAVES = [
 ];
 
 /** A surface with every leaf but `without`, and `replace` put where the leaf named `at` belongs. */
-function surface({ without, at, replace } = {}) {
-	const root = {};
-	for (const leaf of LEAVES) {
-		if (leaf === without) continue;
-		const parts = leaf.split(".");
-		const last = parts.pop();
-		let node = root;
-		for (const part of parts) node = node[part] ??= {};
-		node[last] = leaf === at ? replace : () => {};
-	}
-	return root;
-}
+const surface = ({ without, at, replace } = {}) => createSurface({ leaves: LEAVES, without, put: at ? { [at]: replace } : {} });
 
 function caught(fn) {
 	try {

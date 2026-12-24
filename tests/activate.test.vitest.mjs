@@ -36,22 +36,12 @@ vi.mock("@cldmv/rummage/storage", () => ({
 }));
 
 import { activate } from "../src/api/resolver/resolver.mjs";
+import { createSurface } from "./helpers/surface.mjs";
 
 const context = () => ({ storage: {}, extId: "digby.resolver" });
 
 /** A surface with every leaf the package calls, `errors.is` answering as given. */
-function surface(is = () => false) {
-	const leaf = () => {};
-	return {
-		decode: leaf,
-		encode: leaf,
-		errors: { is },
-		constants: { type: leaf, class: leaf, rcode: leaf, opcode: leaf, edns: { option: leaf } },
-		domain: { canonical: leaf, key: leaf },
-		rdata: { encode: leaf, decode: leaf, parse: leaf },
-		type: { mnemonic: leaf }
-	};
-}
+const surface = (is = () => false) => createSurface({ leaves: ["rdata.parse"], put: { "errors.is": is } });
 
 function caught() {
 	try {
