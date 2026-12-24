@@ -295,6 +295,7 @@ describe("the families", () => {
 		for (let i = 0; i < 9; i++) world.servers.families.failed(call, six(1));
 		world.servers.families.answered(call, S);
 		for (const n of [2, 3, 4]) world.servers.families.failed(call, six(n));
+		await world.clock.run(0);
 		expect(state()).toBe("unknown");
 		world.servers.families.failed(call, six(5));
 		await world.clock.run(0);

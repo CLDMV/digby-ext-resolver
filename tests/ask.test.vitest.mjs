@@ -471,6 +471,7 @@ describe("a cut", () => {
 		serve(world, T, answer);
 		world.random.next(0);
 		await cut(world, world.call(), [S, T]);
+		world.random.next(0);
 		await cut(world, world.call(), [S, T]);
 		expect(asked(world)).toEqual([S.address, T.address, T.address]);
 		const alone = await cut(world, world.call(), [S]);
@@ -936,7 +937,7 @@ describe("what a failure says, and about whom", () => {
 		for (const way of ["servfail", "refused", "notimp", "garbage"]) {
 			const world = createWorld();
 			serve(world, F, (query) => (labelled(query, "broken") ? ways[way](query) : answer(query)));
-			expect((await asks(world, [F], "broken")).error?.code, way).toBe("failed");
+			expect([(await asks(world, [F], "broken")).error?.code, notes(world)], way).toEqual(["failed", []]);
 			expect((await asks(world, [F], "good")).value?.server, way).toBe(F);
 			expect([notes(world), held(world, F)], way).toEqual([[], null]);
 		}
