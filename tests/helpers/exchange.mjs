@@ -27,9 +27,9 @@
 
 import { SocketAddress, isIP } from "node:net";
 
-const ENTRIES = ["recursion", "forward"];
+const ENTRIES = ["recursion", "forward", "forward.any"];
 /** Every code of section 3.4 but `timeout`, which only the clock makes. */
-const CODES = ["unreachable", "limit", "read-only", "denied", "aborted"];
+const CODES = ["unreachable", "limit", "read-only", "denied", "aborted", "closed"];
 
 const copy = (bytes) => new Uint8Array(bytes);
 
