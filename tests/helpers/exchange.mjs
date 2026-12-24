@@ -20,7 +20,12 @@
  * Rules are per address and port. `answer` is per transport; `silent`, `refuse` and `fail` cover both, the last one set counting.
  * `forge` is for UDP only. An exchange to an address with no rule for its transport rejects as `unreachable`. Every exchange is
  * in `calls`; `ended` is "answer", the rejection code, or "fault" when a test's own answer or forge function failed.
+ *
+ * A fault and a wrong call are mistakes, not the network's doing. The code under test could catch them like any rejection, so each
+ * also goes to `raise`, which by default leaves it unhandled: vitest then fails the run whatever the rows say.
  */
+
+import { SocketAddress, isIP } from "node:net";
 
 const ENTRIES = ["recursion", "forward"];
 /** Every code of section 3.4 but `timeout`, which only the clock makes. */
@@ -35,9 +40,23 @@ const copy = (bytes) => new Uint8Array(bytes);
  */
 function place(to) {
 	const at = typeof to === "string" ? { address: to, port: 53 } : to;
-	if (typeof at?.address !== "string" || at.address === "") throw new TypeError("exchange: the address must be a non-empty string");
+	if (typeof at?.address !== "string" || isIP(at.address) === 0) throw new TypeError(`exchange: ${at?.address} is not an IP address`);
 	if (!Number.isInteger(at.port) || at.port < 1 || at.port > 65535) throw new TypeError(`exchange: ${at.port} is not a port`);
 	return { address: at.address, port: at.port };
+}
+
+/**
+ * One form for each address, as rummage compares them: IPv6 in lower case and compressed, an IPv4-mapped one as its IPv4.
+ * @param {string} address
+ * @returns {string}
+ */
+function canonical(address) {
+	if (isIP(address) === 4) return address;
+	const [bare, zone] = address.split("%");
+	const short = new SocketAddress({ address: bare, family: "ipv6" }).address;
+	const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(short);
+	if (mapped !== null) return mapped[1];
+	return zone === undefined ? short : `${short}%${zone}`;
 }
 
 /** @param {unknown} bytes @returns {Uint8Array} a copy */
@@ -47,15 +66,16 @@ function own(bytes) {
 }
 
 /**
- * @param {{ clock: { now: () => number, timers: { set: Function, clear: Function } } }} options
+ * @param {{ clock: { now: () => number, timers: { set: Function, clear: Function } }, raise?: (err: unknown) => void }} options
+ *   `raise` gets every mistake of the test or of the code's call; only the rows about such mistakes pass one
  */
-export function createExchange({ clock } = {}) {
+export function createExchange({ clock, raise = (err) => void Promise.reject(err) } = {}) {
 	if (typeof clock?.now !== "function" || typeof clock.timers?.set !== "function") throw new TypeError("createExchange: a clock is needed");
 	const servers = new Map();
 	const holds = new Map();
 	const calls = [];
 
-	const keyOf = ({ address, port }) => `${address} ${port}`;
+	const keyOf = ({ address, port }) => `${canonical(address)} ${port}`;
 	const server = (to) => {
 		const key = keyOf(place(to));
 		if (!servers.has(key)) servers.set(key, { udp: null, tcp: null, state: null, delay: 0, forged: [] });
@@ -92,10 +112,11 @@ export function createExchange({ clock } = {}) {
 				finish(code);
 				const err = new Error(`exchange: ${code}`);
 				err.code = code;
-				err.mismatched = mismatched;
+				if (code === "timeout") err.mismatched = mismatched;
 				reject(err);
 			};
 			const fault = (err) => {
+				raise(err);
 				if (record.ended !== null) return;
 				finish("fault");
 				reject(err);
@@ -123,13 +144,15 @@ export function createExchange({ clock } = {}) {
 					if (record.ended !== null) return;
 					if (transport === "udp") {
 						// The socket is connected: a packet from anywhere else never arrives.
-						if (packet.from.address !== target.address || packet.from.port !== target.port) continue;
+						if (keyOf(packet.from) !== key) continue;
 						let accepted = false;
 						try {
 							accepted = match(copy(packet.data)) === true;
 						} catch {
 							accepted = false;
 						}
+						// match itself may have aborted the call.
+						if (record.ended !== null) return;
 						if (!accepted) {
 							mismatched++;
 							continue;
@@ -183,8 +206,16 @@ export function createExchange({ clock } = {}) {
 		});
 	}
 
-	const udp = (options) => exchange("udp", options);
-	const tcp = (options) => exchange("tcp", options);
+	const call = (transport, options) => {
+		try {
+			return exchange(transport, options);
+		} catch (err) {
+			raise(err);
+			throw err;
+		}
+	};
+	const udp = (options) => call("udp", options);
+	const tcp = (options) => call("tcp", options);
 	for (const [transport, fn] of [
 		["udp", udp],
 		["tcp", tcp]
@@ -231,7 +262,7 @@ export function createExchange({ clock } = {}) {
 					if (holds.get(key) === hold) holds.delete(key);
 					for (const travel of hold.jobs.splice(0)) travel();
 				},
-				count: () => hold.members.filter((call) => call.ended === null).length
+				count: () => (hold.released ? 0 : hold.members.filter((member) => member.ended === null).length)
 			};
 		}
 	};

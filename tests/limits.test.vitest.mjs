@@ -45,12 +45,12 @@ describe("the limits", () => {
 		expect(all.map(([path]) => path).filter((path) => /[A-Z]/.test(path))).toEqual([]);
 	});
 
-	it("keep one exchange within what rummage allows", () => {
-		// rummage's planned longest timeouts: forward 1,500 and 500, recursion 2,000.
+	it("keep the exchanges in flight within what rummage allows", () => {
+		// rummage's planned limits on exchanges in flight, in all and to one address: forward 1,500 and 500, recursion 2,000 and 500.
 		expect(limits.exchange.total).toBeLessThanOrEqual(1500);
 		expect(limits.exchange.route).toBeLessThanOrEqual(500);
 		expect(limits.exchange.total).toBeLessThan(2000);
-		expect(limits.exchange.route).toBeLessThan(2000);
+		expect(limits.exchange.public).toBeLessThanOrEqual(500);
 	});
 
 	it("keep the address lookups inside a call's exchanges", () => {

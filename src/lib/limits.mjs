@@ -32,7 +32,8 @@ export const limits = freeze({
 	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50 },
 	// Finding a name server's address. Counts; `addresses` are for each family.
 	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4 },
-	// One exchange. `total`, `public` and `route` are in milliseconds, `mismatched` is a count.
+	// Counts. Exchanges in flight: `total` in all, `public` to one public address, `route` to one forward or stub address.
+	// `mismatched`: replies turned down in one exchange.
 	exchange: { total: 1500, public: 50, route: 400, mismatched: 3 },
 	// Octets.
 	edns: { size: 1232, large: 1452 },

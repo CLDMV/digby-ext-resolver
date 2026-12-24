@@ -97,6 +97,8 @@ describe("answers", () => {
 	});
 
 	it("fails a call whose answer function throws or returns no bytes", async () => {
+		const raised = [];
+		net = createExchange({ clock, raise: (err) => raised.push(err) });
 		const broken = new Error("the test's own");
 		net.udp.answer(PUBLIC, () => {
 			throw broken;
@@ -106,6 +108,43 @@ describe("answers", () => {
 		await expect(udp()).rejects.toThrow(TypeError);
 		expect(net.calls.map((call) => call.ended)).toEqual(["fault", "fault"]);
 		expect(clock.pending()).toBe(0);
+		expect(raised).toHaveLength(2);
+		expect(raised[0]).toBe(broken);
+	});
+
+	it("raises an answer function's error after the call has ended too", async () => {
+		const raised = [];
+		net = createExchange({ clock, raise: (err) => raised.push(err) });
+		let fail;
+		net.udp.answer(PUBLIC, () => new Promise((_, reject) => (fail = reject)));
+		const done = end(udp());
+		clock.advance(800);
+		expect(await done).toMatchObject({ code: "timeout" });
+		const broken = new Error("the test's own");
+		fail(broken);
+		await turn();
+		expect(raised).toHaveLength(1);
+		expect(raised[0]).toBe(broken);
+		expect(net.calls[0].ended).toBe("timeout");
+	});
+
+	it("leaves a fault unhandled by default, even when the code under test swallows it", async () => {
+		const broken = new Error("the test's own");
+		net.udp.answer(PUBLIC, () => {
+			throw broken;
+		});
+		const seen = [];
+		const note = (reason) => seen.push(reason);
+		// vitest leaves an unhandled rejection to a second listener.
+		process.on("unhandledRejection", note);
+		try {
+			await udp().catch(() => {});
+			await turn();
+		} finally {
+			process.off("unhandledRejection", note);
+		}
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toBe(broken);
 	});
 });
 
@@ -197,6 +236,15 @@ describe("what gets in", () => {
 		expect(await done).toEqual({ code: "timeout", mismatched: 1 });
 	});
 
+	it("takes two spellings of one address for the same server", async () => {
+		net.udp.answer("2001:DB8:0:0::1", () => bytes(9));
+		net.forge("2001:db8::1", bytes(6), "2001:0db8::0001");
+		const match = (data) => data[0] === 9;
+		expect(await udp({ to: { address: "2001:db8::1", port: 53 }, match })).toMatchObject({ data: bytes(9), mismatched: 1 });
+		expect((await udp({ to: { address: `::ffff:${PUBLIC}`, port: 53 } })).data).toEqual(bytes(9));
+		expect(net.calls.map((call) => call.to.address)).toEqual(["2001:db8::1", `::ffff:${PUBLIC}`]);
+	});
+
 	it("builds a forged packet from the data sent", async () => {
 		net.forge(PUBLIC, (data) => bytes(...data, 4), PUBLIC);
 		expect((await udp()).data).toEqual(bytes(1, 2, 4));
@@ -242,6 +290,17 @@ describe("time, abort and the end of a call", () => {
 		expect(await done).toMatchObject({ code: "aborted" });
 		expect(clock.pending()).toBe(0);
 		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+	});
+
+	it("ends as aborted when match itself aborts the call", async () => {
+		net.udp.answer(PUBLIC, () => bytes(9));
+		const controller = new AbortController();
+		const match = () => {
+			controller.abort();
+			return true;
+		};
+		expect(await end(udp({ signal: controller.signal, match }))).toMatchObject({ code: "aborted" });
+		expect(net.calls[0].ended).toBe("aborted");
 	});
 
 	it("changes nothing when the signal aborts after the answer", async () => {
@@ -382,6 +441,7 @@ describe("hold", () => {
 		await turn();
 		expect([result, hold.count()]).toEqual([null, 1]);
 		hold.release();
+		expect(hold.count()).toBe(0);
 		await done;
 		expect([result.data, hold.count()]).toEqual([bytes(9), 0]);
 	});
@@ -412,7 +472,13 @@ describe("hold", () => {
 	});
 });
 
-describe("a wrong call throws at once", () => {
+describe("a wrong call throws at once and is raised", () => {
+	let raised;
+	beforeEach(() => {
+		raised = [];
+		net = createExchange({ clock, raise: (err) => raised.push(err) });
+	});
+
 	it.each([
 		["no timeout", { timeout: undefined }],
 		["a timeout of 0", { timeout: 0 }],
@@ -420,6 +486,7 @@ describe("a wrong call throws at once", () => {
 		["data that isn't bytes", { data: "text" }],
 		["no `to`", { to: undefined }],
 		["a string for `to`", { to: PUBLIC }],
+		["a host name", { to: { address: "ns1.example.com", port: 53 } }],
 		["no port", { to: { address: PUBLIC } }],
 		["port 0", { to: { address: PUBLIC, port: 0 } }],
 		["port 65536", { to: { address: PUBLIC, port: 65536 } }],
@@ -427,11 +494,13 @@ describe("a wrong call throws at once", () => {
 	])("%s", (_, over) => {
 		expect(() => udp(over)).toThrow(TypeError);
 		expect(() => tcp(over)).toThrow(TypeError);
+		expect(raised.map((err) => err instanceof TypeError)).toEqual([true, true]);
 		expect(net.calls).toEqual([]);
 	});
 
 	it("udp without match", () => {
 		expect(() => net.udp(options())).toThrow(TypeError);
+		expect(raised).toHaveLength(1);
 		expect(net.calls).toEqual([]);
 	});
 });

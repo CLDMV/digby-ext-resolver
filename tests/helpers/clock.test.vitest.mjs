@@ -97,6 +97,20 @@ describe("the fake clock", () => {
 		expect(fired).toBe(true);
 	});
 
+	it("run waits for work outside the clock before the next timer fires", async () => {
+		const clock = createClock({ now: 0 });
+		const order = [];
+		const pause = () => clock.work(new Promise((resolve) => setImmediate(resolve)));
+		const hashing = (async () => {
+			for (let i = 0; i < 5; i++) await pause();
+			order.push(`done at ${clock.now()}`);
+		})();
+		clock.timers.set(() => order.push("timer"), 10);
+		await clock.run(20);
+		await hashing;
+		expect(order).toEqual(["done at 0", "timer"]);
+	});
+
 	it("run leaves a timer beyond the target waiting", async () => {
 		const clock = createClock({ now: 0 });
 		clock.timers.set(() => {}, 100);
