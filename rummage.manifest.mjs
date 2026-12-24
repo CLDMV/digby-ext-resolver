@@ -41,5 +41,8 @@
 
 export default {
 	protocol: { version: "1.0" },
-	i18n: { prefix: "resolver" }
+	i18n: { prefix: "resolver" },
+	// The DNS wire codec lives in the wire extension: the loader mounts and activates it before this one, and the root
+	// leaf's activate() captures self.wire.
+	requires: ["@cldmv/digby-ext-wire"]
 };

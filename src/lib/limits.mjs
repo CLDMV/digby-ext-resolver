@@ -1,0 +1,76 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: src/lib/limits.mjs
+ *	@Date: 2026-12-23T20:40:00-08:00 (1798087200)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T20:40:00-08:00 (1798087200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Every limit of the resolver, in one place. No other code in this package holds such a number.
+ */
+
+/**
+ * Freeze an object and everything in it.
+ * @param {object} value
+ * @returns {object} the same object
+ */
+function freeze(value) {
+	for (const child of Object.values(value)) if (child !== null && typeof child === "object") freeze(child);
+	return Object.freeze(value);
+}
+
+export const limits = freeze({
+	// One call. Counts; `margin` is in milliseconds; `steps` are on top of the name's labels.
+	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50 },
+	// Finding a name server's address. Counts; `addresses` are for each family.
+	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4 },
+	// One exchange. `total`, `public` and `route` are in milliseconds, `mismatched` is a count.
+	exchange: { total: 1500, public: 50, route: 400, mismatched: 3 },
+	// Octets.
+	edns: { size: 1232, large: 1452 },
+	// Milliseconds.
+	wait: { first: 800, least: 200 },
+	// Choosing a server. `spread` and `unknown` are in milliseconds, `other` is a percentage.
+	choice: { spread: 100, unknown: 200, other: 5 },
+	// How long something is left alone. Milliseconds.
+	rest: {
+		server: { first: 60_000, most: 300_000 },
+		lame: 60_000,
+		cut: { first: 5_000, most: 300_000 },
+		root: 5_000,
+		keys: { first: 5_000, most: 300_000 },
+		note: 3_600_000,
+		family: { first: 300_000, most: 3_600_000 },
+		gap: 10_000
+	},
+	// How long something is kept. Seconds, like a TTL.
+	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
+	// QNAME minimisation. Counts of labels and steps.
+	minimise: { single: 4, most: 10 },
+	// DNSSEC checking. Counts; `tolerance` is in seconds.
+	check: {
+		signatures: 100,
+		failed: 16,
+		together: 2,
+		set: 8,
+		tag: 4,
+		keys: 32,
+		parents: 8,
+		rounds: 2_000,
+		iterations: 50,
+		pause: 8,
+		tolerance: 300
+	},
+	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets.
+	rsa: { bits: { least: 1024, most: 4096 }, exponent: 4 },
+	// Entries in a lookup's trace.
+	trace: { steps: 200 }
+});

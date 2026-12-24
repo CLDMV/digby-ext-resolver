@@ -13,7 +13,36 @@
 
 ## What it does
 
-TODO: describe the user-facing behaviour and where it shows up in the shell.
+The extension is meant to answer DNS questions for Digby by walking down from the root servers, or by asking a forwarder, and to check the answers with DNSSEC. None of that is built yet: so far the package holds its limits, the seam to the DNS codec and the helpers its tests will use.
+
+It needs the wire extension (`@cldmv/digby-ext-wire`), which holds the DNS codec. The manifest requires it, and the boot is refused without it.
+
+## Tests without a network
+
+`tests/helpers/exchange.mjs` stands in for the network, on the fake clock of `tests/helpers/clock.mjs`. A test says what each server does, runs the code, and compares `net.calls` with what should have been sent.
+
+```js
+import { createClock } from "./helpers/clock.mjs";
+import { createExchange } from "./helpers/exchange.mjs";
+
+const clock = createClock();
+const net = createExchange({ clock });
+net.silent("203.0.113.5");
+net.udp.answer("198.51.100.7", (data) => Uint8Array.of(...data, 1));
+
+const ask = (address) =>
+	net.udp({ entry: "recursion", to: { address, port: 53 }, data: Uint8Array.of(9), timeout: 800, match: () => true });
+
+const lost = ask("203.0.113.5").catch((err) => err.code);
+await clock.run(800);
+await lost; // "timeout"
+(await ask("198.51.100.7")).data; // Uint8Array [9, 1]
+(await ask("198.51.100.8").catch((err) => err.code)); // "unreachable": no rule for it
+net.calls.map((call) => [call.to.address, call.ended]);
+// [["203.0.113.5", "timeout"], ["198.51.100.7", "answer"], ["198.51.100.8", "unreachable"]]
+```
+
+The other rules are `net.tcp.answer`, `net.refuse`, `net.fail`, `net.forge`, `net.delay` and `net.hold`; the file's own comments describe them.
 
 ## The sectional layout
 

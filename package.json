@@ -65,6 +65,9 @@
 		"generate:check": "rummage check",
 		"fix:headers": "fix-headers --config .configs/fix-headers.json"
 	},
+	"dependencies": {
+		"@cldmv/digby-ext-wire": "workspace:*"
+	},
 	"peerDependencies": {
 		"@cldmv/rummage": "^0.1.0"
 	},
