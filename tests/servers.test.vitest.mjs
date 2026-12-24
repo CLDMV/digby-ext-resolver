@@ -103,7 +103,7 @@ describe("a failed cut", () => {
 		world.servers.fail(inside, "in", "public");
 		world.servers.fail(outside, "out", "public");
 		world.servers.fail(inside, "route", "route#a");
-		world.servers.lame(inside, S, "in");
+		world.servers.lame.note(inside, S, "in");
 		const keys = () => entriesOf(world, "failed").map((entry) => entry.key).sort();
 		world.clock.advance(9_999);
 		world.servers.good(inside, own);
@@ -128,7 +128,7 @@ describe("a failed cut", () => {
 		world.clock.advance(1);
 		world.servers.fail(outside, "out", "public");
 		world.servers.fail(inside, "route", "route#a");
-		world.servers.lame(inside, S, "in");
+		world.servers.lame.note(inside, S, "in");
 		world.clock.advance(10_001);
 		world.servers.good(inside, S);
 		expect(entriesOf(world, "failed").map((entry) => entry.key).sort()).toEqual(["old", "route"]);

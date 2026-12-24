@@ -11,6 +11,8 @@ The resolver is meant to ask the servers of a zone one at a time until one gives
 
 How long a server is waited for follows from its earlier replies: 800 ms for one never asked, otherwise between 200 ms and 1.5 seconds.
 
+A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody: the server is not taken as silent, and the servers of its zone are not taken as failed. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
+
 ## Checks against forged replies
 
 Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. Forwarders and the servers of a forward zone are asked without this.
@@ -22,12 +24,12 @@ Every question goes out from a new port with a new number. Questions to name ser
 | three questions in a row get no answer | the server is asked last for 1 minute, then tried once; if it is still silent the time doubles, up to 5 minutes |
 | the port is closed or there is no route | the next server is asked; this never marks a server as down, because it can be forged |
 | the server refuses or doesn't serve the zone | it is left out for that zone for 1 minute |
-| no server of a zone gives a usable reply | questions that need the zone fail at once for 5 seconds, doubling up to 5 minutes (the root: always 5 seconds) |
+| no server of a zone gives a usable reply, each after a fair chance | questions that need the zone fail at once for 5 seconds, doubling up to 5 minutes (the root: always 5 seconds) |
 
 After an outage of more than 10 seconds, the first good reply from a public server clears what was noted about public servers during it.
 
 ## What is remembered
 
-Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. Nothing is kept about servers that depend on one of your own servers in any other way. A restart empties it all.
+Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
 
 A lookup that may leave no trace reads this and changes nothing.

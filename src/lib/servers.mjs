@@ -228,15 +228,16 @@ export function createServers({ clock, random, store, probe }) {
 			change(call, server, (held) => ({ ...held, mixed: true }));
 		},
 
-		lame(call, server, cut) {
-			side(call).put("lame", [...keyOf(server), cut], { origin: server.origin, value: true, ttl: rest.lame / 1000 });
-		},
-
-		unlame(call, server, cut) {
-			side(call).drop("lame", [...keyOf(server), cut], { origin: server.origin });
-		},
-
-		isLame: (call, server, cut) => side(call).get("lame", [...keyOf(server), cut], { origins: [server.origin] }) !== null,
+		/** A server that is of no use for one cut, for `rest.lame`. */
+		lame: Object.freeze({
+			note(call, server, cut) {
+				side(call).put("lame", [...keyOf(server), cut], { origin: server.origin, value: true, ttl: rest.lame / 1000 });
+			},
+			drop(call, server, cut) {
+				side(call).drop("lame", [...keyOf(server), cut], { origin: server.origin });
+			},
+			has: (call, server, cut) => side(call).get("lame", [...keyOf(server), cut], { origins: [server.origin] }) !== null
+		}),
 
 		resting(call, cut, origin) {
 			const held = failedEntry(call, cut, origin);

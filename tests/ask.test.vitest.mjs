@@ -622,6 +622,138 @@ describe("short names", () => {
 	});
 });
 
+describe("names and replies", () => {
+	it("rule 1: sends a capitalised name in lower case to a server noted as not keeping case", async () => {
+		const names = [];
+		const world = createWorld({ may: (asking) => names.push(asking.name) > 0 });
+		const capitals = "Somewhere.Example.com.";
+		serve(world, S, (query) => (nameOf(query) === NAME ? answer(query) : null));
+		await cut(world, world.call(), [S], { name: capitals });
+		expect(names).toEqual([capitals, NAME]);
+		const out = await cut(world, world.call(), [S], { name: capitals });
+		expect(out.value?.server).toBe(S);
+		expect(names).toEqual([capitals, NAME, NAME]);
+		expect(nameOf(world.exchange.calls[2].data)).toBe(NAME);
+	});
+
+	it("takes any record of the name as an answer to ANY", async () => {
+		const world = createWorld();
+		serve(world, S, answer);
+		const out = await one(world, world.call(), S, { type: types.ANY });
+		expect(out.value?.reply?.kind).toBe("answer");
+	});
+
+	it("W10: asks once without EDNS after NOTIMP and after BADVERS", async () => {
+		for (const rcode of [rcodes.NOTIMP, rcodes.BADVERS]) {
+			const world = createWorld();
+			serve(world, S, (query) => (decode(query).edns === null ? answer(query) : reply(query, { rcode })));
+			const out = await one(world, world.call(), S);
+			expect(out.value?.reply?.kind, `rcode ${rcode}`).toBe("answer");
+			expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false]);
+		}
+	});
+});
+
+describe("what counts for a family", () => {
+	const six = [1, 2, 3, 4, 5].map((n) => server(`2001:db8::${n}`));
+
+	it("rule 19: takes a reply as the family working, and silence or unreachable from five servers as resting", async () => {
+		for (const way of ["silent", "unreachable"]) {
+			const world = createWorld();
+			serve(world, S, answer);
+			await one(world, world.call(), S);
+			expect(world.servers.families.state()[4], way).toBe("works");
+			for (const to of six) {
+				if (way === "silent") serve(world, to, silent);
+				else world.exchange.refuse(to);
+				await one(world, world.call(), to);
+			}
+			expect(world.servers.families.state()[6], way).toBe("rests");
+		}
+	});
+
+	it("rule 18: counts a short name for no family, and calls nobody lame for its reply", async () => {
+		const world = createWorld();
+		serve(world, S, answer);
+		await one(world, world.call(), S, { short: true });
+		expect(world.servers.families.state()[4]).toBe("unknown");
+		await one(world, world.call(), S);
+		for (const to of six) {
+			serve(world, to, silent);
+			await one(world, world.call(), to, { short: true });
+		}
+		expect(world.servers.families.state()[6]).toBe("unknown");
+		serve(world, T, (query) => answer(query, { aa: false }));
+		expect((await one(world, world.call(), T, { short: true })).value).toEqual({ next: "lame" });
+		expect(entriesOf(world, "lame")).toEqual([]);
+	});
+});
+
+describe("a wait cut short by the end of the call", () => {
+	/** The server answers after 150 ms, the call has `time` left. */
+	const slow = (time) => {
+		const world = createWorld();
+		serve(world, S, answer);
+		world.exchange.delay(S, 150);
+		return { world, short: () => cut(world, world.call({ deadline: world.clock.now() + time }), [S]) };
+	};
+
+	it("notes nothing, and the next call with full time asks at once and gets the answer", async () => {
+		const { world, short } = slow(60);
+		expect((await short()).error?.code).toBe("timeout");
+		expect([held(world, S), entriesOf(world, "failed")]).toEqual([null, []]);
+		expect((await cut(world, world.call(), [S])).value?.server).toBe(S);
+		expect(world.exchange.calls.length).toBe(2);
+	});
+
+	it("puts no server down and fails no cut after three such calls", async () => {
+		const { world, short } = slow(60);
+		const codes = [];
+		for (let i = 0; i < 3; i++) codes.push((await short()).error?.code);
+		expect(codes).toEqual(["timeout", "timeout", "timeout"]);
+		expect([held(world, S), entriesOf(world, "failed")]).toEqual([null, []]);
+		expect((await cut(world, world.call({ lan: false }), [S])).value?.server).toBe(S);
+		expect((await cut(world, world.call(), [S])).value?.server).toBe(S);
+	});
+
+	it("notes nothing about a server it has no time to ask, and fails no cut", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		serve(world, T, answer);
+		world.random.next(0);
+		const out = await cut(world, world.call({ deadline: world.clock.now() + 820 }), [S, T]);
+		expect([out.error?.code, asked(world)]).toEqual(["timeout", [S.address]]);
+		expect([held(world, S).timeouts, held(world, T)]).toEqual([1, null]);
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
+	it("notes a silence after the full wait as before, though the call ends right after", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		const out = await cut(world, world.call({ deadline: world.clock.now() + 810 }), [S]);
+		expect([out.error?.code, world.exchange.calls.map((call) => call.timeout)]).toEqual(["timeout", [800]]);
+		expect([held(world, S)?.timeouts, entriesOf(world, "failed").length]).toEqual([1, 1]);
+	});
+
+	it("fails no cut when the wait over TCP was cut short", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => reply(query, { tc: true }), silent);
+		const out = await cut(world, world.call({ deadline: world.clock.now() + 150 }), [S]);
+		expect([out.error?.code, transports(world)]).toEqual(["timeout", ["udp", "tcp"]]);
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
+	it("takes no trial of a down server for a wait that is cut short", async () => {
+		const world = createWorld();
+		for (let i = 0; i < 3; i++) world.servers.silent(world.call(), S);
+		world.clock.advance(60_000);
+		serve(world, S, silent);
+		const before = held(world, S);
+		await one(world, world.call({ deadline: world.clock.now() + 60 }), S);
+		expect(held(world, S)).toEqual(before);
+	});
+});
+
 describe("letting go", () => {
 	const left = (world, signal) => [world.servers.status().running.total, world.clock.pending(), getEventListeners(signal, "abort").length];
 

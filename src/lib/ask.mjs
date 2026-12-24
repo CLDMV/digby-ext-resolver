@@ -104,7 +104,8 @@ function classify(message, question, cut, server) {
 	const nxdomain = message.rcode === wire().constants.rcode().NXDOMAIN;
 	const answered = message.answers.some((record) => {
 		const owner = key(record.name);
-		if (owner === name && (record.type === question.type || record.type === types.CNAME)) return true;
+		// ANY is answered by whatever the name has.
+		if (owner === name && (question.type === types.ANY || record.type === question.type || record.type === types.CNAME)) return true;
 		return record.type === types.DNAME && below(name, owner);
 	});
 	const usable = nxdomain || !answered ? "negative" : "answer";
@@ -157,8 +158,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 	/**
 	 * One exchange, or why there was none. Rejections of the whole call are thrown.
-	 * @returns {Promise<{ why?: string, data?: Uint8Array, packet?: Uint8Array, mixed?: boolean, mismatched: number, caseSeen: boolean,
-	 *   elapsed?: number }>}
+	 * @returns {Promise<{ why?: string, clipped?: boolean, data?: Uint8Array, packet?: Uint8Array, mixed?: boolean, mismatched: number,
+	 *   caseSeen: boolean, elapsed?: number }>}
 	 */
 	async function once(call, question, server, how) {
 		const { transport } = how;
@@ -204,8 +205,11 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		call.exchanges++;
 		call.repeats.set(repeat, repeats + 1);
-		const time = Math.min(servers.wait(call, server), left);
-		if (transport === "udp") servers.claim(call, server, time);
+		const full = servers.wait(call, server);
+		const time = Math.min(full, left);
+		// Less than the server would have had: if nothing comes, that says nothing about it.
+		const clipped = time < full;
+		if (transport === "udp" && !clipped) servers.claim(call, server, time);
 
 		let caseSeen = false;
 		const options = {
@@ -228,7 +232,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		} catch (err) {
 			switch (err?.code) {
 				case "timeout":
-					return { why: "timeout", mismatched: err.mismatched ?? 0, caseSeen, mixed };
+					return { why: "timeout", clipped, mismatched: err.mismatched ?? 0, caseSeen, mixed };
 				case "unreachable":
 				case "limit":
 				case "closed":
@@ -251,7 +255,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	/**
 	 * One question to one server, with what that takes: TCP after TC, mismatches or a changed case, once without EDNS, once in lower
 	 * case before an unsigned NXDOMAIN.
-	 * @returns {Promise<{ reply: object } | { next: string }>}
+	 * @returns {Promise<{ reply: object } | { next: string, clipped?: true }>} clipped: a timeout after less than the server's own wait
 	 */
 	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }) {
 		if (transport !== "udp" && transport !== "tcp") throw new TypeError("ask: transport is udp or tcp");
@@ -263,7 +267,9 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const question = { name, type };
 		const cutKey = wire().domain.key(cut);
 		const known = servers.notes(call, server);
-		const how = { transport, size, lower, edns: known.edns, mix: server.route === null && !lower && known.mix, bare: known.edns };
+		// A name server noted as not keeping case is asked in lower case, whatever case the name came in.
+		const small = lower || (server.route === null && !known.mix);
+		const how = { transport, size, lower: small, edns: known.edns, mix: server.route === null && !lower && known.mix, bare: known.edns };
 		// What is learnt on the way, noted only once the server has given a usable reply.
 		let formerr = false;
 		let changed = false;
@@ -279,6 +285,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 					how.transport = "tcp";
 					continue;
 				}
+				// Not waited for long enough: not silent, not the family, and nothing against its cut.
+				if (out.why === "timeout" && out.clipped) return { next: "timeout", clipped: true };
 				if (!short && out.why === "timeout") {
 					call.silent.add(idOf(server));
 					// TCP may simply be blocked: only silence over UDP counts.
@@ -328,12 +336,12 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				continue;
 			}
 			if (message.rcode !== rcodes.NOERROR && message.rcode !== rcodes.NXDOMAIN) {
-				if (!short) servers.lame(call, server, cutKey);
+				if (!short) servers.lame.note(call, server, cutKey);
 				return { next: message.rcode === rcodes.REFUSED ? "refused" : message.rcode === rcodes.FORMERR ? "formerr" : "rcode" };
 			}
 			const kind = classify(message, question, cutKey, server);
 			if (kind === "lame") {
-				if (!short) servers.lame(call, server, cutKey);
+				if (!short) servers.lame.note(call, server, cutKey);
 				return { next: "lame" };
 			}
 			const unsigned = !message.authorities.some((record) => record.type === rrsig);
@@ -366,7 +374,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	function used(reasons) {
 		const only = (set, why) => set.size === 1 && set.has(why);
 		if (reasons.some((set) => only(set, "limit"))) return "busy";
-		if (reasons.some((set) => set.has("timeout"))) return "timeout";
+		if (reasons.some((set) => set.has("timeout") || set.has("clipped"))) return "timeout";
 		if (reasons.every((set) => only(set, "unreachable"))) return "unreachable";
 		if (reasons.every((set) => only(set, "may"))) return "address";
 		return "failed";
@@ -390,7 +398,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		/** The servers that got a question with mixed case. */
 		const asked = new Set();
 		const pool = usable.filter((server) => {
-			if (!servers.isLame(call, server, cutKey)) return true;
+			if (!servers.lame.has(call, server, cutKey)) return true;
 			reasons.get(server).add("lame");
 			return false;
 		});
@@ -401,7 +409,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			const out = await one(call, { name, type, server, cut: zone, short, lower });
 			if (out.reply !== undefined) return out.reply;
 			// A repeat that was not allowed says nothing new.
-			if (out.next !== "repeats") reasons.get(server).add(out.next);
+			if (out.next !== "repeats") reasons.get(server).add(out.clipped ? "clipped" : out.next);
 			if (out.next !== "timeout" && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
@@ -415,7 +423,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				const reply = await put(server, true);
 				if (reply === null) continue;
 				servers.note(call, server, "case");
-				servers.unlame(call, server, cutKey);
+				servers.lame.drop(call, server, cutKey);
 				return { reply, server };
 			}
 			return null;
