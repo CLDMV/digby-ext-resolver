@@ -23,13 +23,15 @@
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
-import { idOf } from "./servers.mjs";
+import { idOf, onInternet } from "./servers.mjs";
 
 const HEADER = 12;
 const isLetter = (octet) => (octet | 0x20) >= 0x61 && (octet | 0x20) <= 0x7a;
 
 /** Does silence to a question of this type say something about a server or a zone? Only A (1) and PTR (12). */
 const evidential = (type) => type === wire().constants.type().A || type === wire().constants.type().PTR;
+/** Does silence count, against a server or a cut? Not for a configured one, and never for a shortened name. */
+const silenceCounts = (internet, short, type) => internet && !short && evidential(type);
 
 /** A rejection: `code` is one of the design's section 3.4. */
 const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
@@ -118,7 +120,7 @@ function classify(message, question, cut, server) {
 		if (owners.length > 0) return "lame";
 	}
 	// A small router as a stub target often doesn't say that the zone is its own.
-	return server.route === null ? "lame" : usable;
+	return onInternet(server) ? "lame" : usable;
 }
 
 /**
@@ -209,7 +211,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		let caseSeen = false;
 		const options = {
-			entry: server.route === null ? "recursion" : server.port === 53 ? "forward" : "forward.any",
+			entry: onInternet(server) ? "recursion" : server.port === 53 ? "forward" : "forward.any",
 			to: { address: server.address, port: server.port },
 			data: packet,
 			timeout: time
@@ -263,13 +265,16 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const question = { name, type };
 		const cutKey = wire().domain.key(cut);
 		const known = servers.notes(call, server);
-		/** Is it a server of the internet? Only those are noted as lame or down, and only their cuts as failed. */
-		const internet = server.route === null;
+		const internet = onInternet(server);
+		/** A server found of no use for this cut: it is asked last there. */
+		const unfit = () => {
+			if (internet && !short) servers.lame.note(call, server, cutKey);
+		};
 		// A name server noted as not keeping case is asked in lower case, whatever case the name came in.
-		const small = lower || (server.route === null && !known.mix);
-		const how = { transport, size, lower: small, edns: known.edns, mix: server.route === null && !lower && known.mix, bare: known.edns };
+		const small = lower || (internet && !known.mix);
+		const how = { transport, size, lower: small, edns: known.edns, mix: internet && !lower && known.mix, bare: known.edns };
 		// Only such a question counts towards "down": many servers drop other types.
-		how.counted = internet && !short && evidential(type);
+		how.counted = silenceCounts(internet, short, type);
 		// What is learnt on the way, noted only once the server has given a usable reply.
 		let formerr = false;
 		let changed = false;
@@ -289,16 +294,14 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				if (out.why === "timeout" && out.clipped) return { next: "timeout", clipped: true };
 				if (out.why === "timeout" && udp) heard.quiet = true;
 				if (out.why === "unreachable") heard.unreachable = true;
+				// TCP may simply be blocked: only silence over UDP counts.
+				const silent = out.why === "timeout" && udp;
 				if (!short && out.why === "timeout") {
 					const id = idOf(server);
-					// TCP may simply be blocked: only silence over UDP counts.
 					call.silent.set(id, (call.silent.get(id) ?? 0) + (udp ? 1 : 0));
-					if (udp) {
-						if (how.counted) servers.silent(call, server, wire().domain.key(name));
-						servers.families.failed(call, server);
-					}
+					if (silent && how.counted) servers.silent(call, server, wire().domain.key(name));
 				}
-				if (!short && out.why === "unreachable") servers.families.failed(call, server);
+				if (!short && (silent || out.why === "unreachable")) servers.families.failed(call, server);
 				return out.why === "timeout" && !udp ? { next: "timeout", tcp: true } : { next: out.why };
 			}
 
@@ -343,12 +346,12 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				continue;
 			}
 			if (message.rcode !== rcodes.NOERROR && message.rcode !== rcodes.NXDOMAIN) {
-				if (!short && internet) servers.lame.note(call, server, cutKey);
+				unfit();
 				return { next: message.rcode === rcodes.REFUSED ? "refused" : message.rcode === rcodes.FORMERR ? "formerr" : "rcode" };
 			}
 			const kind = classify(message, question, cutKey, server);
 			if (kind === "lame") {
-				if (!short && internet) servers.lame.note(call, server, cutKey);
+				unfit();
 				return { next: "lame" };
 			}
 			const unsigned = !message.authorities.some((record) => record.type === rrsig);
@@ -402,7 +405,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const usable = list.filter((server) => !(call.ipv6 === "off" && server.address.includes(":")));
 		if (usable.length === 0) throw rejection("address", "no server has a usable address");
 		// A configured server has no zone that could fail.
-		const internet = list.every((server) => server.route === null);
+		const internet = list.every(onInternet);
 		if (internet && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
 			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`);
 		}
@@ -415,7 +418,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const tries = new Map();
 
 		async function put(server, lower) {
-			if (!lower && server.route === null && servers.notes(call, server).mix) asked.add(server);
+			if (!lower && onInternet(server) && servers.notes(call, server).mix) asked.add(server);
 			const facts = seen.get(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
 			if (out.reply !== undefined) return out.reply;
@@ -445,7 +448,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		 * or unreachable, and one at least was silent.
 		 */
 		const evidence = () => {
-			if (!internet || short || !evidential(type)) return;
+			if (!silenceCounts(internet, short, type)) return;
 			const each = [...seen.values()];
 			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
 				servers.failed.note(call, cutKey, origin, wire().domain.key(name));

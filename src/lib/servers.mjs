@@ -34,6 +34,12 @@ export const idOf = (server) => `${server.address.toLowerCase()} ${server.port}`
 const keyOf = (server) => [server.address.toLowerCase(), server.port];
 const familyOf = (address) => (address.includes(":") ? 6 : 4);
 
+/**
+ * A server of the internet, not one an administrator configured. Only what such a server does is noted against it, its cuts or
+ * its family.
+ */
+export const onInternet = (server) => server.route === null;
+
 /** Does this address of the machine's own show that the family is there? */
 function shows(address) {
 	const bare = address.split("%")[0].toLowerCase();
@@ -100,13 +106,15 @@ export function createServers({ clock, random, store, probe }) {
 	const read = (call, server) => side(call).get("server", keyOf(server), { origins: [server.origin] })?.value ?? {};
 
 	function change(call, server, fn) {
-		if (call.isolated) return;
+		// The store's handle of an isolated call writes nothing: that is decided there and nowhere else.
 		const value = fn(read(call, server));
 		side(call).put("server", keyOf(server), { origin: server.origin, value, ttl: keep.health });
 	}
 
+	/** Is the rest of a down server or of a failed cut still running? */
+	const resting = (held) => held.until > clock.now();
 	const enough = (held) => (held.names?.length ?? 0) >= health.down;
-	const isDown = (held) => enough(held) && held.until > clock.now();
+	const isDown = (held) => enough(held) && resting(held);
 
 	const failedEntry = (call, cut, origin) => side(call).get("failed", cut, { origins: [origin] })?.value ?? null;
 	/** An entry with a pause lives this long from its last change, a first name alone as long as the longest pause. */
@@ -162,7 +170,7 @@ export function createServers({ clock, random, store, probe }) {
 			/** A reply came from the internet. It doesn't end a rest: only a probe does that. */
 			answered(call, server) {
 				const each = families[familyOf(server.address)];
-				if (server.route !== null || call.isolated || each.state === "rests" || !each.present) return;
+				if (!onInternet(server) || call.isolated || each.state === "rests" || !each.present) return;
 				works(each);
 			},
 
@@ -170,7 +178,7 @@ export function createServers({ clock, random, store, probe }) {
 			failed(call, server) {
 				const number = familyOf(server.address);
 				const each = families[number];
-				if (server.route !== null || call.isolated || each.state === "rests") return;
+				if (!onInternet(server) || call.isolated || each.state === "rests") return;
 				each.failed.add(idOf(server));
 				if (each.failed.size >= health.family && families[number === 4 ? 6 : 4].state === "works") ask(number);
 			},
@@ -213,7 +221,7 @@ export function createServers({ clock, random, store, probe }) {
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);
-			if (!enough(held) || held.until > clock.now()) return;
+			if (!enough(held) || isDown(held)) return;
 			change(call, server, (value) => ({ ...value, trial: true, until: clock.now() + time }));
 		},
 
@@ -234,7 +242,7 @@ export function createServers({ clock, random, store, probe }) {
 				const before = held.names ?? [];
 				const names = before.includes(name) || before.length >= health.down ? before : [...before, name];
 				const next = { ...held, names, trial: false };
-				if (names.length >= health.down && (held.trial === true || !(held.until > clock.now()))) {
+				if (names.length >= health.down && (held.trial === true || !resting(held))) {
 					next.pause = held.pause ? Math.min(2 * held.pause, rest.server.most) : rest.server.first;
 					next.until = clock.now() + next.pause;
 				}
@@ -273,7 +281,7 @@ export function createServers({ clock, random, store, probe }) {
 			enter(call, cut, origin, takes) {
 				const held = failedEntry(call, cut, origin);
 				if (held === null) return true;
-				if (held.until > clock.now()) return false;
+				if (resting(held)) return false;
 				if (held.pause === 0 || !takes || call.isolated) return true;
 				const id = trialKey(cut, origin);
 				if (held.trial > clock.now()) return call.trials.get(id)?.owner === held.owner;
@@ -285,13 +293,12 @@ export function createServers({ clock, random, store, probe }) {
 
 			/** A call showed the cut silent for `name`. The first such name is only noted, a second one starts the rest. */
 			note(call, cut, origin, name) {
-				if (call.isolated) return;
 				const held = failedEntry(call, cut, origin);
 				if (held === null) {
 					keepFailed(call, cut, origin, { name, until: 0, pause: 0, trial: 0, owner: 0 });
 					return;
 				}
-				if (held.until > clock.now() || (held.pause === 0 && held.name === name)) return;
+				if (resting(held) || (held.pause === 0 && held.name === name)) return;
 				// The root's key is the empty string (`domain.key(".")`).
 				const next = held.pause === 0 ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
 				const pause = cut === "" ? rest.root : next;
@@ -319,7 +326,7 @@ export function createServers({ clock, random, store, probe }) {
 		 */
 		good(call, server) {
 			// A forwarder is public too, and a router in the house answers all through an outage.
-			if (call.isolated || server.route !== null || server.origin !== "public") return;
+			if (call.isolated || !onInternet(server) || server.origin !== "public") return;
 			const now = clock.now();
 			if (now - lastGood > rest.gap) store.clear({ origin: "public", kinds: ["failed", "lame", "server"], since: lastGood + 1 });
 			lastGood = now;
@@ -345,7 +352,7 @@ export function createServers({ clock, random, store, probe }) {
 			let equals = [];
 			for (const server of pool) {
 				const held = read(call, server);
-				const internet = server.route === null;
+				const internet = onInternet(server);
 				const tier = [
 					tries.get(server) ?? 0,
 					internet ? call.ranks[familyOf(server.address)] : 0,
