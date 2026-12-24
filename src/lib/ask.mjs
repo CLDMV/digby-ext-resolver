@@ -300,7 +300,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				if (out.why === "unreachable") heard.unreachable = true;
 				// TCP may simply be blocked: only silence over UDP counts.
 				const silent = out.why === "timeout" && udp;
-				if (!short && out.why === "timeout") {
+				// What this call saw: a shortened name's silence doubles the wait too, though it counts against nobody.
+				if (out.why === "timeout") {
 					const id = idOf(server);
 					call.silent.set(id, (call.silent.get(id) ?? 0) + (udp ? 1 : 0));
 					if (silent && how.counted) servers.silent(call, server, wire().domain.key(name));
@@ -316,6 +317,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			}
 			const found = match(out.data, out.packet);
 			if (!udp && found !== "match" && found !== "case") return { next: "bad" };
+			// Any reply of this question ends the run of silences, one that can't be read too.
+			if (internet) servers.replied(call, server);
 			let message;
 			try {
 				message = wire().decode(out.data);
@@ -428,7 +431,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			if (out.reply !== undefined) return out.reply;
 			// A repeat that was not allowed says nothing new, but for a server that stayed silent the call ends as timed out.
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
-			else if (call.silent.has(idOf(server))) facts.reasons.add("clipped");
+			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
 			if (out.next !== "timeout" && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}

@@ -12,18 +12,18 @@ For the servers of a zone:
 
 - Servers that haven't been asked for this question come first.
 - IPv4 and IPv6 are watched separately, by the replies of servers on the internet only. The one that works is used; while neither is known, IPv4 goes first.
-- A server that stayed silent for this question, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
+- A server that stayed silent during this lookup, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
 - Among the rest, 95 times in 100 one of those within 100 ms of the fastest is taken, otherwise one of the slower ones, so that each gets measured again now and then. A server never measured counts as 200 ms.
 
 ## How long a server is waited for
 
-A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup.
+A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup, whatever was asked.
 
 A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
 
 ## Checks against forged replies
 
-Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. Forwarders and the servers of a forward zone are asked without this.
+Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. Forwarders and the servers of forward and stub zones are asked without this.
 
 ## What happens when a server is down
 
@@ -34,7 +34,7 @@ This applies to servers on the internet. Forwarders and the servers of forward a
 | no answer to three different names in a row (address or reverse lookups) | the server is asked last for 1 minute, then tried once; if it is still silent the time doubles, up to 5 minutes |
 | the port is closed or there is no route | the next server is asked; this never marks a server as down, because it can be forged |
 | the server refuses, fails or doesn't serve the zone | the next server is asked; it is asked last for that zone for 1 minute |
-| every server of a zone stays silent, for two different names | questions that need the zone fail at once for 5 seconds, doubling up to 1 minute (the root: always 5 seconds). Then one lookup tries again. Any reply from the zone ends this |
+| every server of a zone stays silent, for two different names (address or reverse lookups) | questions that need the zone fail at once for 5 seconds, doubling up to 1 minute (the root: always 5 seconds). Then one lookup tries again. Any reply from the zone ends this |
 
 A server that answers is never left out, whatever it answers.
 

@@ -1183,7 +1183,7 @@ describe("what a failure says, and about whom", () => {
 	it("H13: puts a server down for three different names of type A or PTR in a row, and for nothing else", async () => {
 		const down = async (questions) => {
 			const world = createWorld();
-			serve(world, S, (query) => (labelled(query, "fails") ? ways.servfail(query) : null));
+			serve(world, S, (query) => (labelled(query, "fails") ? ways.servfail(query) : labelled(query, "junk") ? ways.garbage(query) : null));
 			for (const [label, type = types.A] of questions) await one(world, world.call(), S, { name: named(label), type });
 			return held(world, S)?.until > world.clock.now();
 		};
@@ -1191,8 +1191,9 @@ describe("what a failure says, and about whom", () => {
 			await down([["a"], ["a"], ["a"]]),
 			await down([["a"], ["b"], ["c"]]),
 			await down([["a", 65], ["b", 65], ["c", 65]]),
-			await down([["a"], ["b"], ["fails"], ["c"]])
-		]).toEqual([false, true, false, false]);
+			await down([["a"], ["b"], ["fails"], ["c"]]),
+			await down([["a"], ["b"], ["junk"], ["c"]])
+		]).toEqual([false, true, false, false, false]);
 	});
 
 	it("H14: lets servers in the house say nothing about a family or an outage", async () => {

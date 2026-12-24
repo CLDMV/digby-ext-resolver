@@ -113,6 +113,8 @@ export function createServers({ clock, random, store, probe }) {
 
 	/** Is the rest of a down server or of a failed cut still running? */
 	const resting = (held) => held.until > clock.now();
+	/** The server has been heard: its silences are over. */
+	const heardAgain = (held) => ({ ...held, names: [], until: 0, pause: 0, trial: false });
 	const enough = (held) => (held.names?.length ?? 0) >= health.down;
 	const isDown = (held) => enough(held) && resting(held);
 
@@ -232,8 +234,13 @@ export function createServers({ clock, random, store, probe }) {
 				const first = held.srtt === undefined;
 				const spread = first ? elapsed / 2 : 0.75 * held.spread + 0.25 * Math.abs(held.srtt - elapsed);
 				const srtt = first ? elapsed : 0.875 * held.srtt + 0.125 * elapsed;
-				return { ...held, srtt, spread, names: [], until: 0, pause: 0, trial: false };
+				return { ...heardAgain(held), srtt, spread };
 			});
+		},
+
+		/** A reply came that may be of no use: nothing is measured, and nothing is kept about a server without silences. */
+		replied(call, server) {
+			if (read(call, server).names?.length > 0) change(call, server, heardAgain);
 		},
 
 		/** A server of the internet stayed silent for `name`. Only different names put it last. */
