@@ -43,7 +43,8 @@ export const kinds = Object.freeze({
 	whole: Object.freeze({ most: keep.negative }),
 	bad: Object.freeze({ most: seconds(rest.keys.most) }),
 	lame: Object.freeze({ most: seconds(rest.lame) }),
-	failed: Object.freeze({ most: seconds(rest.cut.most) }),
+	// Twice the longest pause: the entry has to outlive its pause, or the next failure would start again at the first one.
+	failed: Object.freeze({ most: seconds(2 * rest.cut.most) }),
 	server: Object.freeze({ most: keep.health, renews: true })
 });
 

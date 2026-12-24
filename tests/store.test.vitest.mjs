@@ -63,7 +63,7 @@ const TIMES = [
 	["whole", null, 3_600],
 	["bad", null, 300],
 	["lame", null, 60],
-	["failed", null, 300],
+	["failed", null, 600],
 	["server", null, 900]
 ];
 
