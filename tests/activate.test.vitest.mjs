@@ -64,7 +64,8 @@ function caught() {
 
 /** Every guard's error names this package and the wire extension. */
 function named(err, part) {
-	expect(err?.message).toContain("digby-ext-resolver requires the @cldmv/digby-ext-wire extension");
+	expect(err).toBeInstanceOf(Error);
+	expect(err.message).toContain("digby-ext-resolver requires the @cldmv/digby-ext-wire extension");
 	expect(err.message).toContain(part);
 }
 
