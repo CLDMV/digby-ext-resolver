@@ -81,7 +81,7 @@ describe("the rounds of one call", () => {
 		const asked = question(deep("a"));
 		await denial.judge(work, asked);
 		vi.mocked(createHash).mockClear();
-		await expect(denial.judge(work, asked)).resolves.toMatchObject({ verdict: "nxdomain" });
+		expect(await denial.judge(work, asked).catch((err) => err)).toMatchObject({ verdict: "nxdomain" });
 		expect(hashings()).toBe(0);
 		expect(work.rounds).toBe(whole);
 	});

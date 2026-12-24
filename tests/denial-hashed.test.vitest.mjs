@@ -181,6 +181,15 @@ describe("which NSEC3 records count", () => {
 		expect(await verdictOf(name, MX, [{ ...good, name: `${printed(name)}.example.net.` }])).toBe("bogus");
 	});
 
+	it("ignores a record whose owner is a hash of 19 octets, though it would cover", async () => {
+		const wide = nsec3({ zone, owner: base32(new Uint8Array(19)), next: base32(new Uint8Array(20).fill(0xff)), types: [A] });
+		expect(await verdictOf(`nx.${zone}`, A, [own(zone, [SOA, NS]), wide])).toBe("bogus");
+	});
+
+	it("hashes a name in lower case, whatever its letters are", async () => {
+		expect(await verdictOf("WWW.Example.ORG.", MX, [good])).toBe("nodata");
+	});
+
 	it.each([
 		["a label that isn't base32", (set) => ({ ...set, name: `www.${zone}` })],
 		["a label of 19 octets", (set) => ({ ...set, name: `${base32(new Uint8Array(19))}.${zone}` })],

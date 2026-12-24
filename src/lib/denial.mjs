@@ -43,6 +43,12 @@ export const covers = Object.freeze({
 	}
 });
 
+/** Does an NSEC show, by its next name, that `name` or names below it exist? */
+const showsBelow = (record, name) => within(record.next, name);
+
+/** Does this rest on an opt-out record? */
+const optedOut = (covering) => covering.some((record) => record.optout);
+
 /** NS without SOA: the record is from the parent's side of a zone cut. */
 const delegation = (types) => {
 	const { NS, SOA } = wire().constants.type();
@@ -129,12 +135,12 @@ function nsecProof(records, name, type) {
 	if (matched.length > 0) return nodata(matched, name, type);
 	for (const cover of nsecOver(records, name)) {
 		// Names exist below it: it is there, with no types.
-		if (within(cover.next, name)) return answer("nodata", { cut: cutOf(type, false), records: [cover] });
+		if (showsBelow(cover, name)) return answer("nodata", { cut: cutOf(type, false), records: [cover] });
 		const encloser = nsecEncloser(name, cover);
 		const star = wildcardAt(encloser);
 		const found = atWildcard(
 			{ star, type, matched: at(star), covering: nsecOver(records, star), encloser, records: [cover] },
-			(record) => within(record.next, star)
+			(record) => showsBelow(record, star)
 		);
 		if (found.verdict !== "bogus") return found;
 	}
@@ -198,7 +204,7 @@ async function nsec3Proof(work, pause, records, { zone, name, type }) {
 	const { encloser, matched } = found;
 	const covering = await over(found.closer);
 	if (covering.length === 0) return bogus();
-	const optout = covering.some((record) => record.optout);
+	const optout = optedOut(covering);
 	const proof = [...matched, ...covering];
 	if (optout && type === wire().constants.type().DS) return answer("insecure", { optout, encloser, records: proof });
 	const star = wildcardAt(encloser);
@@ -298,7 +304,7 @@ export function createDenial({ pause = () => new Promise((resolve) => setImmedia
 
 			// The NSEC covers the name, the name has nothing below it, and its closest encloser is the wildcard's: then the
 			// name one label longer than that is covered too. A longer encloser means a closer name exists (RFC 4592 3.3.1).
-			const cover = nsecOver(records.nsec, name).find((record) => !within(record.next, name) && same(nsecEncloser(name, record), encloser));
+			const cover = nsecOver(records.nsec, name).find((record) => !showsBelow(record, name) && same(nsecEncloser(name, record), encloser));
 			if (cover) return done("proven", false, [cover]);
 			if (records.nsec3.length === 0) return done("bogus");
 
@@ -306,7 +312,7 @@ export function createDenial({ pause = () => new Promise((resolve) => setImmedia
 			if (params.end) return { verdict: params.end.verdict, optout: false, used: params.end.used };
 			const covering = await lookup(work, pause, records.nsec3, params).over(last(name, labels + 1));
 			if (covering.length === 0) return done("bogus");
-			return done("proven", covering.some((record) => record.optout), covering);
+			return done("proven", optedOut(covering), covering);
 		}
 	});
 }
