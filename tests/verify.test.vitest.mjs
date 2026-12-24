@@ -137,6 +137,8 @@ describe("dates", () => {
 		const options = { inception: WRAP - 200, expiration: 1000 };
 		expect(await check(set(), { verify: at(WRAP + 1301) }, options)).toEqual(no("expired"));
 		expect(await check(set(), { verify: at(WRAP - 501) }, options)).toEqual(no("early"));
+		// An inception that has wrapped, with the clock still before the wrap.
+		expect(await check(set(), { verify: at(WRAP - 500) }, { inception: 100, expiration: 5000 })).toEqual(no("early"));
 	});
 
 	it("does not look at them with dates: false, and at everything else", async () => {
@@ -281,7 +283,11 @@ describe("a set that can't be put into its signed form", () => {
 		const records = [record("www.example.org.", kind, { data: octets })];
 		const fine = signer.sign(set());
 		const signature = { ...fine, data: { ...fine.data, typeCovered: kind } };
-		const [bad, other] = await Promise.all([check(records, { type: kind, signature }), check()]);
+		let answers;
+		expect(() => {
+			answers = [check(records, { type: kind, signature }), check()];
+		}).not.toThrow();
+		const [bad, other] = await Promise.all(answers);
 		expect(bad).toEqual(no("signature"));
 		expect(other).toEqual(good(WALL + 86_400));
 		expect(verify.status()).toEqual({ running: 0, waiting: 0 });

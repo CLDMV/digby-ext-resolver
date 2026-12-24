@@ -128,7 +128,9 @@ describe("unsupported algorithms", () => {
 		const md5 = dnskey({ algorithm: 1, publicKey: new Uint8Array([1, 3, 1, 2, 3, 4]) });
 		let loaded;
 		const tag = await watched(() => {
-			loaded = keys.load([md5, signer.key, md5]);
+			expect(() => {
+				loaded = keys.load([md5, signer.key, md5]);
+			}).not.toThrow();
 		});
 		expect(loaded.map((entry) => entry.record)).toEqual([signer.key]);
 		expect(tag.mock.calls.map(([data]) => data.algorithm)).toEqual([13]);
@@ -136,6 +138,7 @@ describe("unsupported algorithms", () => {
 
 	it("loads nothing from algorithm 1 keys alone, and does not throw", () => {
 		const md5 = dnskey({ algorithm: 1, publicKey: new Uint8Array([1, 3, 1, 2, 3, 4]) });
+		expect(() => keys.load([md5, md5])).not.toThrow();
 		expect(keys.load([md5, md5])).toEqual([]);
 		expect(keys.sift([md5])).toEqual([]);
 	});
