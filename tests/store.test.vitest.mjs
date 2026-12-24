@@ -18,7 +18,7 @@
  * against a plain model. The rows about who may read what are in store-privacy.test.vitest.mjs.
  */
 
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, KeyObject } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createStore, kinds, still } from "../src/lib/store.mjs";
 import { createClock } from "./helpers/clock.mjs";
@@ -100,6 +100,16 @@ describe("times", () => {
 		expect(lasts("address", 100, { addresses: [] })).toBe(100_000);
 		expect(lasts("address", 1, { addresses: [] })).toBe(60_000);
 		expect(lasts("address", 1_000_000, { addresses: ["203.0.113.5"] })).toBe(86_400_000);
+		// What is stored decides, also when the caller's value answers differently the next time it is read.
+		let read = 0;
+		const changing = {
+			get addresses() {
+				return ++read === 1 ? ["203.0.113.5"] : [];
+			}
+		};
+		const { clock, inside } = make();
+		const entry = put(inside, "address", A, { ttl: 1_000_000, value: changing });
+		expect([entry?.value.addresses.length, entry?.end - clock.now()]).toEqual([1, 86_400_000]);
 		// The rule is about addresses only.
 		expect(lasts("cut", 1_000_000, { addresses: [] })).toBe(86_400_000);
 	});
@@ -341,7 +351,7 @@ describe("copies", () => {
 		class Own {
 			field = 1;
 		}
-		const refused = [undefined, () => 1, 1n, Symbol("x"), new Map(), new Set(), new Date(0), new Own(), new Uint16Array(1), new ArrayBuffer(1)];
+		const refused = [undefined, () => 1, 1n, Symbol("x"), new Map(), new Set(), new Date(0), new Own(), new Uint16Array(1), new ArrayBuffer(1), Object.create(KeyObject.prototype)];
 		for (const value of refused) {
 			expect(() => inside.put("cut", A, { origin: "public", value, ttl: 60 }), String(typeof value)).toThrow(TypeError);
 			expect(() => put(inside, "cut", A, { value: { deep: [value] } })).toThrow(TypeError);

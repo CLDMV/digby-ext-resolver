@@ -73,6 +73,8 @@ describe("origin", () => {
 		expect(store.entries()).toEqual(before);
 		for (const kind of KINDS) expect(half.get(kind, KEY[kind], { origins: ["none", "public"] })?.value, kind).toBe("public one");
 		expect(half.get("cut", KEY.cut, { origins: ["none"] })).toBeNull();
+		// Written like "public" in the entry's place in the store, and still not the string.
+		expect(half.get("cut", KEY.cut, { origins: [new String("public")] })).toBeNull();
 	});
 
 	it("P18: keeps no failure, bad keys, missing cut or DS made from a public and a private server", () => {

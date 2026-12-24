@@ -22,8 +22,7 @@
  * Sizes are counted by a formula (`cost` in limits.mjs), not measured.
  */
 
-import { KeyObject } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 
@@ -85,7 +84,7 @@ function copy(value, state, level) {
 		count(state, cost.string + cost.letter * value.length);
 		return value;
 	}
-	if (value instanceof KeyObject) {
+	if (types.isKeyObject(value)) {
 		count(state, cost.key);
 		return value;
 	}
@@ -226,11 +225,6 @@ export function createStore({ clock, size }) {
 				if (!Number.isFinite(ttl)) throw new TypeError("store: ttl is a finite number of seconds");
 				if (!origins.kept(origin)) return null;
 
-				const none = rule.none !== undefined && Array.isArray(value?.addresses) && value.addresses.length === 0;
-				let lasts = Math.min(ttl, none ? rule.none : rule.most);
-				if (rule.least !== undefined) lasts = Math.max(lasts, rule.least);
-				if (lasts <= 0) return null;
-
 				const name = keyOf(key);
 				const state = { sum: cost.entry + cost.letter * lengthOf(name), limit: memory.entry };
 				let held;
@@ -245,6 +239,12 @@ export function createStore({ clock, size }) {
 				}
 				// Larger than the whole share: nothing else is pushed out for it.
 				if (questions === null || state.sum > own.limit) return null;
+
+				// Decided from the copy: what the caller holds may answer differently the next time it is read.
+				const none = rule.none !== undefined && Array.isArray(held?.addresses) && held.addresses.length === 0;
+				let lasts = Math.min(ttl, none ? rule.none : rule.most);
+				if (rule.least !== undefined) lasts = Math.max(lasts, rule.least);
+				if (lasts <= 0) return null;
 
 				const span = lasts * 1000;
 				const at = clock.now();
