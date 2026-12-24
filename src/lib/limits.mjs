@@ -29,7 +29,8 @@ function freeze(value) {
 
 export const limits = freeze({
 	// One call. Counts; `margin` is in milliseconds; `steps` are on top of the name's labels.
-	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50 },
+	// `time` is what a call without a deadline gets, in milliseconds.
+	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50, time: 4_000 },
 	// Finding a name server's address. Counts; `addresses` are for each family.
 	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4 },
 	// Counts. Exchanges in flight: `total` in all, `public` to one public address, `route` to one forward or stub address.
@@ -38,7 +39,11 @@ export const limits = freeze({
 	// Octets.
 	edns: { size: 1232, large: 1452 },
 	// Milliseconds.
-	wait: { first: 800, least: 200 },
+	// `most` is the setting `timeout` where a call names none.
+	wait: { first: 800, least: 200, most: 1_500 },
+	// Counts. `down`: silences in a row that put a server last. `family`: failures in a row, from different servers, that rest an
+	// address family. `lower`: servers of a cut that are asked once more in lower case before the cut counts as failed.
+	health: { down: 3, family: 5, lower: 2 },
 	// Choosing a server. `spread` and `unknown` are in milliseconds, `other` is a percentage.
 	choice: { spread: 100, unknown: 200, other: 5 },
 	// How long something is left alone. Milliseconds.

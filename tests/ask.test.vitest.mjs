@@ -1,0 +1,839 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/ask.test.vitest.mjs
+ *	@Date: 2026-12-23T22:02:56-08:00 (1798092176)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T22:02:56-08:00 (1798092176)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview src/lib/ask.mjs: one question to one server and to the servers of a cut. The design's rows carry their numbers, the
+ * rules of the slice theirs.
+ */
+
+import { getEventListeners } from "node:events";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	answer,
+	asked,
+	checkQuestions,
+	createWorld,
+	decode,
+	entriesOf,
+	held,
+	nameOf,
+	rcodes,
+	record,
+	reply,
+	serve,
+	server,
+	settle,
+	transports,
+	types
+} from "./helpers/asking.mjs";
+import { createRandom } from "./helpers/random.mjs";
+import { createAsk } from "../src/lib/ask.mjs";
+
+afterEach(checkQuestions);
+
+const S = server("198.51.100.1");
+const T = server("198.51.100.2");
+const U = server("198.51.100.3");
+const NAME = "somewhere.example.com.";
+const question = (to, extra = {}) => ({ name: NAME, type: types.A, server: to, cut: "example.com.", ...extra });
+const cutOf = (list, extra = {}) => ({ name: NAME, type: types.A, list, cut: "example.com.", ...extra });
+
+/** One question to one server, run to its end. */
+const one = (world, call, to, extra) => settle(world, world.ask.one(call, question(to, extra)));
+const cut = (world, call, list, extra) => settle(world, world.ask.cut(call, cutOf(list, extra)));
+/** Silent to anything with a capital letter. */
+const lowerOnly = (query) => (nameOf(query) === NAME ? answer(query) : null);
+const silent = () => null;
+const rcodeReply = (rcode) => (query) => reply(query, { rcode });
+const signature = record("example.com.", types.RRSIG, {
+	typeCovered: types.SOA,
+	algorithm: 13,
+	labels: 2,
+	originalTtl: 300,
+	expiration: 1_800_000_000,
+	inception: 1_780_000_000,
+	keyTag: 1,
+	signerName: "example.com.",
+	signature: new Uint8Array(64)
+});
+
+describe("the design's rows", () => {
+	it("W9: asks over TCP after TC and takes nothing of the cut reply's records", async () => {
+		const world = createWorld();
+		const short = (query) => answer(query, { tc: true, answers: [record(nameOf(query), types.A, { address: "203.0.113.1" })] });
+		serve(world, S, short, answer);
+		const out = await one(world, world.call(), S);
+		expect(transports(world)).toEqual(["udp", "tcp"]);
+		expect(out.value.reply.transport).toBe("tcp");
+		expect(out.value.reply.message.answers.map((each) => each.data.address)).toEqual(["203.0.113.80"]);
+	});
+
+	it("W9: goes to the next server when TCP stays silent, and doesn't count that towards down", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => reply(query, { tc: true }), silent);
+		serve(world, T, answer);
+		world.random.next(0);
+		const out = await cut(world, world.call({ deadline: world.clock.now() + 1_000 }), [S, T]);
+		expect(out.value?.server).toBe(T);
+		expect(held(world, S).timeouts).toBe(0);
+	});
+
+	it("W10: asks once without EDNS after FORMERR, and remembers it for an hour", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => (decode(query).edns === null ? answer(query) : reply(query, { rcode: rcodes.FORMERR })));
+		await one(world, world.call(), S);
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.kind).toBe("answer");
+		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false, false]);
+	});
+
+	it("W10: doesn't remember a FORMERR without the question", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => (decode(query).edns === null ? answer(query) : reply(query, { rcode: rcodes.FORMERR, bare: true })));
+		await one(world, world.call(), S);
+		await one(world, world.call(), S);
+		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false, true, false]);
+		expect(entriesOf(world, "lame")).toEqual([]);
+	});
+
+	it("W10: never drops EDNS after silence", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => (decode(query).edns === null ? answer(query) : null));
+		const out = await cut(world, world.call(), [S]);
+		expect(out.error?.code).toBe("timeout");
+		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, true, true]);
+	});
+
+	it("W11: asks a server that changes the case over TCP, and then leaves the case alone", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => answer(query, { lower: true }), answer);
+		await one(world, world.call(), S);
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.transport).toBe("udp");
+		expect(transports(world)).toEqual(["udp", "tcp", "udp"]);
+		expect(nameOf(world.exchange.calls[2].data)).toBe(NAME);
+	});
+
+	it("W11: asks a server that drops mixed case once in lower case, and then leaves the case alone", async () => {
+		const world = createWorld();
+		serve(world, S, lowerOnly);
+		const out = await cut(world, world.call(), [S]);
+		expect(out.value?.server).toBe(S);
+		expect(world.exchange.calls.map((call) => nameOf(call.data) === NAME)).toEqual([false, true]);
+		await cut(world, world.call(), [S]);
+		expect(world.exchange.calls.map((call) => nameOf(call.data) === NAME)).toEqual([false, true, true]);
+	});
+
+	it("W11: asks in lower case before it believes an unsigned NXDOMAIN", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => (nameOf(query) === NAME ? answer(query) : reply(query, { rcode: rcodes.NXDOMAIN })));
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.rcode).toBe(rcodes.NOERROR);
+		expect(world.exchange.calls.map((call) => nameOf(call.data) === NAME)).toEqual([false, true]);
+		expect(held(world, S).case).toBeGreaterThan(world.clock.now());
+	});
+
+	it("rule 8: believes the second NXDOMAIN, a signed one at once, and one from a server that answered a mixed question", async () => {
+		const world = createWorld();
+		serve(world, S, rcodeReply(rcodes.NXDOMAIN));
+		const twice = await one(world, world.call(), S);
+		expect([twice.value.reply.kind, world.exchange.calls.length]).toEqual(["negative", 2]);
+		expect(held(world, S).case).toBeUndefined();
+
+		serve(world, T, (query) => reply(query, { rcode: rcodes.NXDOMAIN, authorities: [signature] }));
+		await one(world, world.call(), T);
+		expect(world.exchange.calls.length).toBe(3);
+
+		serve(world, U, answer);
+		await one(world, world.call(), U);
+		serve(world, U, rcodeReply(rcodes.NXDOMAIN));
+		await one(world, world.call(), U);
+		expect(world.exchange.calls.length).toBe(5);
+	});
+
+	it("W12: doesn't use a reply after 4 forged packets, and asks over TCP", async () => {
+		for (const [count, expected] of [
+			[3, ["udp"]],
+			[4, ["udp", "tcp"]]
+		]) {
+			const world = createWorld();
+			const forged = (query) => {
+				const packet = answer(query);
+				packet[0] ^= 0xff;
+				return packet;
+			};
+			for (let i = 0; i < count; i++) world.exchange.forge(S, forged);
+			serve(world, S, answer);
+			const out = await one(world, world.call(), S);
+			expect(out.value.reply.kind).toBe("answer");
+			expect(transports(world), `${count} forged`).toEqual(expected);
+			expect(world.servers.notes(world.call(), S).mix).toBe(true);
+		}
+	});
+
+	it("rule 3: notes nothing about the case after silence with packets that are not about it", async () => {
+		const world = createWorld();
+		world.exchange.forge(S, (query) => {
+			const packet = answer(query);
+			packet[1] ^= 0xff;
+			return packet;
+		});
+		serve(world, S, silent, answer);
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.transport).toBe("tcp");
+		expect(world.servers.notes(world.call(), S).mix).toBe(true);
+	});
+
+	it("rule 4: notes nothing when more than 3 packets changed the case", async () => {
+		const world = createWorld();
+		for (let i = 0; i < 4; i++) world.exchange.forge(S, (query) => answer(query, { lower: true }));
+		serve(world, S, silent, answer);
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.transport).toBe("tcp");
+		expect(world.servers.notes(world.call(), S).mix).toBe(true);
+	});
+
+	it("repeats once without EDNS after a forged FORMERR without a question, and notes nothing", async () => {
+		const world = createWorld();
+		world.exchange.forge(S, (query) => reply(query, { rcode: rcodes.FORMERR, bare: true }));
+		serve(world, S, answer);
+		const out = await one(world, world.call(), S);
+		expect(out.value.reply.kind).toBe("answer");
+		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false]);
+		expect(world.servers.notes(world.call(), S).edns).toBe(true);
+		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
+	});
+
+	it("W13: puts a server last after three timeouts, and tries it once after 60 s", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		serve(world, T, answer);
+		for (let i = 0; i < 3; i++) await one(world, world.call(), S);
+		world.random.next(0);
+		await cut(world, world.call(), [S, T]);
+		expect(asked(world).slice(3)).toEqual([T.address]);
+		world.clock.advance(60_000);
+		world.random.next(0);
+		const first = world.ask.cut(world.call(), cutOf([S, T]));
+		world.random.next(0);
+		const second = world.ask.cut(world.call(), cutOf([S, T]));
+		await settle(world, Promise.all([first, second]));
+		expect(asked(world).slice(4).filter((address) => address === S.address)).toHaveLength(1);
+	});
+
+	it("W14b: asks com. at once after 20 minutes without a network, when the root answers again", async () => {
+		const world = createWorld();
+		const root = () => settle(world, world.ask.cut(world.call(), { name: ".", type: types.A, list: [S], cut: "." }));
+		const com = () => settle(world, world.ask.cut(world.call(), { name: "com.", type: types.A, list: [T], cut: "com." }));
+		serve(world, S, answer);
+		serve(world, T, answer);
+		await root();
+		world.exchange.silent(S);
+		world.exchange.silent(T);
+		world.clock.advance(20 * 60_000);
+		await com();
+		world.clock.advance(100);
+		expect((await com()).error?.code).toBe("failed");
+		world.exchange.fail(S, null);
+		world.exchange.fail(T, null);
+		await root();
+		const out = await com();
+		expect(out.value?.server).toBe(T);
+	});
+
+	it("W16: sends RD to forwarders only, CD only there with checking, DO with checking and never a client subnet", async () => {
+		const world = createWorld();
+		const forwarder = server("10.0.10.1", { origin: "route#f", route: "forward" });
+		const stub = server("10.0.10.2", { origin: "route#s", route: "stub" });
+		for (const to of [S, forwarder, stub]) serve(world, to, answer);
+		for (const checking of [false, true]) for (const to of [S, forwarder, stub]) await one(world, world.call({ checking }), to);
+		const flags = world.exchange.calls.map((call) => {
+			const message = decode(call.data);
+			return [message.flags.rd, message.flags.cd, message.edns.dnssecOk, message.edns.udpSize];
+		});
+		expect(flags).toEqual([
+			[false, false, false, 1232],
+			[true, false, false, 1232],
+			[false, false, false, 1232],
+			[false, false, true, 1232],
+			[true, true, true, 1232],
+			[false, false, true, 1232]
+		]);
+	});
+
+	it("W17: asks IPv4 first and loses no time when IPv6 is announced and dead", async () => {
+		const world = createWorld({ probe: (family) => Promise.resolve(family === 4) });
+		world.servers.families.addresses(["203.0.113.1", "2001:db8::9"]);
+		await world.clock.run(0);
+		const six = server("2001:db8::1");
+		serve(world, S, answer);
+		world.exchange.silent(six);
+		const before = world.clock.now();
+		const out = await cut(world, world.call(), [six, S]);
+		expect(out.value?.server).toBe(S);
+		expect([asked(world), world.clock.now() - before]).toEqual([[S.address], 0]);
+	});
+
+	it("W18: keeps the health of two ports of one address apart", async () => {
+		const world = createWorld();
+		const a = server("10.0.10.53", { origin: "route#s", route: "stub" });
+		const b = server("10.0.10.53", { origin: "route#s", route: "stub", port: 5353 });
+		serve(world, a, silent);
+		serve(world, b, answer);
+		for (let i = 0; i < 3; i++) await one(world, world.call(), a);
+		expect(held(world, b)).toBeNull();
+		world.random.next(0);
+		const out = await cut(world, world.call(), [a, b]);
+		expect(out.value?.server).toBe(b);
+		expect(world.exchange.calls.length).toBe(4);
+	});
+
+	it("W18: sends a question with DO and one without as exchanges of their own", async () => {
+		const world = createWorld();
+		serve(world, S, answer);
+		const both = [world.ask.one(world.call({ checking: true }), question(S)), world.ask.one(world.call(), question(S))];
+		await settle(world, Promise.all(both));
+		expect(world.exchange.calls.map((call) => decode(call.data).edns.dnssecOk)).toEqual([true, false]);
+	});
+
+	it("C11: says busy to the 1,501st exchange", async () => {
+		const world = createWorld();
+		const calls = [];
+		for (let address = 1; address <= 30; address++) {
+			const to = server(`198.51.100.${address}`);
+			serve(world, to, silent);
+			for (let i = 0; i < 50; i++) calls.push(world.ask.one(world.call(), question(to)));
+		}
+		const more = server("198.51.100.31");
+		serve(world, more, answer);
+		expect(world.exchange.running()).toBe(1_500);
+		const over = world.ask.one(world.call(), question(more));
+		const overCut = world.ask.cut(world.call(), cutOf([more]));
+		overCut.catch(() => {});
+		await settle(world, Promise.all(calls));
+		expect((await settle(world, over)).value).toEqual({ next: "limit" });
+		expect((await settle(world, overCut)).error?.code).toBe("busy");
+		expect(entriesOf(world, "failed")).toEqual([]);
+		expect(world.servers.status().running.total).toBe(0);
+	});
+});
+
+describe("the question", () => {
+	/** The octets of the question's name as sent to a server that stays silent. */
+	async function sent(to, name, extra, call = {}) {
+		const world = createWorld({ check: false });
+		world.exchange.silent(to);
+		world.exchange.fail(to, "unreachable");
+		world.random.next(7, ...Array(20).fill(1));
+		await settle(world, world.ask.one(world.call(call), { name, type: types.A, server: to, cut: ".", ...extra }));
+		const data = world.exchange.calls[0]?.data ?? new Uint8Array(0);
+		return String.fromCharCode(...data.subarray(12, 12 + name.length + 1));
+	}
+
+	it("rule 1: mixes the letters in the question and nothing else", async () => {
+		const own = server("10.0.10.1", { origin: "route#f", route: "forward" });
+		expect(await sent(S, "ab.c1-d.", {})).toBe("\x02AB\x04C1-D\x00");
+		expect(await sent(own, "Ab.c1-d.", {})).toBe("\x02Ab\x04c1-d\x00");
+		expect(await sent(S, "Ab.c1-d.", { lower: true })).toBe("\x02ab\x04c1-d\x00");
+		expect(await sent(S, "Ab.c1-d.", { transport: "tcp" })).toBe("\x02Ab\x04c1-d\x00");
+		expect(await sent(S, "12.3-4.", {})).toBe("\x0212\x033-4\x00");
+	});
+
+	it("starts over TCP when told to, and takes only the two sizes", async () => {
+		const world = createWorld();
+		serve(world, S, answer);
+		const out = await one(world, world.call(), S, { transport: "tcp" });
+		expect([out.value.reply.transport, transports(world)]).toEqual(["tcp", ["tcp"]]);
+		await one(world, world.call(), S, { size: 1452 });
+		expect(decode(world.exchange.calls[1].data).edns.udpSize).toBe(1452);
+		const bad = await one(world, world.call(), S, { size: 4096 });
+		expect(bad.error).toBeInstanceOf(TypeError);
+		expect(world.exchange.calls.length).toBe(2);
+	});
+
+	it("can't be made without may, an exchange or servers", () => {
+		const { exchange, clock, random, servers } = createWorld();
+		const may = () => true;
+		expect(() => createAsk({ exchange, clock, random, servers })).toThrow(TypeError);
+		expect(() => createAsk({ clock, random, servers, may })).toThrow(TypeError);
+		expect(() => createAsk({ exchange, clock, random, may })).toThrow(TypeError);
+	});
+
+	it("rule 15: takes the entry by the route and the port", async () => {
+		const world = createWorld();
+		const list = [S, server("10.0.10.1", { origin: "route#s", route: "stub" }), server("10.0.10.1", { origin: "route#s", route: "stub", port: 5353 })];
+		for (const to of list) {
+			serve(world, to, answer);
+			await one(world, world.call(), to);
+		}
+		expect(world.exchange.calls.map((call) => call.entry)).toEqual(["recursion", "forward", "forward.any"]);
+	});
+});
+
+describe("reading the reply", () => {
+	it("rule 6: takes a TCP reply in any case of letters, and no other question or id", async () => {
+		const world = createWorld();
+		serve(world, S, silent, (query) => answer(query, { lower: true }));
+		const lower = await settle(world, world.ask.one(world.call(), question(S, { name: "UPPER.example.com.", transport: "tcp" })));
+		expect(lower.value.reply.kind).toBe("answer");
+		const other = (query) => {
+			const packet = answer(query);
+			packet[0] ^= 0xff;
+			return packet;
+		};
+		serve(world, T, silent, other);
+		expect((await one(world, world.call(), T, { transport: "tcp" })).value).toEqual({ next: "bad" });
+	});
+
+	it("rule 7: takes a referral downwards, and calls one to the cut, above it or aside lame", async () => {
+		const referral = (owner) => (query) =>
+			reply(query, { aa: false, authorities: [record(owner, types.NS, { target: "ns1.example.com." })] });
+		const results = [];
+		for (const owner of ["example.com.", "somewhere.example.com.", "com.", ".", "other.com."]) {
+			const world = createWorld();
+			serve(world, S, referral(owner));
+			const out = await settle(world, world.ask.one(world.call(), { ...question(S), cut: "com." }));
+			results.push(out.value.reply?.kind ?? out.value.next);
+		}
+		expect(results).toEqual(["referral", "referral", "lame", "lame", "lame"]);
+	});
+
+	it("uses a route's reply without AA, and calls a public one lame", async () => {
+		const world = createWorld();
+		const plain = (query) => answer(query, { aa: false });
+		const forwarder = server("10.0.10.1", { origin: "route#f", route: "forward" });
+		const stub = server("10.0.10.2", { origin: "route#s", route: "stub" });
+		const results = [];
+		for (const to of [S, forwarder, stub]) {
+			serve(world, to, plain);
+			const out = await one(world, world.call(), to);
+			results.push(out.value.reply?.kind ?? out.value.next);
+		}
+		expect(results).toEqual(["lame", "answer", "answer"]);
+	});
+});
+
+describe("a cut", () => {
+	it("rule 9: asks two servers in lower case before the cut fails, the one that refused first", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		serve(world, T, rcodeReply(rcodes.REFUSED));
+		serve(world, U, silent);
+		world.random.next(0);
+		await cut(world, world.call(), [S, T, U]);
+		const lower = world.exchange.calls.filter((call) => nameOf(call.data) === NAME).map((call) => call.to.address);
+		expect(lower).toHaveLength(2);
+		expect(lower[0]).toBe(T.address);
+	});
+
+	it("rule 9: forgets that a server was lame when the lower-case question works", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => (nameOf(query) === NAME ? answer(query) : reply(query, { rcode: rcodes.REFUSED })));
+		const out = await cut(world, world.call(), [S]);
+		expect(out.value?.server).toBe(S);
+		expect(entriesOf(world, "lame")).toEqual([]);
+		expect(held(world, S).case).toBeGreaterThan(world.clock.now());
+	});
+
+	it("rule 10: fails at once while the cut rests", async () => {
+		const world = createWorld();
+		serve(world, S, rcodeReply(rcodes.SERVFAIL));
+		expect((await cut(world, world.call(), [S])).error.code).toBe("failed");
+		const count = world.exchange.calls.length;
+		serve(world, T, answer);
+		expect((await cut(world, world.call(), [T])).error?.code).toBe("failed");
+		expect(world.exchange.calls.length).toBe(count);
+		world.clock.advance(5_000);
+		expect((await cut(world, world.call(), [T])).value?.server).toBe(T);
+	});
+
+	it("rule 11: leaves a lame server out for 60 s, and fails when nobody is left", async () => {
+		const world = createWorld();
+		serve(world, S, rcodeReply(rcodes.SERVFAIL));
+		serve(world, T, answer);
+		world.random.next(0);
+		await cut(world, world.call(), [S, T]);
+		await cut(world, world.call(), [S, T]);
+		expect(asked(world)).toEqual([S.address, T.address, T.address]);
+		const alone = await cut(world, world.call(), [S]);
+		expect([alone.error?.code, world.exchange.calls.length]).toEqual(["failed", 3]);
+		world.clock.advance(60_000);
+		await cut(world, world.call(), [S]);
+		expect(world.exchange.calls.length).toBe(4);
+	});
+
+	it("rule 20: rejects with the code that says what happened", async () => {
+		const code = async (prepare, may) => {
+			const world = createWorld({ may });
+			prepare(world);
+			const out = await cut(world, world.call(), [S, T]);
+			return [out.error?.code, entriesOf(world, "failed").length];
+		};
+		const fill = (world) => {
+			for (let i = 0; i < 50; i++) world.servers.place(S);
+		};
+		expect(await code((world) => [fill(world), world.exchange.silent(T)])).toEqual(["busy", 0]);
+		expect(await code((world) => [world.exchange.silent(S), world.exchange.refuse(T)])).toEqual(["timeout", 1]);
+		expect(await code((world) => [world.exchange.refuse(S), world.exchange.refuse(T)])).toEqual(["unreachable", 1]);
+		expect(await code(() => {}, () => false)).toEqual(["address", 0]);
+		expect(await code((world) => [serve(world, S, rcodeReply(rcodes.SERVFAIL)), world.exchange.refuse(T)])).toEqual(["failed", 1]);
+	});
+
+	it("rule 2 of the store: notes no failed cut when its servers are of two origins", async () => {
+		const world = createWorld();
+		const own = server("10.0.10.1", { origin: "route#s", route: "stub" });
+		world.exchange.refuse(S);
+		world.exchange.refuse(own);
+		await cut(world, world.call(), [S, own]);
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
+	it("asks a silent server of origin none last for the rest of the call", async () => {
+		const world = createWorld();
+		const a = server("10.0.10.1", { origin: "none" });
+		const b = server("10.0.10.2", { origin: "none" });
+		serve(world, a, silent);
+		serve(world, b, answer);
+		const call = world.call();
+		world.random.next(0);
+		await cut(world, call, [a, b]);
+		world.random.next(0);
+		await cut(world, call, [a, b], { name: "other.example.com." });
+		expect(asked(world)).toEqual([a.address, b.address, b.address]);
+		expect(world.store.entries()).toEqual([]);
+	});
+
+	it("asks the same question three times over one transport and no fourth time", async () => {
+		const world = createWorld();
+		world.exchange.refuse(S);
+		const call = world.call();
+		const results = [];
+		for (const name of [NAME, NAME, NAME.toUpperCase(), NAME]) {
+			results.push((await settle(world, world.ask.one(call, question(S, { name })))).value.next);
+		}
+		expect(results).toEqual(["unreachable", "unreachable", "unreachable", "repeats"]);
+		expect(world.exchange.calls.length).toBe(3);
+	});
+
+	it("allows 80 exchanges in a call and no 81st", async () => {
+		const world = createWorld();
+		serve(world, S, answer);
+		const call = world.call();
+		const codes = [];
+		for (let i = 1; i <= 81; i++) {
+			const out = await settle(world, world.ask.one(call, question(S, { name: `n${i}.example.com.` })));
+			codes.push(out.error?.code ?? "reply");
+		}
+		expect([codes.slice(0, 80).every((code) => code === "reply"), codes[80], world.exchange.calls.length]).toEqual([true, "limit", 80]);
+	});
+
+	it("rule 16: starts nothing with less than 50 ms left, and waits no longer than what is left", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		const short = await one(world, world.call({ deadline: world.clock.now() + 49 }), S);
+		expect([short.error?.code, world.exchange.calls.length]).toEqual(["timeout", 0]);
+		await one(world, world.call({ deadline: world.clock.now() + 50 }), S);
+		await one(world, world.call({ deadline: world.clock.now() + 300 }), S);
+		expect(world.exchange.calls.map((call) => call.timeout)).toEqual([50, 300]);
+	});
+});
+
+describe("errors of the exchange", () => {
+	it("rule 13: goes on after unreachable and limit, and never counts unreachable towards down", async () => {
+		const world = createWorld();
+		world.exchange.refuse(S);
+		world.exchange.fail(T, "limit");
+		serve(world, U, answer);
+		for (let i = 0; i < 3; i++) await one(world, world.call(), S);
+		expect((await one(world, world.call(), T)).value).toEqual({ next: "limit" });
+		expect([held(world, S), held(world, T)]).toEqual([null, null]);
+		expect((await cut(world, world.call(), [S, T, U])).value?.server).toBe(U);
+	});
+
+	it("rule 13: rejects read-only with where, aborted as a timeout, and denied as failed and counted", async () => {
+		const run = async (code) => {
+			const world = createWorld();
+			world.exchange.fail(S, code);
+			const out = await one(world, world.call(), S);
+			return [out.error?.code, out.error?.to?.transport, world.servers.status().fault, held(world, S)];
+		};
+		expect(await run("read-only")).toEqual(["read-only", "udp", 0, null]);
+		expect(await run("aborted")).toEqual(["timeout", undefined, 0, null]);
+		expect(await run("denied")).toEqual(["failed", undefined, 1, null]);
+	});
+
+	it("rule 13: takes a code it doesn't know as a fault of this host", async () => {
+		const world = createWorld();
+		const odd = () => Promise.reject(Object.assign(new Error("odd"), { code: "odd" }));
+		const ask = createAsk({
+			exchange: { udp: odd, tcp: odd },
+			clock: world.clock,
+			random: world.random,
+			servers: world.servers,
+			may: () => true
+		});
+		const out = await settle(world, ask.one(ask.begin({ lan: true }), question(S)));
+		expect([out.error?.code, world.servers.status().fault]).toEqual(["failed", 1]);
+		expect(world.servers.status().running.total).toBe(0);
+	});
+
+	it("rule 13: goes to the next server when one closes over TCP, and notes nothing", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => {
+			world.exchange.fail(S, "closed");
+			return reply(query, { tc: true });
+		});
+		serve(world, T, answer);
+		world.random.next(0);
+		const out = await cut(world, world.call(), [S, T]);
+		expect(out.error).toBeUndefined();
+		expect(out.value.server).toBe(T);
+		expect(held(world, S).timeouts).toBe(0);
+		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
+		expect(world.servers.status().fault).toBe(0);
+	});
+});
+
+describe("short names", () => {
+	it("rule 18: counts nothing against a server, and keeps its time", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		for (let i = 0; i < 3; i++) await one(world, world.call(), S, { short: true });
+		expect(held(world, S)).toBeNull();
+		serve(world, T, rcodeReply(rcodes.SERVFAIL));
+		const failed = await cut(world, world.call(), [T], { short: true });
+		expect(failed.error.code).toBe("failed");
+		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
+		serve(world, U, answer);
+		await one(world, world.call(), U, { short: true });
+		expect(held(world, U).srtt).toBeDefined();
+	});
+});
+
+describe("letting go", () => {
+	const left = (world, signal) => [world.servers.status().running.total, world.clock.pending(), getEventListeners(signal, "abort").length];
+
+	it("rule 17: holds nothing after any way a call ends", async () => {
+		const ways = {
+			answer: (world) => serve(world, S, answer),
+			silence: (world) => serve(world, S, silent),
+			refused: (world) => world.exchange.refuse(S),
+			fault: (world) => world.exchange.fail(S, "denied")
+		};
+		for (const [way, prepare] of Object.entries(ways)) {
+			const world = createWorld();
+			prepare(world);
+			const controller = new AbortController();
+			await cut(world, world.call({ signal: controller.signal }), [S]);
+			expect(left(world, controller.signal), way).toEqual([0, 0, 0]);
+		}
+	});
+
+	it("rule 17: lets everything go in the same tick as an abort, and a second abort does nothing", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		const controller = new AbortController();
+		const call = world.call({ signal: controller.signal });
+		const running = world.ask.cut(call, cutOf([S]));
+		running.catch(() => {});
+		expect(world.servers.status().running.total).toBe(1);
+		controller.abort();
+		expect(left(world, controller.signal)).toEqual([0, 0, 0]);
+		controller.abort();
+		expect((await settle(world, running)).error.code).toBe("timeout");
+		expect((await cut(world, call, [S])).error.code).toBe("timeout");
+		expect(world.exchange.calls.length).toBe(1);
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+});
+
+describe("privacy", () => {
+	/** Make a server lame, another down and a cut failed, as one call sees them. */
+	async function learn(world, options, list) {
+		serve(world, list[0], rcodeReply(rcodes.SERVFAIL));
+		serve(world, list[1], silent);
+		for (let i = 0; i < 3; i++) await one(world, world.call(options), list[1]);
+		await cut(world, world.call(options), [list[0]]);
+	}
+
+	it("keeps what a call inside learns from a call outside, and the other way round", async () => {
+		for (const lan of [true, false]) {
+			const world = createWorld();
+			await learn(world, { lan }, [S, T]);
+			expect(held(world, T, !lan)).toBeNull();
+			serve(world, S, answer);
+			expect((await cut(world, world.call({ lan: !lan }), [S])).value?.server).toBe(S);
+		}
+	});
+
+	it("keeps what is learnt from one origin from another", async () => {
+		const world = createWorld();
+		const routed = (to) => server(to.address, { origin: "route#s", route: "stub" });
+		await learn(world, {}, [S, T]);
+		expect(held(world, routed(T))).toBeNull();
+		serve(world, S, answer);
+		expect((await cut(world, world.call(), [routed(S)])).value?.server.origin).toBe("route#s");
+	});
+
+	it("lets an isolated call change nothing", async () => {
+		const world = createWorld();
+		await learn(world, {}, [S, T]);
+		world.clock.advance(20_000);
+		const before = [world.store.entries(), world.servers.status(), world.servers.families.state()];
+		const behaviour = [answer, silent, rcodeReply(rcodes.SERVFAIL), rcodeReply(rcodes.FORMERR), lowerOnly, rcodeReply(rcodes.NXDOMAIN)];
+		for (const [i, fn] of behaviour.entries()) {
+			const to = server(`203.0.113.${i + 1}`);
+			serve(world, to, fn);
+			await cut(world, world.call({ isolated: true }), [to]);
+		}
+		world.exchange.fail(U, "denied");
+		await cut(world, world.call({ isolated: true }), [U]);
+		expect([world.store.entries(), world.servers.status(), world.servers.families.state()]).toEqual(before);
+	});
+
+	it("rule 14: rejects an isolated call that would need TCP or another port", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => reply(query, { tc: true }), answer);
+		const tcp = await one(world, world.call({ isolated: true }), S);
+		expect([tcp.error?.code, tcp.error?.to]).toEqual(["read-only", { address: S.address, port: 53, transport: "tcp" }]);
+		const other = server("10.0.10.1", { origin: "route#s", route: "stub", port: 5353 });
+		serve(world, other, answer);
+		const port = await one(world, world.call({ isolated: true }), other);
+		expect([port.error?.code, port.error?.to]).toEqual(["read-only", { address: other.address, port: 5353, transport: "udp" }]);
+		expect((await one(world, world.call({ isolated: true }), S, { transport: "tcp" })).error?.code).toBe("read-only");
+		expect(transports(world)).toEqual(["udp"]);
+	});
+
+	it("sends nothing that may refuses: the first time", async () => {
+		const world = createWorld({ may: () => false });
+		serve(world, S, answer);
+		expect((await one(world, world.call(), S)).value).toEqual({ next: "may" });
+		expect(world.exchange.calls).toEqual([]);
+	});
+
+	it("takes a may that throws, or says anything but true, as no", async () => {
+		for (const may of [() => 1, () => undefined, () => Promise.resolve(true), () => JSON.parse("{")]) {
+			const world = createWorld({ may });
+			serve(world, S, answer);
+			expect((await one(world, world.call(), S)).value).toEqual({ next: "may" });
+			expect(world.exchange.calls).toEqual([]);
+		}
+	});
+
+	/** `may` says yes `times` times, then no. */
+	function allow(times) {
+		let count = 0;
+		return () => ++count <= times;
+	}
+
+	it("sends nothing that may refuses: over TCP", async () => {
+		const world = createWorld({ may: allow(1) });
+		serve(world, S, (query) => reply(query, { tc: true }), answer);
+		expect((await one(world, world.call(), S)).value).toEqual({ next: "may" });
+		expect(transports(world)).toEqual(["udp"]);
+	});
+
+	it("sends nothing that may refuses: without EDNS", async () => {
+		const world = createWorld({ may: allow(1) });
+		serve(world, S, rcodeReply(rcodes.FORMERR));
+		expect((await one(world, world.call(), S)).value).toEqual({ next: "may" });
+		expect(world.exchange.calls.length).toBe(1);
+	});
+
+	it("sends nothing that may refuses: in lower case before the cut fails", async () => {
+		const world = createWorld({ may: allow(1) });
+		serve(world, S, lowerOnly);
+		await cut(world, world.call(), [S]);
+		expect(world.exchange.calls.length).toBe(1);
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
+	it("sends nothing that may refuses: in lower case before an NXDOMAIN", async () => {
+		const world = createWorld({ may: allow(1) });
+		serve(world, S, rcodeReply(rcodes.NXDOMAIN));
+		expect((await one(world, world.call(), S)).value).toEqual({ next: "may" });
+		expect(world.exchange.calls.length).toBe(1);
+	});
+
+	it("sends nothing that may refuses: a repeat", async () => {
+		const world = createWorld({ may: allow(2) });
+		serve(world, S, silent);
+		await cut(world, world.call(), [S]);
+		expect(world.exchange.calls.length).toBe(2);
+	});
+});
+
+describe("a random run", () => {
+	it("ends every call of 200 seeds, keeps the limits and sends nothing to a server may refuses", async () => {
+		const counts = { answer: 0, silent: 0, shorten: 0, forge: 0, refused: 0, unreachable: 0, lower: 0, barred: 0 };
+		const ends = {};
+		const behaviours = Object.keys(counts).filter((key) => key !== "barred");
+		const wrong = [];
+		const made = new Set();
+		for (let seed = 0; seed < 200; seed++) {
+			const draw = createRandom({ seed: 10_000 + seed });
+			const barred = new Set();
+			const world = createWorld({ seed, may: (q, to) => !barred.has(to.address) });
+			const plan = [];
+			const list = Array.from({ length: 1 + draw.int(5) }, (_, i) => {
+				const to = server(`198.51.100.${i + 1}`);
+				const how = behaviours[draw.int(behaviours.length)];
+				counts[how]++;
+				plan.push(how);
+				if (how === "answer") serve(world, to, answer);
+				if (how === "silent") serve(world, to, silent);
+				if (how === "shorten") serve(world, to, (query) => reply(query, { tc: true }), draw.int(2) === 0 ? answer : silent);
+				if (how === "forge") {
+					for (let n = 1 + draw.int(6); n > 0; n--) {
+						world.exchange.forge(to, (query) => {
+							const packet = answer(query);
+							packet[0] ^= 0xff;
+							return packet;
+						});
+					}
+					serve(world, to, draw.int(2) === 0 ? answer : silent, answer);
+				}
+				if (how === "refused") serve(world, to, rcodeReply(rcodes.REFUSED));
+				if (how === "unreachable") world.exchange.refuse(to);
+				if (how === "lower") serve(world, to, (query) => answer(query, { lower: true }), answer);
+				if (draw.int(6) === 0) {
+					barred.add(to.address);
+					counts.barred++;
+					plan.push("barred");
+				}
+				return to;
+			});
+			made.add(plan.join(" "));
+			const controller = new AbortController();
+			const out = await cut(world, world.call({ signal: controller.signal }), list);
+			const end = out === null ? "hangs" : (out.error?.code ?? "reply");
+			ends[end] = (ends[end] ?? 0) + 1;
+			const each = {};
+			for (const call of world.exchange.calls) {
+				const key = `${call.to.address} ${call.transport}`;
+				each[key] = (each[key] ?? 0) + 1;
+				if (barred.has(call.to.address)) wrong.push([seed, "barred", call.to.address]);
+			}
+			if (Object.values(each).some((count) => count > 3) || world.exchange.calls.length > 80) wrong.push([seed, "limit"]);
+			if (world.servers.status().running.total !== 0 || world.clock.pending() !== 0) wrong.push([seed, "held"]);
+			if (getEventListeners(controller.signal, "abort").length !== 0 || end === "hangs") wrong.push([seed, "open"]);
+		}
+		console.log("random run: servers of each kind", counts, "ends", ends, "different plans", made.size);
+		expect(wrong).toEqual([]);
+		expect(Object.values(counts).every((count) => count > 30)).toBe(true);
+		expect(made.size).toBeGreaterThan(120);
+		expect(ends.reply).toBeGreaterThan(50);
+	});
+});
