@@ -75,6 +75,15 @@ export function match(data, sent) {
 }
 
 /**
+ * Is a packet taken as the reply? Its letters count only where this packet's were mixed here: elsewhere a difference in case says
+ * nothing. A reply without a question is taken only where `bare` allows it.
+ */
+function taken(data, packet, mixed, bare) {
+	const result = match(data, packet);
+	return result === "match" || (result === "case" && !mixed) || (result === "bare" && bare);
+}
+
+/**
  * Set the case of the letters in the question's labels: at random, or all small. A length octet is never touched.
  * @returns {number} how many letters were mixed
  */
@@ -209,7 +218,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		call.exchanges++;
 		call.repeats.set(repeat, repeats + 1);
-		const full = servers.wait(call, server);
+		const full = servers.wait(call, server, transport);
 		const time = Math.min(full, left);
 		// Less than the server would have had: if nothing comes, that says nothing about it.
 		const clipped = time < full;
@@ -224,9 +233,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		};
 		if (transport === "udp") {
 			options.match = (data) => {
-				const result = match(data, packet);
-				if (result === "case" && mixed) caseSeen = true;
-				return result === "match" || (result === "bare" && how.bare);
+				if (mixed && match(data, packet) === "case") caseSeen = true;
+				return taken(data, packet, mixed, how.bare);
 			};
 		}
 
@@ -312,26 +320,25 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				return out.why === "timeout" && !udp ? { next: "timeout", tcp: true } : { next: out.why };
 			}
 
+			// Over TCP the exchange hands on whatever came: a packet that answers another question is not heard.
+			if (!taken(out.data, out.packet, out.mixed, udp && how.bare)) return { next: "bad" };
+			// The server has been heard, whether or not the packet can be read: its silences are over and the cut is not silent.
+			heard.spoke = true;
+			heard.reasons?.delete("timeout");
+			if (internet) servers.replied(call, server);
+			if (internet) servers.failed.drop(call, cutKey, heard.origin ?? server.origin);
 			if (out.mismatched > limits.exchange.mismatched) {
 				changed = false;
 				how.transport = "tcp";
 				continue;
 			}
-			const found = match(out.data, out.packet);
-			if (!udp && found !== "match" && found !== "case") return { next: "bad" };
-			// Any reply of this question ends the run of silences, one that can't be read too.
-			if (internet) servers.replied(call, server);
 			let message;
 			try {
 				message = wire().decode(out.data);
 			} catch {
 				return { next: "bad" };
 			}
-			// Whatever it says, the cut is not silent.
-			heard.spoke = true;
-			heard.reasons?.delete("timeout");
-			if (internet) servers.failed.drop(call, cutKey, heard.origin ?? server.origin);
-			if (found === "bare") {
+			if (match(out.data, out.packet) === "bare") {
 				// Without the question it may be a forger's: one more try without EDNS, and nothing is noted.
 				if (!how.edns) return { next: "bad" };
 				how.edns = false;

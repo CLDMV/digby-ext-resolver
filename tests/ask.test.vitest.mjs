@@ -402,6 +402,25 @@ describe("reading the reply", () => {
 		expect((await one(world, world.call(), T, { transport: "tcp" })).value).toEqual({ next: "bad" });
 	});
 
+	it("W11b: takes a reply that differs in case only wherever it didn't mix the letters", async () => {
+		const changed = (query) => {
+			const data = answer(query);
+			data[13] ^= 0x20;
+			return data;
+		};
+		const asked = { name: "NS1.Example.net." };
+		for (const [way, to, extra] of [
+			["forwarder", server("10.0.10.1", { origin: "route#f", route: "forward" }), asked],
+			["stub server", server("10.0.10.2", { origin: "route#s", route: "stub" }), asked],
+			["lower case", S, { ...asked, lower: true }]
+		]) {
+			const world = createWorld();
+			serve(world, to, changed);
+			const out = await one(world, world.call(), to, extra);
+			expect([out.value?.reply?.transport, world.exchange.calls.length], way).toEqual(["udp", 1]);
+		}
+	});
+
 	it("rule 7: takes a referral downwards, and calls one to the cut, above it or aside lame", async () => {
 		const referral = (owner) => (query) =>
 			reply(query, { aa: false, authorities: [record(owner, types.NS, { target: "ns1.example.com." })] });
@@ -980,7 +999,7 @@ describe("what a failure says, and about whom", () => {
 			return data;
 		};
 		const ways = {
-			letters: [changed, silent, "timeout"],
+			letters: [changed, silent, undefined],
 			truncated: [(query) => reply(query, { tc: true }), null, "unreachable"]
 		};
 		for (const [way, [udp, tcp, code]] of Object.entries(ways)) {
@@ -1163,13 +1182,23 @@ describe("what a failure says, and about whom", () => {
 		expect(entriesOf(world, "failed")[0]?.value.pause).toBe(5_000);
 	});
 
+	it("H9: drops a first silent name at a reply that can't be read", async () => {
+		const world = createWorld();
+		world.servers.failed.note(world.call(), key(), "public", named("a"));
+		serve(world, S, ways.garbage);
+		await asks(world, [S], "b");
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
 	it("H10: takes nothing as evidence unless every server was silent or unreachable", async () => {
 		let count = 0;
+		let other = 0;
 		const cases = {
 			"one answers SERVFAIL": [silent, ways.servfail],
 			"one is never asked": [silent, silent, 820],
 			"one is silent over TCP only": [silent, (query) => reply(query, { tc: true })],
-			"silent, then SERVFAIL": [(query) => (count++ === 0 ? null : ways.servfail(query))]
+			"silent, then SERVFAIL": [(query) => (count++ === 0 ? null : ways.servfail(query))],
+			"silent, then a reply that can't be read": [(query) => (other++ === 0 ? null : ways.garbage(query))]
 		};
 		for (const [name, [first, second, time = 4_000]] of Object.entries(cases)) {
 			const world = createWorld();
@@ -1209,7 +1238,19 @@ describe("what a failure says, and about whom", () => {
 		const call = world.call();
 		await one(world, call, S);
 		await one(world, call, S);
-		expect(world.exchange.calls.map((each) => each.timeout)).toEqual([800, 200, 400, 400]);
+		expect(world.exchange.calls.map((each) => each.timeout)).toEqual([800, 400, 400, 800]);
+	});
+
+	it("H12: takes a TCP reply that needs two round trips at the first try, and gives a forwarder the setting", async () => {
+		const world = createWorld();
+		const slow = (query) => new Promise((resolve) => world.clock.timers.set(() => resolve(answer(query)), 150));
+		serve(world, S, (query) => reply(query, { tc: true }), slow);
+		world.exchange.delay(S, 150);
+		for (let i = 0; i < 20; i++) world.servers.answered(world.call(), S, 150);
+		expect((await one(world, world.call(), S)).value?.reply?.transport).toBe("tcp");
+		serve(world, F, (query) => reply(query, { tc: true }), answer);
+		await one(world, world.call(), F);
+		expect(world.exchange.calls.map((each) => each.timeout)).toEqual([200, 400, 1_500, 1_500]);
 	});
 
 	it("H13: puts a server down for three different names of type A or PTR in a row, and for nothing else", async () => {

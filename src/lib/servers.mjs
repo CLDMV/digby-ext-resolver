@@ -223,13 +223,15 @@ export function createServers({ clock, random, store, probe }) {
 
 		/**
 		 * How long the next exchange with a server is waited for, in milliseconds. A forwarder gets the setting: its time depends on
-		 * the name. For any other, each silence of the server in this call doubles the wait.
+		 * the name. For any other, each silence of the server in this call, but one to a shortened name, doubles the wait, and over TCP it
+		 * is `wait.tcp` times as long.
 		 */
-		wait(call, server) {
+		wait(call, server, transport = "udp") {
 			if (isForwarder(server)) return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);
-			return Math.min(time * 2 ** (call.silent.get(idOf(server)) ?? 0), call.timeout);
+			const trips = transport === "tcp" ? wait.tcp : 1;
+			return Math.min(time * 2 ** (call.silent.get(idOf(server)) ?? 0) * trips, call.timeout);
 		},
 
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */

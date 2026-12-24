@@ -39,8 +39,9 @@ export const limits = freeze({
 	// Octets.
 	edns: { size: 1232, large: 1452 },
 	// Milliseconds.
-	// `most` is the setting `timeout` where a call names none.
-	wait: { first: 800, least: 200, most: 1_500 },
+	// `most` is the setting `timeout` where a call names none. `tcp`: TCP needs two round trips where UDP needs one, so the wait over
+	// TCP is that many times as long.
+	wait: { first: 800, least: 200, most: 1_500, tcp: 2 },
 	// Counts. `down`: different names in a row, unanswered, that put a server last. `names`: different names, unanswered by every
 	// server of a cut, that rest the cut. `family`: failures in a row, from different servers, after which an address family is
 	// checked. `lower`: servers of a cut that are asked once more in lower case before the question to them is given up.

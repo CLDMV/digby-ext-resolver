@@ -17,13 +17,13 @@ For the servers of a zone:
 
 ## How long a server is waited for
 
-A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup. Silence to a shortened name doesn't count towards that.
+A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup. Silence to a shortened name doesn't count towards that. Over TCP the wait is twice as long, again at most the setting, since a connection takes a round trip of its own.
 
 A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
 
 ## Checks against forged replies
 
-Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. A server that has answered a mixed question before is not left in lower case because one lower-case question worked. Forwarders and the servers of forward and stub zones are asked without this.
+Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. Case is compared only where it was mixed: a reply that differs in case from a question sent as it came is taken. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. A server that has answered a mixed question before is not left in lower case because one lower-case question worked. Forwarders and the servers of forward and stub zones are asked without this.
 
 ## What happens when a server is down
 
