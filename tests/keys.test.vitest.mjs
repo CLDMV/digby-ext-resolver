@@ -209,9 +209,9 @@ describe("loading keys", () => {
 		expect(loads({ algorithm: 8, publicKey: rsaField({ bits: 4096, zeros: 2 }) })).toBe(1);
 	});
 
-	it.each([false, true])("takes an exponent of 4 octets and not 5 (long form of its length: %s)", (long) => {
-		expect(loads({ algorithm: 8, publicKey: rsaField({ exponent: [0, 1, 0, 1], long }) })).toBe(1);
-		expect(loads({ algorithm: 8, publicKey: rsaField({ exponent: [0, 0, 1, 0, 1], long }) })).toBe(0);
+	it.each([false, true])("takes an exponent of 5 octets and not 6 (long form of its length: %s)", (long) => {
+		expect(loads({ algorithm: 8, publicKey: rsaField({ exponent: [1, 0, 0, 0, 1], long }) })).toBe(1);
+		expect(loads({ algorithm: 8, publicKey: rsaField({ exponent: [0, 1, 0, 0, 0, 1], long }) })).toBe(0);
 	});
 
 	it.each([

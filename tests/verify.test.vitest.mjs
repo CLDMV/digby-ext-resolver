@@ -149,6 +149,10 @@ describe("dates", () => {
 		expect(await check(set(), over, { inception: WALL + 5000 })).toEqual(good(WALL + 86_400));
 		expect(await check(set(), over, { signer: "example.net." })).toEqual(no("signature"));
 	});
+
+	it.each([undefined, null, 0])("looks at them with dates: %s", async (dates) => {
+		expect(await check(set(), { dates }, { expiration: WALL - 5000 })).toEqual(no("expired"));
+	});
 });
 
 describe("what has to hold before anything is checked", () => {
@@ -164,6 +168,7 @@ describe("what has to hold before anything is checked", () => {
 		["the key is of another algorithm", "key", () => ({ key: { ...entry, algorithm: 14 } })],
 		["the key has another tag", "key", (s) => ({ signature: signer.sign(s.records, { tag: (entry.tag + 1) & 0xffff }) })],
 		["the key is another zone's", "key", () => ({ key: { ...entry, record: { ...entry.record, name: "example.net." } } })],
+		["the key is of another class", "key", () => ({ key: { ...entry, record: { ...entry.record, class: 3 } } })],
 		["the RRSIG counts more labels than the owner has", "signature", (s) => ({ signature: signer.sign(s.records, { labels: 4 }) })],
 		["the wildcard would be above the zone", "signature", (s) => ({ signature: signer.sign(s.records, { wildcard: "*.org." }) })]
 	];

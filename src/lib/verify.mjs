@@ -69,7 +69,7 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 	const top = labelsOf(apex);
 	// The owner is the zone or below it, at a label edge.
 	if (top.length > labels.length || !top.every((label, i) => same(label, labels[labels.length - top.length + i]))) return bad;
-	if (!same(octets(key.record.name), apex) || key.algorithm !== rrsig.algorithm || key.tag !== rrsig.keyTag) return { reason: "key" };
+	if (!same(octets(key.record.name), apex) || key.record.class !== signature.class || key.algorithm !== rrsig.algorithm || key.tag !== rrsig.keyTag) return { reason: "key" };
 
 	// RFC 4034 3.1.3: the root and a leading "*" are not counted. A wildcard above the zone is not this zone's.
 	const star = labels.length > 0 && labels[0].length === 2 && labels[0][1] === 0x2a;
@@ -80,7 +80,7 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 	// Serial number arithmetic (RFC 4034 3.1.5): "| 0" is the signed distance modulo 2^32.
 	const now = clock.wall();
 	const left = (rrsig.expiration - now) | 0;
-	if (dates) {
+	if (dates !== false) {
 		if (left < -limits.check.tolerance) return { reason: "expired" };
 		if (((rrsig.inception - now) | 0) > limits.check.tolerance) return { reason: "early" };
 	}
