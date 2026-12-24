@@ -373,7 +373,8 @@ describe("the question", () => {
 
 	it("rule 15: takes the entry by the route and the port", async () => {
 		const world = createWorld();
-		const list = [S, server("10.0.10.1", { origin: "route#s", route: "stub" }), server("10.0.10.1", { origin: "route#s", route: "stub", port: 5353 })];
+		const stub = { origin: "route#s", route: "stub" };
+		const list = [S, server("10.0.10.1", stub), server("10.0.10.1", { ...stub, port: 5353 })];
 		for (const to of list) {
 			serve(world, to, answer);
 			await one(world, world.call(), to);
