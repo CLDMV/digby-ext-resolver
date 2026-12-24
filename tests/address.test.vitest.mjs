@@ -93,6 +93,17 @@ describe("address first", () => {
 		expect(asked(world).length).toBeGreaterThan(before);
 		expect(kept(world, "failed")).toEqual([]);
 	});
+
+	it("asks a cut that rests for the others when address says something about one of its names", async () => {
+		const net = "two.net. NS ns1.two.net.\nns1.two.net. A 203.0.113.67\ntwo.net. NS ns2.two.net.\nns2.two.net. A 203.0.113.66";
+		const world = createWorld(basic({ net }));
+		for (const address of ["203.0.113.66", "203.0.113.67"]) world.exchange.silent(address);
+		for (const name of ["a.two.net.", "b.two.net."]) await look(world, name);
+		expect(kept(world, "failed")).toHaveLength(1);
+		const before = asked(world).length;
+		await look(world, "c.two.net.", { address: (host) => (host === "ns1.two.net." ? { addresses: [] } : null) });
+		expect(asked(world).length).toBeGreaterThan(before);
+	});
 });
 
 describe("lookups", () => {
@@ -207,7 +218,9 @@ describe("lookups", () => {
 
 	it("W8: ends two cuts that need each other with address, in under 20 exchanges", async () => {
 		const world = createWorld(basic({ net: "a.net. NS ns.b.net.\nb.net. NS ns.a.net." }));
-		expect((await look(world, "www.a.net.")).error?.code).toBe("address");
+		const out = await look(world, "www.a.net.");
+		// Without an end there is no result at all.
+		expect(out?.error?.code).toBe("address");
 		expect(asked(world).length).toBeLessThan(20);
 	});
 
@@ -253,9 +266,11 @@ describe("lookups", () => {
 	});
 
 	it("counts nothing against a cut when address said something on the way to one of its servers", async () => {
-		const world = createWorld(glueless({ net: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com." }));
+		const net = "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com.";
+		const world = createWorld(glueless({ hosts: "", net }));
 		world.exchange.silent("203.0.113.66");
-		const address = (host) => (host === "ns1.example.com." ? { addresses: [] } : null);
+		// The server of example.com. is one that `address` gave, and it says that the host doesn't exist.
+		const address = (host) => (host === "ns1.example.com." ? { addresses: [HOSTS] } : null);
 		for (const name of ["www.example.net.", "ftp.example.net."]) expect((await look(world, name, { address })).error?.code).toBe("timeout");
 		expect(kept(world, "failed")).toEqual([]);
 	});
@@ -336,5 +351,12 @@ describe("lookups", () => {
 		const before = to(world, EXAMPLE).length;
 		await look(world, "c.d.example.net.");
 		expect(to(world, EXAMPLE)[before]).toBe(`${EXAMPLE} d.example.net. A`);
+	});
+
+	it("counts nothing against a cut when the lookup of a name server of it got no answer", async () => {
+		const world = createWorld(glueless({ net: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com." }));
+		for (const address of ["203.0.113.66", HOSTS]) world.exchange.silent(address);
+		for (const name of ["www.example.net.", "ftp.example.net."]) expect((await look(world, name)).error?.code).toBe("timeout");
+		expect(kept(world, "failed").filter((entry) => entry.includes("net"))).toEqual([]);
 	});
 });

@@ -22,7 +22,7 @@
  * depth and number, and ask.mjs limits the exchanges and the time.
  *
  * Each walk has a node: the one `find` started, or a lookup of a name server's address. `needs` are the lookups it waits for, `ours`
- * says that `address` said something on its way, `gave` that name servers were left unasked.
+ * says that `address` said something on its way, `gave` that name servers were left unasked or a lookup got no answer.
  */
 
 import { redirects, rejection } from "./ask.mjs";
@@ -169,6 +169,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			started++;
 			state.lookups++;
 			state.looking.set(next.host, child);
+			// Before it runs: a lookup that it begins at once must see that this walk waits for it.
+			self.needs.add(child);
 			child.result = lookup(state, half, cut, next, child, depth + 1).finally(() => state.looking.delete(next.host));
 			return child;
 		}
@@ -223,6 +225,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				else if (found.length === 0) {
 					if (broken !== null) throw broken;
 					if (visit.pending.length > 0) skipped = self.gave = true;
+					// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
 					return skipped || visit.origin === "none" ? false : null;
 				}
 			}
@@ -237,12 +240,14 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		const { domain, constants } = wire();
 		const types = constants.type();
 		const IN = constants.class().IN;
+		let missed = false;
 		for (const family of families) {
 			const type = family === 4 ? types.A : types.AAAA;
 			let out;
 			try {
 				out = await walk(state, { name: host, type }, depth, self);
 			} catch (err) {
+				missed = true;
 				if (!unanswered(err)) throw err;
 				continue;
 			}
@@ -273,6 +278,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			keep(addresses, set.ttl);
 			return { addresses, found, said };
 		}
+		// No answer says nothing about the host: it may well have an address, so servers may be missing.
+		if (missed) self.gave = true;
 		return null;
 	}
 
