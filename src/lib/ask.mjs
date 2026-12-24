@@ -413,8 +413,9 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	 * One question to the servers of one cut, until one gives a usable reply.
 	 *
 	 * With `short` (a shortened name) each server is asked once. `accept(reply, server)` returning false makes a reply of no use; a
-	 * throw of it ends the question. `more` returns further servers, or null when there are none: it is called each time every
-	 * server has had its one try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
+	 * throw of it ends the question. `more` returns further servers, null when there are none, or false when there may be some
+	 * that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
+	 * try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
 	 * pause of the cut is read and noted only when every server's origin is that one.
 	 * @returns {Promise<{ reply: object, server: object }>}
 	 */
@@ -440,8 +441,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const asked = new Set();
 		const pool = [...usable];
 		const tries = new Map();
-		/** `more`, until it has said null. */
+		/** `more`, until it has said null or false. */
 		let further = more;
+		/** `more` left servers out. */
+		let left = false;
 
 		/** A server that came later takes part like the others. */
 		function join(server) {
@@ -488,7 +491,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		 * or unreachable, and one at least was silent. Not while further servers may still come.
 		 */
 		const evidence = () => {
-			if (!silenceCounts(internet, short, type) || further !== null || !agreed()) return;
+			if (!silenceCounts(internet, short, type) || further !== null || left || !agreed()) return;
 			const each = [...seen.values()];
 			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
 				servers.failed.note(call, cutKey, origin, wire().domain.key(name));
@@ -501,8 +504,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				if (further !== null && pool.every((server) => tries.has(server))) {
 					const found = await further();
 					if (call.signal?.aborted) throw aborted();
-					if (found === null) further = null;
-					else for (const server of found) join(server);
+					if (found === null || found === false) {
+						further = null;
+						left = found === false;
+					} else for (const server of found) join(server);
 					continue;
 				}
 				// A shortened name gets no second round.

@@ -20,7 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 import { settle } from "./helpers/asking.mjs";
-import { answered, asked, basic, createWorld, kept, look, respond, types } from "./helpers/walking.mjs";
+import { answered, asked, basic, createWorld, kept, look, qname, respond, route, types } from "./helpers/walking.mjs";
 
 const ROOT = "198.51.100.1";
 const NET = "198.51.100.2";
@@ -250,5 +250,91 @@ describe("lookups", () => {
 			expect(value.map((each) => each.reason?.code)).toEqual(dead ? ["timeout", "timeout"] : [undefined, undefined]);
 			expect(kept(world, "failed")).toHaveLength(dead ? 1 : 0);
 		}
+	});
+
+	it("counts nothing against a cut when address said something on the way to one of its servers", async () => {
+		const world = createWorld(glueless({ net: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com." }));
+		world.exchange.silent("203.0.113.66");
+		const address = (host) => (host === "ns1.example.com." ? { addresses: [] } : null);
+		for (const name of ["www.example.net.", "ftp.example.net."]) expect((await look(world, name, { address })).error?.code).toBe("timeout");
+		expect(kept(world, "failed")).toEqual([]);
+	});
+
+	it("counts nothing against a cut when a name server of it was left unasked", async () => {
+		const names = [1, 2, 3, 4, 5].map((i) => `example.net. NS h${i}.example.com.`).join("\n");
+		const world = createWorld(glueless({ hosts: "", net: `example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\n${names}` }));
+		world.exchange.silent("203.0.113.66");
+		expect((await look(world, "www.example.net.")).error?.code).toBe("timeout");
+		expect(kept(world, "failed")).toEqual([]);
+	});
+
+	it("waits for a lookup that another one has started", async () => {
+		const world = createWorld({
+			...basic({ root: COMS }),
+			"net.": { at: NET, zone: "example.net. NS h1.prov.com.\nexample.net. NS h2.prov.com." },
+			"com.": { at: COM, zone: `prov.com. NS g.other.com.\nother.com. NS ns1.other.com.\nns1.other.com. A ${HOSTS}` },
+			"other.com.": { at: HOSTS, zone: "g A 203.0.113.9" },
+			"prov.com.": { at: "203.0.113.9", zone: "h1 A 203.0.113.66\nh2 A 203.0.113.67" }
+		});
+		for (const address of ["203.0.113.66", "203.0.113.67"]) world.exchange.silent(address);
+		expect((await look(world, "www.example.net.")).error?.code).toBe("timeout");
+		expect([to(world, "203.0.113.66").length > 0, to(world, "203.0.113.67").length > 0]).toEqual([true, true]);
+	});
+
+	it("asks for the family with the better rank first", async () => {
+		const world = createWorld(glueless());
+		world.servers.families.addresses(["2001:db8::9"]);
+		await look(world, "www.example.net.");
+		expect(to(world, HOSTS)).toEqual([`${HOSTS} ns.example.com. AAAA`, `${HOSTS} ns.example.com. A`]);
+	});
+
+	it("takes four addresses of a looked-up host at most", async () => {
+		const hosts = [5, 81, 82, 83, 84, 85].map((i) => `ns A 203.0.113.${i}`).join("\n");
+		const world = createWorld(glueless({ hosts }));
+		await look(world, "www.example.net.");
+		expect(world.store.entries().find((entry) => entry.kind === "address")?.value.addresses).toHaveLength(4);
+	});
+
+	it("keeps that a host has no address for as long as the SOA's minimum says", async () => {
+		const world = createWorld(glueless());
+		const data = { mname: "ns.example.com.", rname: "hostmaster.example.com.", serial: 1, refresh: 3600, retry: 600, expire: 86400, minimum: 120 };
+		world.exchange.udp.answer(HOSTS, (query) => respond(query, { authorities: [record("example.com.", types.SOA, data, 7200)] }));
+		await look(world, "www.example.net.");
+		const left = world.store.entries().find((entry) => entry.kind === "address")?.end - world.clock.now();
+		expect(left).toBeLessThanOrEqual(120_000);
+		expect(left).toBeGreaterThan(100_000);
+	});
+
+	it("keeps an address under the route when the route's cut named the host", async () => {
+		const world = createWorld(glueless());
+		world.exchange.udp.answer("10.0.10.53", (query) =>
+			respond(query, { aa: false, authorities: [record("sub.corp.example.", types.NS, { target: "ns.example.com." })] })
+		);
+		world.exchange.udp.answer(EXAMPLE, (query) => respond(query, { answers: [a("www.sub.corp.example.", "10.0.10.80")] }));
+		const out = await look(world, "www.sub.corp.example.", { start: route("10.0.10.53", "corp.example.") });
+		expect(answered(out)).toEqual(["10.0.10.80"]);
+		expect(kept(world, "address")).toEqual(["ns.example.com. 4 route#a"]);
+	});
+
+	it("goes on to no other question after busy for a shortened name", async () => {
+		const world = createWorld(basic());
+		world.exchange.fail(EXAMPLE, "limit");
+		expect((await look(world, "a.b.example.net.")).error?.code).toBe("busy");
+		expect(to(world, EXAMPLE)).toEqual([`${EXAMPLE} b.example.net. A`]);
+	});
+
+	it("notes nothing on a public cut for a shortened name that only a server address gave failed", async () => {
+		const world = createWorld(basic());
+		await look(world, "www.example.net.");
+		world.exchange.udp.answer("203.0.113.99", (query) =>
+			qname(query) === "b.example.net."
+				? respond(query, { rcode: 5, aa: false })
+				: respond(query, { answers: [a("a.b.example.net.", "203.0.113.81")] })
+		);
+		const address = (host) => (host === "ns1.example.net." ? { addresses: ["203.0.113.99"] } : null);
+		expect(answered(await look(world, "a.b.example.net.", { address }))).toEqual(["203.0.113.81"]);
+		const before = to(world, EXAMPLE).length;
+		await look(world, "c.d.example.net.");
+		expect(to(world, EXAMPLE)[before]).toBe(`${EXAMPLE} d.example.net. A`);
 	});
 });
