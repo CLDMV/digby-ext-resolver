@@ -73,5 +73,22 @@ export const limits = freeze({
 	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets.
 	rsa: { bits: { least: 1024, most: 4096 }, exponent: 4 },
 	// Entries in a lookup's trace.
-	trace: { steps: 200 }
+	trace: { steps: 200 },
+	// The memory. `outside` is the percentage of its size that the outside may hold, `entry` the most one entry may count in
+	// octets, `questions` the most `address` questions one entry may depend on, `depth` how deeply a value may be nested.
+	memory: { outside: 25, entry: 262_144, questions: 64, depth: 8 },
+	// What the memory counts, in octets: `entry` for each entry, `letter` for each character of a string or a key, `string`,
+	// `list`, `object` and `key` (a KeyObject) for each of those, `item` and `field` for each place in a list or an object,
+	// `bytes` for a byte array, `large` in place of `small` above `edge` octets of its own.
+	cost: {
+		entry: 900,
+		letter: 2,
+		string: 40,
+		list: 200,
+		item: 16,
+		object: 40,
+		field: 16,
+		bytes: { small: 256, large: 384, edge: 64 },
+		key: 2048
+	}
 });
