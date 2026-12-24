@@ -23,7 +23,7 @@ A lookup has a time limit of its own. When less of it is left than the server wo
 
 ## Checks against forged replies
 
-Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. Case is compared only where it was mixed: a reply that differs in case from a question sent as it came is taken. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. A server that has answered a mixed question before is not left in lower case because one lower-case question worked. Forwarders and the servers of forward and stub zones are asked without this.
+Every question goes out from a new port with a new number. Questions to name servers also have the letters of the name in random case, and a reply has to repeat them. A server that can't do that is asked over TCP, or in lower case, and then left in lower case for up to an hour while it is in use. A server that has answered a mixed question before is not left in lower case because one lower-case question worked. Forwarders and the servers of forward and stub zones are asked without this. Case is compared only where it was mixed: a reply that differs in case from a question sent as it came is taken.
 
 ## What happens when a server is down
 

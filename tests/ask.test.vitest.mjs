@@ -1190,6 +1190,21 @@ describe("what a failure says, and about whom", () => {
 		expect(entriesOf(world, "failed")).toEqual([]);
 	});
 
+	it("hears a server whose reply came among too many mismatched packets, whatever TCP then does", async () => {
+		const world = createWorld();
+		world.servers.failed.note(world.call(), key(), "public", named("a"));
+		for (let i = 0; i < 4; i++) {
+			world.exchange.forge(S, (query) => {
+				const packet = answer(query);
+				packet[0] ^= 0xff;
+				return packet;
+			});
+		}
+		serve(world, S, answer, silent);
+		await asks(world, [S], "b");
+		expect(entriesOf(world, "failed")).toEqual([]);
+	});
+
 	it("H10: takes nothing as evidence unless every server was silent or unreachable", async () => {
 		let count = 0;
 		let other = 0;
