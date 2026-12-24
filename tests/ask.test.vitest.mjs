@@ -899,7 +899,8 @@ describe("privacy", () => {
 		serve(world, S, lowerOnly);
 		await cut(world, world.call(), [S]);
 		expect(world.exchange.calls.length).toBe(1);
-		expect(entriesOf(world, "failed")).toEqual([]);
+		// The one server stayed silent for its whole wait: the name is noted, and nothing rests.
+		expect(entriesOf(world, "failed").map((entry) => entry.value.pause)).toEqual([0]);
 	});
 
 	it("sends nothing that may refuses: in lower case before an NXDOMAIN", async () => {

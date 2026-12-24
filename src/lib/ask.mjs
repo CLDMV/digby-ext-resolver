@@ -33,6 +33,10 @@ const evidential = (type) => type === wire().constants.type().A || type === wire
 /** Does silence count, against a server or a cut? Not for a configured one, and never for a shortened name. */
 const silenceCounts = (internet, short, type) => internet && !short && evidential(type);
 
+/** A call without IPv6 asks no server that only has such an address. */
+const barred = (call, server) => call.ipv6 === "off" && server.address.includes(":");
+/** Are the letters of a question to this server mixed? `notes` is what has been noted about it. */
+const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mix;
 /** A rejection: `code` is one of the design's section 3.4. */
 const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
@@ -258,7 +262,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }, heard = {}) {
 		if (transport !== "udp" && transport !== "tcp") throw new TypeError("ask: transport is udp or tcp");
 		if (size !== limits.edns.size && size !== limits.edns.large) throw new TypeError("ask: size is edns.size or edns.large");
-		if (call.ipv6 === "off" && server.address.includes(":")) return { next: "off" };
+		if (barred(call, server)) return { next: "off" };
 
 		const rcodes = wire().constants.rcode();
 		const rrsig = wire().constants.type().RRSIG;
@@ -272,7 +276,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		};
 		// A name server noted as not keeping case is asked in lower case, whatever case the name came in.
 		const small = lower || (internet && !known.mix);
-		const how = { transport, size, lower: small, edns: known.edns, mix: internet && !lower && known.mix, bare: known.edns };
+		const how = { transport, size, lower: small, edns: known.edns, mix: mixes(server, lower, known), bare: known.edns };
 		// Only such a question counts towards "down": many servers drop other types.
 		how.counted = silenceCounts(internet, short, type);
 		// What is learnt on the way, noted only once the server has given a usable reply.
@@ -402,7 +406,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		if (list.length === 0) throw rejection("address", "there is no server to ask");
 		const cutKey = wire().domain.key(zone);
 		const origin = origins.fact(...list.map((server) => server.origin));
-		const usable = list.filter((server) => !(call.ipv6 === "off" && server.address.includes(":")));
+		const usable = list.filter((server) => !barred(call, server));
 		if (usable.length === 0) throw rejection("address", "no server has a usable address");
 		// A configured server has no zone that could fail.
 		const internet = list.every(onInternet);
@@ -418,7 +422,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const tries = new Map();
 
 		async function put(server, lower) {
-			if (!lower && onInternet(server) && servers.notes(call, server).mix) asked.add(server);
+			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
 			if (out.reply !== undefined) return out.reply;

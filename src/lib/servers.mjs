@@ -192,7 +192,7 @@ export function createServers({ clock, random, store, probe }) {
 		 */
 		place(server) {
 			const address = server.address.toLowerCase();
-			const most = server.route === null ? exchange.public : exchange.route;
+			const most = onInternet(server) ? exchange.public : exchange.route;
 			if (total >= exchange.total || (busy.get(address) ?? 0) >= most) return null;
 			total++;
 			busy.set(address, (busy.get(address) ?? 0) + 1);
