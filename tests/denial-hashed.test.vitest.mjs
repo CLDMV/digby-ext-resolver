@@ -183,7 +183,16 @@ describe("which NSEC3 records count", () => {
 
 	it("ignores a record whose owner is a hash of 19 octets, though it would cover", async () => {
 		const wide = nsec3({ zone, owner: base32(new Uint8Array(19)), next: base32(new Uint8Array(20).fill(0xff)), types: [A] });
-		expect(await verdictOf(`nx.${zone}`, A, [own(zone, [SOA, NS]), wide])).toBe("bogus");
+		expect(await verdictOf(`nx.${zone}`, A, [only(zone, [SOA, NS]), wide])).toBe("bogus");
+	});
+
+	it("remembers a hash for its salt and iteration count, not for the name alone", async () => {
+		const work = denial.begin();
+		for (const more of [{}, { salt: Uint8Array.from([1]) }, { iterations: 1 }]) {
+			const owner = printed(name, more);
+			const sets = [nsec3({ zone, owner, next: owner, types: [A], ...more })];
+			expect(await denial.judge(work, { zone, name, type: MX, sets })).toMatchObject({ verdict: "nodata" });
+		}
 	});
 
 	it("hashes a name in lower case, whatever its letters are", async () => {

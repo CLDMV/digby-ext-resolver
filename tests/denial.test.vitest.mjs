@@ -101,6 +101,10 @@ describe("records that count", () => {
 		expect(await verdictOf(`a.b.${zone}`, MX, made(4))).toBe("nodata");
 	});
 
+	it("ignores a set that has no label count", async () => {
+		expect(await verdictOf(`a.b.${zone}`, MX, [{ ...made(4)[0], labels: undefined }])).toBe("bogus");
+	});
+
 	it("uses the genuine NSEC at *.example.org.", async () => {
 		const sets = [nsec(`*.${zone}`, `z.${zone}`, [TXT, RRSIG, NSEC], 2)];
 		expect(await judge(`b.${zone}`, A, sets)).toMatchObject({ verdict: "nodata", encloser: zone });
