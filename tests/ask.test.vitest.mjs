@@ -972,6 +972,29 @@ describe("what a failure says, and about whom", () => {
 		}
 	});
 
+	it("H1: goes on at once after a forwarder changed the letters of a name, or cut a reply short without TCP", async () => {
+		const changed = (query) => {
+			const data = answer(query);
+			// The first letter of the first label, in the other case.
+			data[13] ^= 0x20;
+			return data;
+		};
+		const ways = {
+			letters: [changed, silent, "timeout"],
+			truncated: [(query) => reply(query, { tc: true }), null, "unreachable"]
+		};
+		for (const [way, [udp, tcp, code]] of Object.entries(ways)) {
+			const world = createWorld();
+			const at = { address: F.address, port: F.port };
+			world.exchange.udp.answer(at, (query) => (labelled(query, "broken") ? udp(query) : answer(query)));
+			if (tcp !== null) world.exchange.tcp.answer(at, tcp);
+			expect((await asks(world, [F], "broken")).error?.code, way).toBe(code);
+			const count = world.exchange.calls.length;
+			expect((await asks(world, [F], "good")).value?.server, way).toBe(F);
+			expect([world.exchange.calls.length - count, notes(world), held(world, F)], way).toEqual([1, [], null]);
+		}
+	});
+
 	it("takes NS records alone from a forwarder as an answer without records", async () => {
 		const world = createWorld();
 		serve(world, F, (query) => reply(query, { aa: false, authorities: [record(".", types.NS, { target: "ns1.example.com." })] }));
@@ -1301,6 +1324,27 @@ describe("what a failure says, and about whom", () => {
 		const call = world.call({ deadline: world.clock.now() + 20_000 });
 		for (let i = 0; i < 3; i++) await one(world, call, S);
 		expect((await cut(world, call, [S])).error?.code).toBe("timeout");
+	});
+
+	it("L1: says failed when the server has replied and only its repeats over TCP are used up", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => reply(query, { tc: true }), silent);
+		const call = world.call({ deadline: world.clock.now() + 20_000 });
+		for (let i = 0; i < 3; i++) await one(world, call, S, { transport: "tcp" });
+		expect((await cut(world, call, [S])).error?.code).toBe("failed");
+		expect(transports(world)).toEqual(["tcp", "tcp", "tcp", "udp"]);
+	});
+
+	it("lets a shortened name's silence double no wait, so that a dead zone still rests through a deeper name", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		serve(world, T, silent);
+		for (const label of ["deep", "deeper"]) {
+			const call = world.call();
+			for (const to of [S, T]) await one(world, call, to, { name: named(label), short: true });
+			await cut(world, call, [S, T], { name: named(`www.${label}`) });
+		}
+		expect(entriesOf(world, "failed").map((entry) => entry.value.pause)).toEqual([5_000]);
 	});
 
 	it("L2: takes a reply as taking back an earlier silence", async () => {

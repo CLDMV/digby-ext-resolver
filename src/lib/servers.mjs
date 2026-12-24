@@ -26,6 +26,7 @@
  */
 
 import { limits } from "./limits.mjs";
+import { kinds } from "./store.mjs";
 
 const { choice, exchange, health, rest, wait, keep } = limits;
 
@@ -39,6 +40,14 @@ const familyOf = (address) => (address.includes(":") ? 6 : 4);
  * its family.
  */
 export const onInternet = (server) => server.route === null;
+
+/** A server of a forwarder route: it has no zone, its time depends on the name, and the administrator gave the order. */
+export const isForwarder = (server) => server.route === "forward";
+
+/** The next pause after `pause` (0 or none: there was none): the first, then twice as long up to the most. */
+const doubled = (pause, { first, most }) => (pause ? Math.min(2 * pause, most) : first);
+/** Is EDNS switched off for the server whose entry this is, at `now`? */
+const ednsOff = (held, now) => held.edns > now;
 
 /** Does this address of the machine's own show that the family is there? */
 function shows(address) {
@@ -64,7 +73,7 @@ export function createServers({ clock, random, store, probe }) {
 	const families = { 4: family(), 6: family() };
 
 	function rests(each) {
-		each.pause = each.pause === 0 ? rest.family.first : Math.min(2 * each.pause, rest.family.most);
+		each.pause = doubled(each.pause, rest.family);
 		each.until = clock.now() + each.pause;
 		each.state = "rests";
 		each.failed.clear();
@@ -115,13 +124,13 @@ export function createServers({ clock, random, store, probe }) {
 	const resting = (held) => held.until > clock.now();
 	/** The server has been heard: its silences are over. */
 	const heardAgain = (held) => ({ ...held, names: [], until: 0, pause: 0, trial: false });
-	const enough = (held) => (held.names?.length ?? 0) >= health.down;
-	const isDown = (held) => enough(held) && resting(held);
+	const enough = (names) => (names?.length ?? 0) >= health.down;
+	const isDown = (held) => enough(held.names) && resting(held);
 
 	const failedEntry = (call, cut, origin) => side(call).get("failed", cut, { origins: [origin] })?.value ?? null;
 	/** An entry with a pause lives this long from its last change, a first name alone as long as the longest pause. */
 	const keepFailed = (call, cut, origin, value) =>
-		side(call).put("failed", cut, { origin, value, ttl: (value.pause === 0 ? rest.cut.most : 2 * rest.cut.most) / 1000 });
+		side(call).put("failed", cut, { origin, value, ttl: value.pause === 0 ? rest.cut.most / 1000 : kinds.failed.most });
 	const trialKey = (cut, origin) => JSON.stringify([cut, origin]);
 
 	/** Is the trial on this cut's entry this call's? */
@@ -217,7 +226,7 @@ export function createServers({ clock, random, store, probe }) {
 		 * the name. For any other, each silence of the server in this call doubles the wait.
 		 */
 		wait(call, server) {
-			if (server.route === "forward") return call.timeout;
+			if (isForwarder(server)) return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);
 			return Math.min(time * 2 ** (call.silent.get(idOf(server)) ?? 0), call.timeout);
@@ -226,13 +235,13 @@ export function createServers({ clock, random, store, probe }) {
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);
-			if (!enough(held) || isDown(held)) return;
+			if (!enough(held.names) || isDown(held)) return;
 			change(call, server, (value) => ({ ...value, trial: true, until: clock.now() + time }));
 		},
 
 		/** A reply came: its time (RFC 6298 2), and the silences are over. Nothing is kept about a forwarder. */
 		answered(call, server, elapsed) {
-			if (server.route === "forward") return;
+			if (isForwarder(server)) return;
 			change(call, server, (held) => {
 				const first = held.srtt === undefined;
 				const spread = first ? elapsed / 2 : 0.75 * held.spread + 0.25 * Math.abs(held.srtt - elapsed);
@@ -250,10 +259,10 @@ export function createServers({ clock, random, store, probe }) {
 		silent(call, server, name) {
 			change(call, server, (held) => {
 				const before = held.names ?? [];
-				const names = before.includes(name) || before.length >= health.down ? before : [...before, name];
+				const names = before.includes(name) || enough(before) ? before : [...before, name];
 				const next = { ...held, names, trial: false };
-				if (names.length >= health.down && (held.trial === true || !resting(held))) {
-					next.pause = held.pause ? Math.min(2 * held.pause, rest.server.most) : rest.server.first;
+				if (enough(names) && (held.trial === true || !resting(held))) {
+					next.pause = doubled(held.pause, rest.server);
 					next.until = clock.now() + next.pause;
 				}
 				return next;
@@ -263,7 +272,7 @@ export function createServers({ clock, random, store, probe }) {
 		/** What has been noted: whether EDNS is sent, whether the case is mixed, whether a mixed question was ever answered. */
 		notes(call, server) {
 			const held = read(call, server);
-			return { edns: !(held.edns > clock.now()), extended: held.extended === true, mix: !(held.case > clock.now()), mixed: held.mixed === true };
+			return { edns: !ednsOff(held, clock.now()), extended: held.extended === true, mix: !(held.case > clock.now()), mixed: held.mixed === true };
 		},
 
 		/** A usable reply came with EDNS: a later FORMERR is about its question, not about the server. */
@@ -316,7 +325,7 @@ export function createServers({ clock, random, store, probe }) {
 					}
 				}
 				// The root's key is the empty string (`domain.key(".")`).
-				const next = before === 0 ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
+				const next = doubled(before, rest.cut);
 				const pause = cut === "" ? rest.root : next;
 				keepFailed(call, cut, origin, { until: clock.now() + pause, pause, trial: 0, owner: 0 });
 			},
@@ -360,7 +369,7 @@ export function createServers({ clock, random, store, probe }) {
 		 * @param {string} [cut] the key of the cut
 		 */
 		choose(call, pool, tries, signed, cut) {
-			if (pool[0].route === "forward") {
+			if (isForwarder(pool[0])) {
 				const least = Math.min(...pool.map((server) => tries.get(server) ?? 0));
 				return pool.find((server) => (tries.get(server) ?? 0) === least);
 			}
@@ -375,7 +384,7 @@ export function createServers({ clock, random, store, probe }) {
 					call.silent.has(idOf(server)) ? 1 : 0,
 					isDown(held) ? 1 : 0,
 					internet && cut !== undefined && lame.has(call, server, cut) ? 1 : 0,
-					signed && held.edns > clock.now() ? 1 : 0
+					signed && ednsOff(held, clock.now()) ? 1 : 0
 				];
 				const differs = best === null ? -1 : tier.findIndex((value, i) => value !== best[i]);
 				if (best === null || (differs >= 0 && tier[differs] < best[differs])) {

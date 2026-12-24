@@ -17,7 +17,7 @@ For the servers of a zone:
 
 ## How long a server is waited for
 
-A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup, whatever was asked.
+A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup. Silence to a shortened name doesn't count towards that.
 
 A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
 

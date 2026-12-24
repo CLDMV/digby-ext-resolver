@@ -23,7 +23,7 @@
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
-import { idOf, onInternet } from "./servers.mjs";
+import { idOf, isForwarder, onInternet } from "./servers.mjs";
 
 const HEADER = 12;
 const isLetter = (octet) => (octet | 0x20) >= 0x61 && (octet | 0x20) <= 0x7a;
@@ -118,7 +118,7 @@ function classify(message, question, cut, server) {
 	});
 	const usable = nxdomain || !answered ? "negative" : "answer";
 	// A forwarder has no zone: what it says is an answer, never a referral and never a sign that it is the wrong server.
-	if (message.flags.aa || server.route === "forward") return usable;
+	if (message.flags.aa || isForwarder(server)) return usable;
 	if (!nxdomain && !answered) {
 		const owners = message.authorities.filter((record) => record.type === types.NS).map((record) => key(record.name));
 		if (owners.some((owner) => below(owner, cut) && atOrBelow(name, owner))) return "referral";
@@ -182,7 +182,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		const packet = wire().encode({
 			id: random.int(65536),
-			flags: { rd: server.route === "forward", cd: server.route === "forward" && call.checking },
+			flags: { rd: isForwarder(server), cd: isForwarder(server) && call.checking },
 			questions: [{ name: question.name, type: question.type, class: wire().constants.class().IN }],
 			edns: how.edns ? { udpSize: how.size, version: 0, dnssecOk: call.checking, options: [] } : null
 		});
@@ -302,10 +302,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				const silent = out.why === "timeout" && udp;
 				if (silent) heard.quiet = true;
 				if (out.why === "unreachable") heard.unreachable = true;
-				// What this call saw: a shortened name's silence doubles the wait too, though it counts against nobody.
+				// What this call saw. A shortened name's silence puts the server last and doubles no wait: the full name needs the time.
 				if (out.why === "timeout") {
 					const id = idOf(server);
-					call.silent.set(id, (call.silent.get(id) ?? 0) + 1);
+					call.silent.set(id, (call.silent.get(id) ?? 0) + (short ? 0 : 1));
 					if (silent && how.counted) servers.silent(call, server, wire().domain.key(name));
 				}
 				if (!short && (silent || out.why === "unreachable")) servers.families.failed(call, server);
@@ -505,7 +505,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				ranks: servers.families.ranks({ isolated: alone, ipv6 }),
 				exchanges: 0,
 				repeats: new Map(),
-				/** For each server that stayed silent in this call: how often. */
+				/** For each server that stayed silent in this call: how many of its silences double the wait. */
 				silent: new Map(),
 				/** The trials of resting cuts this call holds. */
 				trials: new Map()
