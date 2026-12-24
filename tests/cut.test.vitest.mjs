@@ -399,6 +399,13 @@ describe("noting that a cut wants full names", () => {
 		expect(world.cuts.find(half.half, NAME, types.A, ASKED)).toBe(after);
 	});
 
+	it("rule 10: never carries a cut over to the other side", () => {
+		const world = createWorld();
+		const entry = kept(inside(world), CUT);
+		expect(() => world.cuts.whole(world.store.for(false), entry)).toThrow(/not a cut of this side/);
+		expect(world.store.entries().map((each) => each.side)).toEqual(["inside"]);
+	});
+
 	it("rule 10: leaves a cut alone with 59 s left, and one that has the note", () => {
 		const world = createWorld();
 		const half = inside(world);
@@ -429,6 +436,16 @@ describe("a host's addresses", () => {
 		const world = createWorld();
 		expect(put(world, { found: "none" })).toBeNull();
 		expect(world.store.entries()).toEqual([]);
+	});
+
+	it("rule 9: files an address only under where it was found, or under a route when it was found in public", () => {
+		const origins = ["public", "route#a", "route#b", "none"];
+		for (const origin of origins) {
+			for (const found of origins) {
+				const fits = origin !== "none" && (found === "public" || found === origin);
+				expect(put(createWorld(), { origin, found }) !== null, `${found} under ${origin}`).toBe(fits);
+			}
+		}
 	});
 
 	it("skips an address that address says something about, and takes the next origin", () => {

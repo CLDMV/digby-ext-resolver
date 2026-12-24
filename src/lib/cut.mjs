@@ -23,7 +23,7 @@
 
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
-import { kept } from "./origin.mjs";
+import { below } from "./origin.mjs";
 import { delegation, referral } from "./referral.mjs";
 import { sets } from "./sets.mjs";
 import { still } from "./store.mjs";
@@ -86,9 +86,10 @@ export function createCuts({ ranges, clock, random }) {
 			if (record.type !== types.RRSIG || !domain.equal(record.data.signerName, zone)) continue;
 			if (owners.has(`${record.data.typeCovered} ${domain.key(record.name)}`)) chosen.add(record);
 		}
+		// Too many: as if none had come. Asked before anything is encoded: a reply can hold thousands.
+		if (chosen.size > limits.referral.records) return null;
 		const came = authority.filter((record) => chosen.has(record));
 		const records = sets(came).flatMap((set) => [...set.records, ...set.signatures]);
-		if (records.length > limits.referral.records) return null;
 		return { records: records.map(fresh), until: clock.now() + Math.min(...came.map((record) => record.ttl)) * 1000 };
 	}
 
@@ -175,7 +176,7 @@ export function createCuts({ ranges, clock, random }) {
 
 	/**
 	 * Note that the servers of a cut want full names. The entry is put again for the time it has left, so its life never grows.
-	 * `said` already holds the questions of the cuts above.
+	 * It goes below itself: that brings its `said`, with the questions of the cuts above, and the store refuses it on the other side.
 	 * @returns {object} the new entry, or the old one
 	 */
 	function whole(half, entry) {
@@ -183,17 +184,18 @@ export function createCuts({ ranges, clock, random }) {
 		// With less than the least left the store would lengthen it.
 		if (entry.value.whole || left < limits.keep.least * 1000) return entry;
 		const value = { ...entry.value, whole: true };
-		return half.put("cut", entry.key, { origin: entry.origin, value, ttl: left / 1000, said: entry.said }) ?? entry;
+		return half.put("cut", entry.key, { origin: entry.origin, value, ttl: left / 1000, under: entry }) ?? entry;
 	}
 
 	/**
 	 * A host's addresses. `origin` is where the entry is filed (for a host a route's server named: the route), `found` the origin of
 	 * the walk that found the address. `find` gives `found` back as the origin, so that an address that came from the public DNS is
-	 * never taken for the route's own.
+	 * never taken for the route's own. Under an origin goes only what was found in public or under that same origin: a route's
+	 * address filed as public would be used for clients without that route.
 	 */
 	const address = Object.freeze({
 		keep(half, host, family, { addresses, origin, found, ttl, said, under }) {
-			if (!kept(found)) return null;
+			if (!below(origin, found)) return null;
 			return half.put("address", [keyOf(host), family], { origin, value: { addresses, found }, ttl, said, under });
 		},
 		find(half, host, family, { address: asked, origins }) {

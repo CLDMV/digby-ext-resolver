@@ -18,7 +18,7 @@ Glue is kept as part of the referral, for reaching that zone. It is never rememb
 
 ## Which addresses are followed
 
-Some addresses are never asked: the unspecified address, multicast, broadcast and the reserved class E.
+Some addresses are never asked: `0.0.0.0/8`, multicast, broadcast, the reserved class E, and IPv6 addresses outside the public range that are neither private nor stand for an IPv4 address.
 
 A server on the internet can't send Digby to:
 
@@ -26,7 +26,7 @@ A server on the internet can't send Digby to:
 - an address on the list of refused ranges in the settings;
 - for a question from outside the home, an address in one of the machine's own networks, or within the same IPv6 /56.
 
-A server that is itself at a private address may name these. That means a public domain with a name server at a private address is not followed. The settings list and the machine's networks only ever refuse an address. They never make a server trusted.
+A server that is itself at a private address may name these, except loopback and link-local addresses: those mean the machine or the link of whoever says them, so only a server at such an address may name one. That means a public domain with a name server at a private address is not followed. The settings list and the machine's networks only ever refuse an address. They never make a server trusted.
 
 ## Who sees what
 

@@ -21,9 +21,17 @@
 
 import { wire } from "./codec.mjs";
 
-/** What is never asked: unspecified, multicast, broadcast and class E. */
-const NEVER = ["0.0.0.0/32", "::/128", "224.0.0.0/4", "ff00::/8", "240.0.0.0/4"];
+/** What is never asked: "this network" with the unspecified address, multicast, broadcast and class E. */
+const NEVER = ["0.0.0.0/8", "::/128", "224.0.0.0/4", "ff00::/8", "240.0.0.0/4"];
 const PUBLIC_SIX = "2000::/3";
+/** Loopback and link-local: such an address means the machine or the link of whoever says it. */
+const NEAR = ["127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10"];
+
+/** An address as written and, for an IPv6 one that carries an IPv4 one, that one too. */
+function forms(octets) {
+	const carried = wire().address.inner(octets);
+	return carried === null ? [octets] : [octets, carried.octets];
+}
 
 /**
  * Is it an IPv6 address of the public internet, 2000::/3?
@@ -34,6 +42,17 @@ export function global(text) {
 	const { octets, range, holds } = wire().address;
 	const given = octets(text);
 	return given !== null && holds(range(PUBLIC_SIX), given);
+}
+
+/**
+ * Is it a loopback or a link-local address, as written or inside an IPv6 one?
+ * @param {string} text
+ * @returns {boolean} false for what is no address
+ */
+export function near(text) {
+	const { octets, range, holds } = wire().address;
+	const given = octets(text);
+	return given !== null && NEAR.some((each) => forms(given).some((form) => holds(range(each), form)));
 }
 
 /**
@@ -66,12 +85,6 @@ export function createRanges({ list, own } = {}) {
 	}
 	let turned = 0;
 
-	/** An address as written and, for an IPv6 one that carries an IPv4 one, that one too. */
-	const forms = (octets) => {
-		const carried = address.inner(octets);
-		return carried === null ? [octets] : [octets, carried.octets];
-	};
-
 	/**
 	 * In one of the nine private ranges, as written or as the IPv4 address inside `::ffff:0:0/96`. NAT64 and 6to4 are not unpacked
 	 * here: through them the machine at the other end is a stranger's.
@@ -86,8 +99,9 @@ export function createRanges({ list, own } = {}) {
 	}
 
 	/**
-	 * Why an address may not be asked, or null. The first that fits: "never" (also for what is no address), "private", "list" (the
-	 * setting's), "own" (this machine's networks, only for a call from outside).
+	 * Why an address may not be asked, or null. The first that fits: "never" (also for what is no address), "private", "never" for any
+	 * other IPv6 address outside 2000::/3 that carries no IPv4 one, "list" (the setting's), "own" (this machine's networks, only for a
+	 * call from outside).
 	 * @param {string} text
 	 * @param {{ lan?: boolean }} [options] only `true` is inside
 	 * @returns {"never" | "private" | "list" | "own" | null}
@@ -99,6 +113,8 @@ export function createRanges({ list, own } = {}) {
 		const held = (ranges) => ranges.some((range) => either.some((each) => address.holds(range, each)));
 		if (held(never)) return "never";
 		if (address.private(octets)) return "private";
+		// Nobody is there: old forms like ::10.0.0.5 and ::ffff:0:10.0.0.5 are among them.
+		if (octets.length === 16 && either.length === 1 && !global(text)) return "never";
 		if (held(listed)) return "list";
 		if (lan !== true && held(networks)) return "own";
 		return null;
@@ -106,14 +122,15 @@ export function createRanges({ list, own } = {}) {
 
 	/**
 	 * May an address that a server named be followed? One that is refused (other than "never") only when that server is itself in one
-	 * of the nine ranges.
+	 * of the nine ranges, and a loopback or link-local one only when the server is at such an address too.
 	 * @param {string} text
 	 * @param {{ by: string, lan?: boolean }} options `by` is the address of the server that named it
 	 * @returns {boolean}
 	 */
 	function follow(text, { by, lan } = {}) {
 		const why = refused(text, { lan });
-		if (why === null || (why !== "never" && standard(by))) return true;
+		if (why === null) return true;
+		if (why !== "never" && standard(by) && (!near(text) || near(by))) return true;
 		turned++;
 		return false;
 	}

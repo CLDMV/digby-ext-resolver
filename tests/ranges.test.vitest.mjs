@@ -39,6 +39,26 @@ describe("what may be followed", () => {
 		expect(never.filter((address) => followed(ranges, address, PRIVATE))).toEqual([]);
 	});
 
+	it("never asks 0.0.0.0/8, or an IPv6 address outside 2000::/3 that is neither private nor carries an IPv4 one", () => {
+		const ranges = createRanges({ list: [] });
+		const strange = ["0.1.2.3", "64:ff9b::1:203", "::10.0.40.5", "::ffff:0:10.0.40.5", "fec0::5", "100::1", "4000::1"];
+		expect(reasons(ranges, strange, true)).toEqual(all(strange, "never"));
+		expect(strange.filter((address) => followed(ranges, address, PRIVATE, true))).toEqual([]);
+		const carrying = ["::ffff:203.0.113.60", "64:ff9b::203.0.113.60", "2002:cb00:713c::1"];
+		expect(reasons(ranges, carrying)).toEqual(all(carrying, null));
+	});
+
+	it("follows a loopback or link-local address only from a server at such an address", () => {
+		const ranges = createRanges({ list: [] });
+		const close = ["127.0.0.1", "127.0.0.53", "::1", "169.254.10.1", "fe80::5", "::ffff:7f00:1"];
+		for (const lan of SIDES) {
+			expect(reasons(ranges, close, lan)).toEqual(all(close, "private"));
+			expect(close.filter((address) => followed(ranges, address, PRIVATE, lan))).toEqual([]);
+			expect(close.filter((address) => followed(ranges, address, "127.0.0.1", lan))).toEqual(close);
+		}
+		expect(followed(ranges, "10.0.40.5", "127.0.0.1")).toBe(true);
+	});
+
 	it("P11: doesn't follow a private address that a public server names, as written or inside", () => {
 		const ranges = createRanges({ list: [] });
 		const hidden = ["10.0.40.5", "::ffff:10.0.40.5", "64:ff9b::a00:2805", "64:ff9b:1::5"];
