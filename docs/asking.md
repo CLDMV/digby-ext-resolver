@@ -2,16 +2,24 @@
 
 The resolver is meant to ask the servers of a zone one at a time until one gives a reply it can use. This page says how it picks the server, what it remembers about it, and what an administrator can expect when a server is down.
 
+One rule stands over the rest: what one question shows counts against that question only. A note about a server or a zone needs evidence about the server or the zone itself, so that one broken domain can't take a home's only forwarder out of use.
+
 ## Which server is asked
 
+Forwarders are asked in the administrator's order. The next one is asked when one doesn't answer, refuses or fails, for that question only; the next question starts at the top again.
+
+For the servers of a zone:
+
 - Servers that haven't been asked for this question come first.
-- IPv4 and IPv6 are watched separately. The one that works is used; while neither is known, IPv4 goes first.
-- A server that stayed silent for this question, or that is down, comes last.
+- IPv4 and IPv6 are watched separately, by the replies of servers on the internet only. The one that works is used; while neither is known, IPv4 goes first.
+- A server that stayed silent for this question, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
 - Among the rest, 95 times in 100 one of those within 100 ms of the fastest is taken, otherwise one of the slower ones, so that each gets measured again now and then. A server never measured counts as 200 ms.
 
-How long a server is waited for follows from its earlier replies: 800 ms for one never asked, otherwise between 200 ms and 1.5 seconds.
+## How long a server is waited for
 
-A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody: the server is not taken as silent, and the servers of its zone are not taken as failed. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
+A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup.
+
+A lookup has a time limit of its own. When less of it is left than the server would be waited for, and nothing comes, that counts against nobody. The lookup still ends as timed out. A server that answers, refuses or closes the connection in that time is taken at its word.
 
 ## Checks against forged replies
 
@@ -19,17 +27,25 @@ Every question goes out from a new port with a new number. Questions to name ser
 
 ## What happens when a server is down
 
+This applies to servers on the internet. Forwarders and the servers of forward and stub zones are never noted as down or broken: each question to them waits its time. A check of their own, to notice a dead one, is not built yet.
+
 | What the resolver sees | What it does |
 |---|---|
-| three questions in a row get no answer | the server is asked last for 1 minute, then tried once; if it is still silent the time doubles, up to 5 minutes |
+| no answer to three different names in a row (address or reverse lookups) | the server is asked last for 1 minute, then tried once; if it is still silent the time doubles, up to 5 minutes |
 | the port is closed or there is no route | the next server is asked; this never marks a server as down, because it can be forged |
-| the server refuses or doesn't serve the zone | it is left out for that zone for 1 minute |
-| no server of a zone gives a usable reply, each after a fair chance | questions that need the zone fail at once for 5 seconds, doubling up to 5 minutes (the root: always 5 seconds) |
+| the server refuses, fails or doesn't serve the zone | the next server is asked; it is asked last for that zone for 1 minute |
+| every server of a zone stays silent, for two different names | questions that need the zone fail at once for 5 seconds, doubling up to 1 minute (the root: always 5 seconds). Then one lookup tries again. Any reply from the zone ends this |
 
-After an outage of more than 10 seconds, the first good reply from a public server clears what was noted about public servers during it.
+A server that answers is never left out, whatever it answers.
+
+After an outage of more than 10 seconds, the first good reply from a server on the internet clears what was noted about public servers during it.
 
 ## What is remembered
 
 Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
 
 A lookup that may leave no trace reads this and changes nothing.
+
+## For the code that calls this
+
+`ask.begin()` starts a lookup, `ask.end(call)` ends it. The caller has to call `end` in a `finally`: a lookup that tries a zone after a rest holds that try until then, and other lookups for the zone's addresses fail meanwhile. Calling it twice, or for a lookup that holds no try, does nothing, and it gives back only what this lookup holds. A try that is never given back is free again at the lookup's deadline.

@@ -17,7 +17,7 @@ For what comes from DNS records the time is their own TTL, held between the limi
 | that there is no zone cut at a name | | 1 hour |
 | that a zone's keys failed the check | | 5 minutes |
 | that a server doesn't answer for a zone it should | | 1 minute |
-| that asking a zone failed | | 10 minutes |
+| that asking a zone failed | | 2 minutes |
 | how a server behaves (timings and the like) | | 15 minutes, starting again at each use |
 
 The root's servers and keys are kept once, beside all this and for both sides below, and are never pushed out.

@@ -23,6 +23,11 @@ import { createWorld, entriesOf, held, server } from "./helpers/asking.mjs";
 const S = server("198.51.100.1");
 const T = server("198.51.100.2");
 const SIX = server("2001:db8::1");
+/** Two names that stayed silent: what starts a cut's rest. */
+const fail = (world, call, cut, origin) => {
+	world.servers.failed.note(call, cut, origin, "a");
+	world.servers.failed.note(call, cut, origin, "b");
+};
 
 describe("waits", () => {
 	it("waits 800 ms for a server never asked, then by its times, 200 ms at least and the setting at most", () => {
@@ -45,12 +50,12 @@ describe("waits", () => {
 	it("is down after three silences in a row, for 60 s and then twice as long up to 5 minutes", () => {
 		const world = createWorld();
 		const call = world.call();
-		world.servers.silent(call, S);
-		world.servers.silent(call, S);
+		world.servers.silent(call, S, "a");
+		world.servers.silent(call, S, "b");
 		expect(held(world, S).until).toBeUndefined();
 		const pauses = [];
 		for (let i = 0; i < 5; i++) {
-			world.servers.silent(call, S);
+			world.servers.silent(call, S, "c");
 			const { until } = held(world, S);
 			pauses.push(until - world.clock.now());
 			world.clock.advance(until - world.clock.now());
@@ -60,31 +65,41 @@ describe("waits", () => {
 });
 
 describe("a failed cut", () => {
-	it("rests 5 s and twice as long each time, up to 5 minutes and staying there", () => {
+	it("rests 5 s and twice as long each time, up to 60 s and staying there", () => {
 		const world = createWorld();
 		const call = world.call();
+		world.servers.failed.note(call, "cut", "public", "first");
 		const pauses = [];
-		for (let i = 0; i < 8; i++) {
-			world.servers.fail(call, "cut", "public");
+		for (let i = 0; i < 6; i++) {
+			world.servers.failed.note(call, "cut", "public", `name ${i}`);
 			const [entry] = entriesOf(world, "failed");
 			pauses.push(entry?.value.pause);
-			expect(world.servers.resting(call, "cut", "public")).toBe(true);
+			expect(world.servers.failed.enter(call, "cut", "public", false)).toBe(false);
 			world.clock.advance(entry.value.pause);
-			expect(world.servers.resting(call, "cut", "public")).toBe(false);
+			expect(world.servers.failed.enter(call, "cut", "public", false)).toBe(true);
 		}
-		expect(pauses).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]);
+		expect(pauses).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+	});
+
+	it("keeps a rest that is over for 2 minutes, so that the next one is twice as long", () => {
+		const world = createWorld();
+		const call = world.call();
+		fail(world, call, "cut", "public");
+		world.clock.advance(11_000);
+		world.servers.failed.note(call, "cut", "public", "c");
+		expect(entriesOf(world, "failed")[0]?.value.pause).toBe(10_000);
 	});
 
 	it("rule 10: a second failure during the pause changes nothing, and the root rests 5 s and never longer", () => {
 		const world = createWorld();
 		const call = world.call();
-		world.servers.fail(call, "cut", "public");
+		fail(world, call, "cut", "public");
 		world.clock.advance(4_000);
-		world.servers.fail(call, "cut", "public");
-		expect(entriesOf(world, "failed")[0].value).toEqual({ until: 6_000, pause: 5_000 });
+		world.servers.failed.note(call, "cut", "public", "c");
+		expect(entriesOf(world, "failed")[0].value).toMatchObject({ until: 6_000, pause: 5_000 });
 		const pauses = [];
 		for (let i = 0; i < 3; i++) {
-			world.servers.fail(call, "", "public");
+			fail(world, call, "", "public");
 			const root = entriesOf(world, "failed").find((entry) => entry.key === "");
 			pauses.push(root?.value.pause);
 			world.clock.advance(5_000);
@@ -98,11 +113,11 @@ describe("a failed cut", () => {
 		const outside = world.call({ lan: false });
 		const own = server("10.0.10.53", { origin: "route#a", route: "stub" });
 		world.servers.good(inside, S);
-		world.servers.fail(inside, "kept", "public");
+		fail(world, inside, "kept", "public");
 		world.clock.advance(1);
-		world.servers.fail(inside, "in", "public");
-		world.servers.fail(outside, "out", "public");
-		world.servers.fail(inside, "route", "route#a");
+		fail(world, inside, "in", "public");
+		fail(world, outside, "out", "public");
+		fail(world, inside, "route", "route#a");
 		world.servers.lame.note(inside, S, "in");
 		const keys = () => entriesOf(world, "failed").map((entry) => entry.key).sort();
 		world.clock.advance(9_999);
@@ -111,7 +126,7 @@ describe("a failed cut", () => {
 		// 10,000 ms without one is not yet an outage.
 		expect(keys()).toEqual(["in", "kept", "out", "route"]);
 		world.clock.advance(1);
-		world.servers.fail(inside, "late", "public");
+		fail(world, inside, "late", "public");
 		world.clock.advance(10_000);
 		world.servers.good(world.call({ isolated: true }), S);
 		expect(keys()).toEqual(["in", "kept", "late", "out", "route"]);
@@ -124,10 +139,10 @@ describe("a failed cut", () => {
 		const inside = world.call();
 		const outside = world.call({ lan: false });
 		world.servers.good(inside, S);
-		world.servers.fail(inside, "old", "public");
+		fail(world, inside, "old", "public");
 		world.clock.advance(1);
-		world.servers.fail(outside, "out", "public");
-		world.servers.fail(inside, "route", "route#a");
+		fail(world, outside, "out", "public");
+		fail(world, inside, "route", "route#a");
 		world.servers.lame.note(inside, S, "in");
 		world.clock.advance(10_001);
 		world.servers.good(inside, S);
@@ -272,8 +287,8 @@ describe("the families", () => {
 		expect(world.servers.families.state()).toEqual({ 4: "unknown", 6: "rests" });
 	});
 
-	it("rests a family after five failures in a row from different servers, while the other works", () => {
-		const world = createWorld();
+	it("rests a family after five failures in a row from different servers, while the other works", async () => {
+		const world = createWorld({ probe: no });
 		const call = world.call();
 		const six = (n) => server(`2001:db8::${n}`);
 		const state = () => world.servers.families.state()[6];
@@ -282,6 +297,7 @@ describe("the families", () => {
 		for (const n of [2, 3, 4]) world.servers.families.failed(call, six(n));
 		expect(state()).toBe("unknown");
 		world.servers.families.failed(call, six(5));
+		await world.clock.run(0);
 		expect(state()).toBe("rests");
 		expect(world.call().ranks).toEqual({ 4: 0, 6: 3 });
 		expect(world.call({ ipv6: "on" }).ranks).toEqual({ 4: 0, 6: 0 });

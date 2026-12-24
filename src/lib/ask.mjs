@@ -26,10 +26,10 @@ import * as origins from "./origin.mjs";
 import { idOf } from "./servers.mjs";
 
 const HEADER = 12;
-/** The reasons that are a server's own failure. A limit of ours and a refusal by `may` are not. */
-const REAL = new Set(["timeout", "unreachable", "refused", "formerr", "rcode", "lame", "bad", "closed"]);
-
 const isLetter = (octet) => (octet | 0x20) >= 0x61 && (octet | 0x20) <= 0x7a;
+
+/** Does silence to a question of this type say something about a server or a zone? Only A (1) and PTR (12). */
+const evidential = (type) => type === wire().constants.type().A || type === wire().constants.type().PTR;
 
 /** A rejection: `code` is one of the design's section 3.4. */
 const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
@@ -109,14 +109,15 @@ function classify(message, question, cut, server) {
 		return record.type === types.DNAME && below(name, owner);
 	});
 	const usable = nxdomain || !answered ? "negative" : "answer";
-	if (message.flags.aa) return usable;
+	// A forwarder has no zone: what it says is an answer, never a referral and never a sign that it is the wrong server.
+	if (message.flags.aa || server.route === "forward") return usable;
 	if (!nxdomain && !answered) {
 		const owners = message.authorities.filter((record) => record.type === types.NS).map((record) => key(record.name));
 		if (owners.some((owner) => below(owner, cut) && atOrBelow(name, owner))) return "referral";
 		// A referral to the same cut, upwards or elsewhere.
 		if (owners.length > 0) return "lame";
 	}
-	// A route's server needn't have the zone: a forwarder never does, and a small router as a stub target often doesn't say so.
+	// A small router as a stub target often doesn't say that the zone is its own.
 	return server.route === null ? "lame" : usable;
 }
 
@@ -164,11 +165,6 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	async function once(call, question, server, how) {
 		const { transport } = how;
 		if (call.signal?.aborted) throw aborted();
-		if (call.isolated && (transport === "tcp" || server.port !== 53)) {
-			throw rejection("read-only", "an isolated call may not ask this way", {
-				to: { address: server.address, port: server.port, transport }
-			});
-		}
 		const left = call.deadline - clock.now();
 		if (left < limits.call.margin) throw rejection("timeout", "no time is left");
 		if (call.exchanges >= limits.call.exchanges) throw rejection("limit", "this question needs too many exchanges");
@@ -209,7 +205,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const time = Math.min(full, left);
 		// Less than the server would have had: if nothing comes, that says nothing about it.
 		const clipped = time < full;
-		if (transport === "udp" && !clipped) servers.claim(call, server, time);
+		if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
 
 		let caseSeen = false;
 		const options = {
@@ -257,7 +253,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	 * case before an unsigned NXDOMAIN.
 	 * @returns {Promise<{ reply: object } | { next: string, clipped?: true }>} clipped: a timeout after less than the server's own wait
 	 */
-	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }) {
+	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }, heard = {}) {
 		if (transport !== "udp" && transport !== "tcp") throw new TypeError("ask: transport is udp or tcp");
 		if (size !== limits.edns.size && size !== limits.edns.large) throw new TypeError("ask: size is edns.size or edns.large");
 		if (call.ipv6 === "off" && server.address.includes(":")) return { next: "off" };
@@ -267,9 +263,13 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const question = { name, type };
 		const cutKey = wire().domain.key(cut);
 		const known = servers.notes(call, server);
+		/** Is it a server of the internet? Only those are noted as lame or down, and only their cuts as failed. */
+		const internet = server.route === null;
 		// A name server noted as not keeping case is asked in lower case, whatever case the name came in.
 		const small = lower || (server.route === null && !known.mix);
 		const how = { transport, size, lower: small, edns: known.edns, mix: server.route === null && !lower && known.mix, bare: known.edns };
+		// Only such a question counts towards "down": many servers drop other types.
+		how.counted = internet && !short && evidential(type);
 		// What is learnt on the way, noted only once the server has given a usable reply.
 		let formerr = false;
 		let changed = false;
@@ -287,16 +287,19 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				}
 				// Not waited for long enough: not silent, not the family, and nothing against its cut.
 				if (out.why === "timeout" && out.clipped) return { next: "timeout", clipped: true };
+				if (out.why === "timeout" && udp) heard.quiet = true;
+				if (out.why === "unreachable") heard.unreachable = true;
 				if (!short && out.why === "timeout") {
-					call.silent.add(idOf(server));
+					const id = idOf(server);
 					// TCP may simply be blocked: only silence over UDP counts.
+					call.silent.set(id, (call.silent.get(id) ?? 0) + (udp ? 1 : 0));
 					if (udp) {
-						servers.silent(call, server);
+						if (how.counted) servers.silent(call, server, wire().domain.key(name));
 						servers.families.failed(call, server);
 					}
 				}
 				if (!short && out.why === "unreachable") servers.families.failed(call, server);
-				return { next: out.why };
+				return out.why === "timeout" && !udp ? { next: "timeout", tcp: true } : { next: out.why };
 			}
 
 			if (out.mismatched > limits.exchange.mismatched) {
@@ -312,6 +315,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			} catch {
 				return { next: "bad" };
 			}
+			// Whatever it says, the cut is not silent.
+			heard.spoke = true;
+			heard.reasons?.delete("timeout");
+			if (internet) servers.failed.drop(call, cutKey, heard.origin ?? server.origin);
 			if (found === "bare") {
 				// Without the question it may be a forger's: one more try without EDNS, and nothing is noted.
 				if (!how.edns) return { next: "bad" };
@@ -336,12 +343,12 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				continue;
 			}
 			if (message.rcode !== rcodes.NOERROR && message.rcode !== rcodes.NXDOMAIN) {
-				if (!short) servers.lame.note(call, server, cutKey);
+				if (!short && internet) servers.lame.note(call, server, cutKey);
 				return { next: message.rcode === rcodes.REFUSED ? "refused" : message.rcode === rcodes.FORMERR ? "formerr" : "rcode" };
 			}
 			const kind = classify(message, question, cutKey, server);
 			if (kind === "lame") {
-				if (!short) servers.lame.note(call, server, cutKey);
+				if (!short && internet) servers.lame.note(call, server, cutKey);
 				return { next: "lame" };
 			}
 			const unsigned = !message.authorities.some((record) => record.type === rrsig);
@@ -353,7 +360,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			}
 
 			const positive = message.rcode === rcodes.NOERROR;
-			if (formerr) servers.note(call, server, "edns");
+			// Not for a forwarder, and not for a server that has spoken EDNS before: there the FORMERR was about the question.
+			if (formerr && internet && !known.extended) servers.note(call, server, "edns");
+			if (internet && how.edns && message.edns !== null) servers.extended(call, server);
+			servers.lame.drop(call, server, cutKey);
 			if ((changed && !udp) || (nxdomain && positive)) servers.note(call, server, "case");
 			if (out.mixed && positive) servers.mixed(call, server);
 			return {
@@ -374,7 +384,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	function used(reasons) {
 		const only = (set, why) => set.size === 1 && set.has(why);
 		if (reasons.some((set) => only(set, "limit"))) return "busy";
-		if (reasons.some((set) => set.has("timeout") || set.has("clipped"))) return "timeout";
+		if (reasons.some((set) => set.has("timeout") || set.has("clipped") || set.has("tcp"))) return "timeout";
 		if (reasons.every((set) => only(set, "unreachable"))) return "unreachable";
 		if (reasons.every((set) => only(set, "may"))) return "address";
 		return "failed";
@@ -389,50 +399,57 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		if (list.length === 0) throw rejection("address", "there is no server to ask");
 		const cutKey = wire().domain.key(zone);
 		const origin = origins.fact(...list.map((server) => server.origin));
-		if (servers.resting(call, cutKey, origin)) throw rejection("failed", `the servers of ${zone} failed a short while ago`);
 		const usable = list.filter((server) => !(call.ipv6 === "off" && server.address.includes(":")));
 		if (usable.length === 0) throw rejection("address", "no server has a usable address");
+		// A configured server has no zone that could fail.
+		const internet = list.every((server) => server.route === null);
+		if (internet && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
+			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`);
+		}
 
 		/** What happened to each server. */
-		const reasons = new Map(usable.map((server) => [server, new Set()]));
+		const seen = new Map(usable.map((server) => [server, { reasons: new Set(), origin }]));
 		/** The servers that got a question with mixed case. */
 		const asked = new Set();
-		const pool = usable.filter((server) => {
-			if (!servers.lame.has(call, server, cutKey)) return true;
-			reasons.get(server).add("lame");
-			return false;
-		});
+		const pool = [...usable];
 		const tries = new Map();
 
 		async function put(server, lower) {
 			if (!lower && server.route === null && servers.notes(call, server).mix) asked.add(server);
-			const out = await one(call, { name, type, server, cut: zone, short, lower });
+			const facts = seen.get(server);
+			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
 			if (out.reply !== undefined) return out.reply;
-			// A repeat that was not allowed says nothing new.
-			if (out.next !== "repeats") reasons.get(server).add(out.clipped ? "clipped" : out.next);
+			// A repeat that was not allowed says nothing new, but for a server that stayed silent the call ends as timed out.
+			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
+			else if (call.silent.has(idOf(server))) facts.reasons.add("clipped");
 			if (out.next !== "timeout" && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
 
-		/** Before the cut counts as failed: in lower case to those that refused, then to silent ones. */
+		/** Before the question is given up: in lower case to those that refused, then to silent ones. */
 		async function lowercase() {
-			const last = (server) => [...reasons.get(server)];
+			const last = (server) => [...seen.get(server).reasons];
 			const refused = usable.filter((server) => last(server).some((why) => why === "refused" || why === "formerr"));
 			const silent = usable.filter((server) => !refused.includes(server) && last(server).includes("timeout"));
 			for (const server of [...refused, ...silent].filter((each) => asked.has(each)).slice(0, limits.health.lower)) {
 				const reply = await put(server, true);
 				if (reply === null) continue;
-				servers.note(call, server, "case");
-				servers.lame.drop(call, server, cutKey);
+				if (!servers.notes(call, server).mixed) servers.note(call, server, "case");
 				return { reply, server };
 			}
 			return null;
 		}
 
-		/** The cut failed when every server of it did, by its own doing. */
-		const failed = () => {
-			const own = [...reasons.values()].every((set) => !set.has("may") && [...set].some((why) => REAL.has(why)));
-			if (!short && own) servers.fail(call, cutKey, origin);
+		/**
+		 * Does this call show that the cut is silent? Every server was asked, none sent anything, each was silent after its full wait
+		 * or unreachable, and one at least was silent.
+		 */
+		const evidence = () => {
+			if (!internet || short || !evidential(type)) return;
+			const each = [...seen.values()];
+			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
+				servers.failed.note(call, cutKey, origin, wire().domain.key(name));
+			}
 		};
 
 		let lowered = false;
@@ -444,18 +461,19 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 					if (found !== null) return found;
 				}
 				if (pool.length === 0) break;
-				const server = servers.choose(call, pool, tries, signed);
+				const server = servers.choose(call, pool, tries, signed, cutKey);
 				tries.set(server, (tries.get(server) ?? 0) + 1);
 				const reply = await put(server, false);
 				if (reply !== null) return { reply, server };
 			}
 		} catch (err) {
-			if (err.code === "timeout" && !err.aborted) failed();
+			// An aborted call is over: it gives its trials back at once.
+			if (err.aborted) servers.failed.release(call);
+			else evidence();
 			throw err;
 		}
-		const code = used([...reasons.values()]);
-		if (code !== "busy") failed();
-		throw rejection(code, `no server of ${zone} gave a usable reply`);
+		evidence();
+		throw rejection(used([...seen.values()].map((facts) => facts.reasons)), `no server of ${zone} gave a usable reply`);
 	}
 
 	return Object.freeze({
@@ -475,10 +493,20 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				ranks: servers.families.ranks({ isolated: alone, ipv6 }),
 				exchanges: 0,
 				repeats: new Map(),
-				silent: new Set()
+				/** For each server that stayed silent in this call: how often over UDP. */
+				silent: new Map(),
+				/** The trials of resting cuts this call holds. */
+				trials: new Map()
 			};
 		},
-		one,
+		/**
+		 * The call is over. The caller calls this in a `finally`: it gives back the trials the call still holds. Calling it twice, or
+		 * for a call that holds none, does nothing.
+		 */
+		end(call) {
+			servers.failed.release(call);
+		},
+		one: (call, options) => one(call, options),
 		cut
 	});
 }

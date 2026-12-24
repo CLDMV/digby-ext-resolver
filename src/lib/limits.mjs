@@ -41,16 +41,17 @@ export const limits = freeze({
 	// Milliseconds.
 	// `most` is the setting `timeout` where a call names none.
 	wait: { first: 800, least: 200, most: 1_500 },
-	// Counts. `down`: silences in a row that put a server last. `family`: failures in a row, from different servers, that rest an
-	// address family. `lower`: servers of a cut that are asked once more in lower case before the cut counts as failed.
-	health: { down: 3, family: 5, lower: 2 },
+	// Counts. `down`: different names in a row, unanswered, that put a server last. `names`: different names, unanswered by every
+	// server of a cut, that rest the cut. `family`: failures in a row, from different servers, after which an address family is
+	// checked. `lower`: servers of a cut that are asked once more in lower case before the question to them is given up.
+	health: { down: 3, names: 2, family: 5, lower: 2 },
 	// Choosing a server. `spread` and `unknown` are in milliseconds, `other` is a percentage.
 	choice: { spread: 100, unknown: 200, other: 5 },
 	// How long something is left alone. Milliseconds.
 	rest: {
 		server: { first: 60_000, most: 300_000 },
 		lame: 60_000,
-		cut: { first: 5_000, most: 300_000 },
+		cut: { first: 5_000, most: 60_000 },
 		root: 5_000,
 		keys: { first: 5_000, most: 300_000 },
 		note: 3_600_000,

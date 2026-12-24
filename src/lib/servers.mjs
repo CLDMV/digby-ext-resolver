@@ -14,11 +14,15 @@
  */
 
 /**
- * @fileoverview Which server is asked next, how long it is waited for, who is down, lame or resting, and how many exchanges may run.
+ * @fileoverview Which server is asked next, how long it is waited for, who is down, lame or resting, who holds the trial of a resting cut, and how many
+ * exchanges may run.
+ *
+ * What one question shows counts against that question only. A note about a server, a zone or an address family needs evidence
+ * about the server, the zone or the family itself, and a note made on weaker evidence only changes the order of asking.
  *
  * What is known about a server or a cut lives in the store, under the side of the call and the origin of the server. An isolated call
  * reads it and changes nothing. Only the numbers of running exchanges, the state of the two address families and the time of the last
- * good exchange are shared by all.
+ * good exchange are shared by all. Lame, down, failed and the families count only for servers of the internet (`route: null`).
  */
 
 import { limits } from "./limits.mjs";
@@ -43,6 +47,8 @@ function shows(address) {
  */
 export function createServers({ clock, random, store, probe }) {
 	let total = 0;
+	/** How many trials have been taken: each gets a number, so that a call gives back its own and no other. */
+	let trials = 0;
 	const busy = new Map();
 	let faults = 0;
 	// A network that was never there is an outage too, so the gap counts from the start.
@@ -99,9 +105,25 @@ export function createServers({ clock, random, store, probe }) {
 		side(call).put("server", keyOf(server), { origin: server.origin, value, ttl: keep.health });
 	}
 
-	const isDown = (held) => (held.timeouts ?? 0) >= health.down && held.until > clock.now();
+	const enough = (held) => (held.names?.length ?? 0) >= health.down;
+	const isDown = (held) => enough(held) && held.until > clock.now();
 
 	const failedEntry = (call, cut, origin) => side(call).get("failed", cut, { origins: [origin] })?.value ?? null;
+	/** An entry with a pause lives this long from its last change, a first name alone as long as the longest pause. */
+	const keepFailed = (call, cut, origin, value) =>
+		side(call).put("failed", cut, { origin, value, ttl: (value.pause === 0 ? rest.cut.most : 2 * rest.cut.most) / 1000 });
+	const trialKey = (cut, origin) => JSON.stringify([cut, origin]);
+
+	/** A server that is of no use for one cut, for `rest.lame`. */
+	const lame = Object.freeze({
+		note(call, server, cut) {
+			side(call).put("lame", [...keyOf(server), cut], { origin: server.origin, value: true, ttl: rest.lame / 1000 });
+		},
+		drop(call, server, cut) {
+			side(call).drop("lame", [...keyOf(server), cut], { origin: server.origin });
+		},
+		has: (call, server, cut) => side(call).get("lame", [...keyOf(server), cut], { origins: [server.origin] }) !== null
+	});
 
 	return Object.freeze({
 		families: Object.freeze({
@@ -137,20 +159,20 @@ export function createServers({ clock, random, store, probe }) {
 				return { 4: rank(4), 6: rank(6) };
 			},
 
-			/** A reply came. It doesn't end a rest: only a probe does that. */
+			/** A reply came from the internet. It doesn't end a rest: only a probe does that. */
 			answered(call, server) {
 				const each = families[familyOf(server.address)];
-				if (call.isolated || each.state === "rests" || !each.present) return;
+				if (server.route !== null || call.isolated || each.state === "rests" || !each.present) return;
 				works(each);
 			},
 
-			/** Silence, or an address that couldn't be reached. */
+			/** Silence, or an address that couldn't be reached. Enough of them start the probe, and only that rests the family. */
 			failed(call, server) {
 				const number = familyOf(server.address);
 				const each = families[number];
-				if (call.isolated || each.state === "rests") return;
+				if (server.route !== null || call.isolated || each.state === "rests") return;
 				each.failed.add(idOf(server));
-				if (each.failed.size >= health.family && families[number === 4 ? 6 : 4].state === "works") rests(each);
+				if (each.failed.size >= health.family && families[number === 4 ? 6 : 4].state === "works") ask(number);
 			},
 
 			state: () => Object.fromEntries([4, 6].map((number) => [number, families[number].present ? families[number].state : "absent"]))
@@ -177,35 +199,42 @@ export function createServers({ clock, random, store, probe }) {
 			};
 		},
 
-		/** How long the next exchange with a server is waited for, in milliseconds. */
+		/**
+		 * How long the next exchange with a server is waited for, in milliseconds. A forwarder gets the setting: its time depends on
+		 * the name. For any other, each silence of the server in this call doubles the wait.
+		 */
 		wait(call, server) {
+			if (server.route === "forward") return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);
-			return Math.min(time, call.timeout);
+			return Math.min(time * 2 ** (call.silent.get(idOf(server)) ?? 0), call.timeout);
 		},
 
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);
-			if ((held.timeouts ?? 0) < health.down || held.until > clock.now()) return;
+			if (!enough(held) || held.until > clock.now()) return;
 			change(call, server, (value) => ({ ...value, trial: true, until: clock.now() + time }));
 		},
 
-		/** A reply came: its time (RFC 6298 2), and the silences are over. */
+		/** A reply came: its time (RFC 6298 2), and the silences are over. Nothing is kept about a forwarder. */
 		answered(call, server, elapsed) {
+			if (server.route === "forward") return;
 			change(call, server, (held) => {
 				const first = held.srtt === undefined;
 				const spread = first ? elapsed / 2 : 0.75 * held.spread + 0.25 * Math.abs(held.srtt - elapsed);
 				const srtt = first ? elapsed : 0.875 * held.srtt + 0.125 * elapsed;
-				return { ...held, srtt, spread, timeouts: 0, until: 0, pause: 0, trial: false };
+				return { ...held, srtt, spread, names: [], until: 0, pause: 0, trial: false };
 			});
 		},
 
-		silent(call, server) {
+		/** A server of the internet stayed silent for `name`. Only different names put it last. */
+		silent(call, server, name) {
 			change(call, server, (held) => {
-				const timeouts = (held.timeouts ?? 0) + 1;
-				const next = { ...held, timeouts, trial: false };
-				if (timeouts >= health.down && (held.trial === true || !(held.until > clock.now()))) {
+				const before = held.names ?? [];
+				const names = before.includes(name) || before.length >= health.down ? before : [...before, name];
+				const next = { ...held, names, trial: false };
+				if (names.length >= health.down && (held.trial === true || !(held.until > clock.now()))) {
 					next.pause = held.pause ? Math.min(2 * held.pause, rest.server.most) : rest.server.first;
 					next.until = clock.now() + next.pause;
 				}
@@ -216,7 +245,12 @@ export function createServers({ clock, random, store, probe }) {
 		/** What has been noted: whether EDNS is sent, whether the case is mixed, whether a mixed question was ever answered. */
 		notes(call, server) {
 			const held = read(call, server);
-			return { edns: !(held.edns > clock.now()), mix: !(held.case > clock.now()), mixed: held.mixed === true };
+			return { edns: !(held.edns > clock.now()), extended: held.extended === true, mix: !(held.case > clock.now()), mixed: held.mixed === true };
+		},
+
+		/** A usable reply came with EDNS: a later FORMERR is about its question, not about the server. */
+		extended(call, server) {
+			change(call, server, (held) => ({ ...held, extended: true }));
 		},
 
 		/** `what` is "edns" (don't send it) or "case" (don't mix it). */
@@ -228,63 +262,96 @@ export function createServers({ clock, random, store, probe }) {
 			change(call, server, (held) => ({ ...held, mixed: true }));
 		},
 
-		/** A server that is of no use for one cut, for `rest.lame`. */
-		lame: Object.freeze({
-			note(call, server, cut) {
-				side(call).put("lame", [...keyOf(server), cut], { origin: server.origin, value: true, ttl: rest.lame / 1000 });
+		lame,
+
+		/** A cut whose servers stayed silent for different names rests. Only one call tries it after a rest. */
+		failed: Object.freeze({
+			/**
+			 * May this call ask the cut? After a rest, a call that `takes` the trial holds it until `release` or its deadline, and others
+			 * that would take it are turned away meanwhile.
+			 */
+			enter(call, cut, origin, takes) {
+				const held = failedEntry(call, cut, origin);
+				if (held === null) return true;
+				if (held.until > clock.now()) return false;
+				if (held.pause === 0 || !takes || call.isolated) return true;
+				const id = trialKey(cut, origin);
+				if (held.trial > clock.now()) return call.trials.get(id)?.owner === held.owner;
+				const owner = ++trials;
+				call.trials.set(id, { cut, origin, owner });
+				keepFailed(call, cut, origin, { ...held, trial: call.deadline, owner });
+				return true;
 			},
-			drop(call, server, cut) {
-				side(call).drop("lame", [...keyOf(server), cut], { origin: server.origin });
+
+			/** A call showed the cut silent for `name`. The first such name is only noted, a second one starts the rest. */
+			note(call, cut, origin, name) {
+				if (call.isolated) return;
+				const held = failedEntry(call, cut, origin);
+				if (held === null) {
+					keepFailed(call, cut, origin, { name, until: 0, pause: 0, trial: 0, owner: 0 });
+					return;
+				}
+				if (held.until > clock.now() || (held.pause === 0 && held.name === name)) return;
+				// The root's key is the empty string (`domain.key(".")`).
+				const next = held.pause === 0 ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
+				const pause = cut === "" ? rest.root : next;
+				keepFailed(call, cut, origin, { name, until: clock.now() + pause, pause, trial: 0, owner: 0 });
 			},
-			has: (call, server, cut) => side(call).get("lame", [...keyOf(server), cut], { origins: [server.origin] }) !== null
+
+			/** A reply came from a server of the cut. */
+			drop(call, cut, origin) {
+				side(call).drop("failed", cut, { origin });
+			},
+
+			/** The call is over: give back the trials it still holds, and no other call's. */
+			release(call) {
+				for (const { cut, origin, owner } of call.trials.values()) {
+					const held = failedEntry(call, cut, origin);
+					if (held !== null && held.owner === owner) keepFailed(call, cut, origin, { ...held, trial: 0, owner: 0 });
+				}
+				call.trials.clear();
+			}
 		}),
-
-		resting(call, cut, origin) {
-			const held = failedEntry(call, cut, origin);
-			return held !== null && held.until > clock.now();
-		},
-
-		/** Every server of a cut failed. The pause doubles; the entry outlives it, so that it is known the next time. */
-		fail(call, cut, origin) {
-			if (call.isolated) return;
-			const held = failedEntry(call, cut, origin);
-			if (held !== null && held.until > clock.now()) return;
-			let pause = held === null ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
-			// The root's key is the empty string (`domain.key(".")`).
-			if (cut === "") pause = rest.root;
-			side(call).put("failed", cut, { origin, value: { until: clock.now() + pause, pause }, ttl: (2 * pause) / 1000 });
-		},
 
 		/**
 		 * After an outage nothing noted during it is believed: the first good exchange with a public server after `rest.gap` without one
 		 * clears the failures and notes of public origin made since, on both sides.
 		 */
 		good(call, server) {
-			if (call.isolated || server.origin !== "public") return;
+			// A forwarder is public too, and a router in the house answers all through an outage.
+			if (call.isolated || server.route !== null || server.origin !== "public") return;
 			const now = clock.now();
 			if (now - lastGood > rest.gap) store.clear({ origin: "public", kinds: ["failed", "lame", "server"], since: lastGood + 1 });
 			lastGood = now;
 		},
 
 		/**
-		 * The next server of a cut. In this order: asked less often in this round, the better family, not silent in this call, not down,
-		 * and for a signed zone with EDNS. Among equals: with `choice.other` percent one outside `choice.spread` of the fastest,
-		 * else one within it.
+		 * The next server of a cut. A forwarder: among those asked least often, the first of the list, which is the administrator's
+		 * order. Any other, in this order: asked less often in this round, the better family, not silent in this call, not down, not
+		 * lame for the cut, and for a signed zone with EDNS. Among equals: with `choice.other` percent one outside `choice.spread` of
+		 * the fastest, else one within it.
 		 * @param {object} call
 		 * @param {object[]} pool at least one server
 		 * @param {Map<object, number>} tries how often each was asked in this round
 		 * @param {boolean} signed
+		 * @param {string} [cut] the key of the cut
 		 */
-		choose(call, pool, tries, signed) {
+		choose(call, pool, tries, signed, cut) {
+			if (pool[0].route === "forward") {
+				const least = Math.min(...pool.map((server) => tries.get(server) ?? 0));
+				return pool.find((server) => (tries.get(server) ?? 0) === least);
+			}
 			let best = null;
 			let equals = [];
 			for (const server of pool) {
 				const held = read(call, server);
+				const internet = server.route === null;
 				const tier = [
 					tries.get(server) ?? 0,
-					call.ranks[familyOf(server.address)],
+					internet ? call.ranks[familyOf(server.address)] : 0,
 					call.silent.has(idOf(server)) ? 1 : 0,
 					isDown(held) ? 1 : 0,
+					internet && cut !== undefined && lame.has(call, server, cut) ? 1 : 0,
 					signed && held.edns > clock.now() ? 1 : 0
 				];
 				const differs = best === null ? -1 : tier.findIndex((value, i) => value !== best[i]);
