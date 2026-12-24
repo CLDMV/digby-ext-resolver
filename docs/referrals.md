@@ -2,6 +2,8 @@
 
 To find a name, a resolver asks a server near the root, is told which servers know more, and asks those. Such a reply is a referral. Whoever sends it chooses what is in it, so Digby takes from it only what that server has any say over.
 
+So far this is the reading and keeping itself (`src/lib/referral.mjs`, `cut.mjs`, `ranges.mjs`). Nothing in the resolver asks a server with it yet, and no setting reaches it.
+
 ## What counts as a referral
 
 A reply without an error whose name server records all belong to one name, below the zone of the server that answered and at or above the name that was asked. A reply that points upwards, sideways, back at the same zone or at two places at once teaches nothing.
