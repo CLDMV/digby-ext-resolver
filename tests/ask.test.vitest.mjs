@@ -1180,6 +1180,15 @@ describe("what a failure says, and about whom", () => {
 		expect(world.exchange.calls.slice(1).map((each) => each.timeout)).toEqual([200, 400, 800, 200]);
 	});
 
+	it("H12: doubles the wait after a silence over TCP too", async () => {
+		const world = createWorld();
+		serve(world, S, (query) => reply(query, { tc: true }), silent);
+		const call = world.call();
+		await one(world, call, S);
+		await one(world, call, S);
+		expect(world.exchange.calls.map((each) => each.timeout)).toEqual([800, 200, 400, 400]);
+	});
+
 	it("H13: puts a server down for three different names of type A or PTR in a row, and for nothing else", async () => {
 		const down = async (questions) => {
 			const world = createWorld();

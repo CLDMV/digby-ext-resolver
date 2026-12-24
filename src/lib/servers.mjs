@@ -124,6 +124,9 @@ export function createServers({ clock, random, store, probe }) {
 		side(call).put("failed", cut, { origin, value, ttl: (value.pause === 0 ? rest.cut.most : 2 * rest.cut.most) / 1000 });
 	const trialKey = (cut, origin) => JSON.stringify([cut, origin]);
 
+	/** Is the trial on this cut's entry this call's? */
+	const holds = (call, id, held) => call.trials.get(id)?.owner === held.owner;
+
 	/** A server that is of no use for one cut, for `rest.lame`. */
 	const lame = Object.freeze({
 		note(call, server, cut) {
@@ -291,7 +294,7 @@ export function createServers({ clock, random, store, probe }) {
 				if (resting(held)) return false;
 				if (held.pause === 0 || !takes || call.isolated) return true;
 				const id = trialKey(cut, origin);
-				if (held.trial > clock.now()) return call.trials.get(id)?.owner === held.owner;
+				if (held.trial > clock.now()) return holds(call, id, held);
 				const owner = ++trials;
 				call.trials.set(id, { cut, origin, owner });
 				keepFailed(call, cut, origin, { ...held, trial: call.deadline, owner });
@@ -301,15 +304,21 @@ export function createServers({ clock, random, store, probe }) {
 			/** A call showed the cut silent for `name`. The first such name is only noted, a second one starts the rest. */
 			note(call, cut, origin, name) {
 				const held = failedEntry(call, cut, origin);
-				if (held === null) {
-					keepFailed(call, cut, origin, { name, until: 0, pause: 0, trial: 0, owner: 0 });
-					return;
+				if (held !== null && resting(held)) return;
+				const before = held?.pause ?? 0;
+				if (before === 0) {
+					// Until a rest has started, the names that stayed silent are collected.
+					const names = held?.names ?? [];
+					if (names.includes(name)) return;
+					if (names.length + 1 < health.names) {
+						keepFailed(call, cut, origin, { names: [...names, name], until: 0, pause: 0, trial: 0, owner: 0 });
+						return;
+					}
 				}
-				if (resting(held) || (held.pause === 0 && held.name === name)) return;
 				// The root's key is the empty string (`domain.key(".")`).
-				const next = held.pause === 0 ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
+				const next = before === 0 ? rest.cut.first : Math.min(2 * held.pause, rest.cut.most);
 				const pause = cut === "" ? rest.root : next;
-				keepFailed(call, cut, origin, { name, until: clock.now() + pause, pause, trial: 0, owner: 0 });
+				keepFailed(call, cut, origin, { until: clock.now() + pause, pause, trial: 0, owner: 0 });
 			},
 
 			/** A reply came from a server of the cut. */
@@ -319,9 +328,9 @@ export function createServers({ clock, random, store, probe }) {
 
 			/** The call is over: give back the trials it still holds, and no other call's. */
 			release(call) {
-				for (const { cut, origin, owner } of call.trials.values()) {
+				for (const [id, { cut, origin }] of call.trials) {
 					const held = failedEntry(call, cut, origin);
-					if (held !== null && held.owner === owner) keepFailed(call, cut, origin, { ...held, trial: 0, owner: 0 });
+					if (held !== null && holds(call, id, held)) keepFailed(call, cut, origin, { ...held, trial: 0, owner: 0 });
 				}
 				call.trials.clear();
 			}

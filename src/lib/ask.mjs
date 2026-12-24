@@ -37,6 +37,8 @@ const silenceCounts = (internet, short, type) => internet && !short && evidentia
 const barred = (call, server) => call.ipv6 === "off" && server.address.includes(":");
 /** Are the letters of a question to this server mixed? `notes` is what has been noted about it. */
 const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mix;
+/** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
+const unproven = (notes) => !notes.mixed;
 /** A rejection: `code` is one of the design's section 3.4. */
 const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
@@ -296,14 +298,14 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				}
 				// Not waited for long enough: not silent, not the family, and nothing against its cut.
 				if (out.why === "timeout" && out.clipped) return { next: "timeout", clipped: true };
-				if (out.why === "timeout" && udp) heard.quiet = true;
-				if (out.why === "unreachable") heard.unreachable = true;
-				// TCP may simply be blocked: only silence over UDP counts.
+				/** Silent over UDP, with the full wait. TCP may simply be blocked. */
 				const silent = out.why === "timeout" && udp;
+				if (silent) heard.quiet = true;
+				if (out.why === "unreachable") heard.unreachable = true;
 				// What this call saw: a shortened name's silence doubles the wait too, though it counts against nobody.
 				if (out.why === "timeout") {
 					const id = idOf(server);
-					call.silent.set(id, (call.silent.get(id) ?? 0) + (udp ? 1 : 0));
+					call.silent.set(id, (call.silent.get(id) ?? 0) + 1);
 					if (silent && how.counted) servers.silent(call, server, wire().domain.key(name));
 				}
 				if (!short && (silent || out.why === "unreachable")) servers.families.failed(call, server);
@@ -362,7 +364,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				return { next: "lame" };
 			}
 			const unsigned = !message.authorities.some((record) => record.type === rrsig);
-			if (message.rcode === rcodes.NXDOMAIN && unsigned && out.mixed && !known.mixed) {
+			if (message.rcode === rcodes.NXDOMAIN && unsigned && out.mixed && unproven(known)) {
 				nxdomain = true;
 				how.mix = false;
 				how.lower = true;
@@ -444,7 +446,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			for (const server of [...refused, ...silent].filter((each) => asked.has(each)).slice(0, limits.health.lower)) {
 				const reply = await put(server, true);
 				if (reply === null) continue;
-				if (!servers.notes(call, server).mixed) servers.note(call, server, "case");
+				if (unproven(servers.notes(call, server))) servers.note(call, server, "case");
 				return { reply, server };
 			}
 			return null;
@@ -503,7 +505,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				ranks: servers.families.ranks({ isolated: alone, ipv6 }),
 				exchanges: 0,
 				repeats: new Map(),
-				/** For each server that stayed silent in this call: how often over UDP. */
+				/** For each server that stayed silent in this call: how often. */
 				silent: new Map(),
 				/** The trials of resting cuts this call holds. */
 				trials: new Map()
