@@ -120,7 +120,9 @@ describe("dates", () => {
 		["begins as far ahead as the grace", { inception: WALL + 300 }, good(WALL + 86_400)],
 		["begins a second further ahead", { inception: WALL + 301 }, no("early")]
 	])("a signature that %s", async (_name, options, expected) => {
-		expect(await check(set(), {}, options)).toEqual(expected);
+		const run = vi.fn(cryptoVerify);
+		expect(await check(set(), { verify: createVerify({ clock, keys, run }) }, options)).toEqual(expected);
+		expect(run).toHaveBeenCalledTimes(expected.ok ? 1 : 0);
 	});
 
 	const at = (wall) => createVerify({ clock: createClock({ wall }), keys });
@@ -154,7 +156,7 @@ describe("what has to hold before anything is checked", () => {
 		["the RRSIG's owner is another", "signature", (s) => ({ signature: { ...s.signature, name: "web.example.org." } })],
 		["a record's owner is another", "signature", (s) => ({ records: [s.records[0], a("10.0.10.8", "web.example.org.")] })],
 		["a record's class is another", "signature", (s) => ({ records: [s.records[0], { ...s.records[1], class: 3 }] })],
-		["a record's type is another", "signature", (s) => ({ records: [s.records[0], record("www.example.org.", type.TXT, { strings: [] })] })],
+		["a record's type is another", "signature", (s) => ({ records: [s.records[0], record("www.example.org.", type.TXT, { address: "10.0.10.8" })] })],
 		["the RRSIG covers another type", "signature", (s) => ({ signature: { ...s.signature, data: { ...s.signature.data, typeCovered: type.AAAA } } })],
 		["the signature record is no RRSIG", "signature", (s) => ({ signature: { ...s.signature, type: type.TXT } })],
 		["the set is empty", "signature", () => ({ records: [] })],
@@ -220,6 +222,8 @@ describe("the records that are signed", () => {
 		const received = plain ? make() : make(signed[0].data[kind === type.SRV ? "target" : "exchange"].toUpperCase());
 		const signature = signer.sign(signed);
 		expect(await check(received, { type: kind, signature: { ...signature, name: received[0].name } })).toEqual(good(WALL + 86_400));
+		// The RRSIG in one case, the records and the owner asked for in another.
+		expect(await check(received, { type: kind, signature })).toEqual(good(WALL + 86_400));
 	});
 
 	it("keeps the case of an NSEC next name", async () => {
@@ -337,6 +341,8 @@ describe("a DNSKEY set signed by its own revoked key", () => {
 	it("is not when the record isn't in the set", async () => {
 		const given = revoked();
 		expect(await own({ ...given, records: [signer.key] })).toEqual(no("key"));
+		expect(await verify.own({}, null)).toEqual(no("key"));
+		expect(await verify.own({})).toEqual(no("key"));
 	});
 
 	it("is not at another zone, or without the zone flag", async () => {

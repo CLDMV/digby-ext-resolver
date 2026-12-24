@@ -206,9 +206,10 @@ export function createVerify({ clock, keys, run = cryptoVerify }) {
 		 * @param {object} call
 		 * @param {{ zone: string, records: object[], signature: object, record: object }} set
 		 */
-		own(call, { zone, records, signature, record }) {
+		own(call, set) {
 			let key = null;
 			try {
+				const { zone, records, record } = set;
 				const { DNSKEY } = wire().constants.type();
 				const { flags, algorithm } = record.data;
 				if (record.type === DNSKEY && same(octets(record.name), octets(zone)) && flags & flag.revoke && keys.supports(algorithm)) {
@@ -219,6 +220,7 @@ export function createVerify({ clock, keys, run = cryptoVerify }) {
 				key = null;
 			}
 			if (key === null) return Promise.resolve(outcome("key"));
+			const { zone, records, signature } = set;
 			return verify.check(call, { owner: zone, type: key.record.type, records, signature, zone, key, dates: true });
 		},
 

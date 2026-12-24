@@ -13,7 +13,7 @@ The resolver can answer one question of DNSSEC: is this record set signed by thi
 | 15 | Ed25519 |
 | 16 | Ed448 |
 
-Every other algorithm is unsupported, among them 5 and 7 (RSA with SHA-1). Each of the six is also checked against a published example when the resolver proves them; one that fails on the installed Node is unsupported too.
+Every other algorithm is unsupported, among them 5 and 7 (RSA with SHA-1). Each of the six counts as supported only once a published example of it has been checked on the installed Node.
 
 A key, DS record or signature of an unsupported algorithm is treated as if it were not there. A zone whose DS records name only unsupported algorithms can't be checked, the same as an unsigned zone.
 
