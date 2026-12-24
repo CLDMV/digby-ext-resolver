@@ -1,0 +1,399 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: src/lib/iterate.mjs
+ *	@Date: 2026-12-24T03:51:23-08:00 (1798113083)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-24T03:51:23-08:00 (1798113083)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview From a name to the reply of the server that has it: from the root, or from the deepest cut that is kept, down the
+ * referrals (design 5.2, 5.3, 5.5). Most servers are shown only a part of the name (RFC 9156). It reads no answer and follows no
+ * chain.
+ *
+ * Every walk ends: a referral goes at least one label down, the steps of a `find` are counted, lookups of name servers are limited in
+ * depth and number, and ask.mjs limits the exchanges and the time.
+ */
+
+import { redirects, rejection } from "./ask.mjs";
+import { wire } from "./codec.mjs";
+import { negative } from "./life.mjs";
+import { limits } from "./limits.mjs";
+import * as origins from "./origin.mjs";
+import { sets } from "./sets.mjs";
+import { isForwarder } from "./servers.mjs";
+
+/** The failures that say something about the servers asked, not about this call or this host. */
+const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
+const unanswered = (err) => NO_ANSWER.includes(err?.code) && err.aborted !== true;
+
+/** Throws once the call is over, so that a step that is just waking up sends and asks nothing more. */
+function alive(state) {
+	if (state.ended) throw rejection("timeout", "the call was aborted", { aborted: true });
+}
+
+/**
+ * The next name to show (RFC 9156 2.3): one label more for each of the first `minimise.single` steps, then what is left spread over
+ * the rest up to `minimise.most`, the larger portions last. A run of labels that begin with `_` is never split.
+ * @param {string} name the full name
+ * @param {number} known how many labels are done with
+ * @param {number} step how many shortened names this walk has shown
+ * @returns {string} the end of `name`, or `name` itself
+ */
+export function shown(name, known, step) {
+	const { domain } = wire();
+	const count = domain.count(name);
+	const { single, most } = limits.minimise;
+	let labels = count;
+	if (step < single) labels = known + 1;
+	else if (step < most) labels = known + Math.max(1, Math.floor((count - known) / (most - step)));
+	const underscore = (n) => domain.last(name, n).startsWith("_");
+	while (labels < count && underscore(labels) && underscore(labels + 1)) labels++;
+	return domain.last(name, Math.min(labels, count));
+}
+
+/** What a fact from one cut rests on: the cut and every server it has, silent ones included. */
+const originOf = (visit) => origins.fact(visit.origin, ...visit.servers.map((server) => server.origin));
+
+const serverOf = (address, origin, from) => ({ address, port: 53, origin, route: null, from });
+/** A server whose address came from a server of origin none is what names its own names (design 7.1). */
+const named = (address, above, found, host, from) =>
+	serverOf(address, origins.server(above, null, found), found === "none" ? { kind: "server", name: host } : from);
+
+/**
+ * @param {object} options `ask` from ask.mjs, `cuts` from cut.mjs, `ranges` from ranges.mjs, `root` with `ready(call)` and
+ *   `status()`, `store` from store.mjs
+ */
+export function createWalk({ ask, cuts, ranges, root, store }) {
+	/** What a call holds beside what ask.mjs keeps on it. */
+	const states = new WeakMap();
+
+	/**
+	 * Which addresses does a host of a cut have, as far as that is known without asking a server? `address` is asked first, then the
+	 * glue, then the memory. What is left to look up goes to `visit.pending`.
+	 */
+	function hostAddresses(state, half, cut, start, visit, { host, from }) {
+		const { call } = state;
+		const { domain } = wire();
+		// The root's own names aren't asked about.
+		if (cut.zone !== ".") {
+			alive(state);
+			let given;
+			try {
+				given = state.address(host, from);
+			} catch {
+				given = { addresses: [] };
+			}
+			if (given !== null) {
+				// It depends on one of our own entries: a failure counts only where it would count for everybody.
+				visit.origin = "none";
+				// A route's way is R6's: until then such a host is left out.
+				for (const address of given.addresses ?? []) visit.servers.push(serverOf(address, "none", { kind: "server", name: host }));
+				return;
+			}
+			visit.said.push({ host, from });
+		}
+		const add = (address, found) => visit.servers.push(named(address, cut.origin, found, host, from));
+
+		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
+		if (glue.length > 0) {
+			for (const each of glue) add(each.address, each.origin);
+			return;
+		}
+
+		// For a name at or below a route's zone only what that route said counts.
+		let wanted = ["public"];
+		if (start !== null) wanted = domain.within(host, start.zone) ? [start.origin] : [start.origin, "public"];
+		const families = call.ipv6 === "off" ? [4] : [4, 6].sort((a, b) => call.ranks[a] - call.ranks[b]);
+		const unknown = [];
+		let found = false;
+		for (const family of families) {
+			const kept = cuts.address.find(half, host, family, { address: state.question, origins: wanted });
+			if (kept === null) {
+				unknown.push(family);
+				continue;
+			}
+			for (const address of kept.addresses) add(address, kept.origin);
+			visit.said.push(...kept.entry.said);
+			if (kept.addresses.length > 0) found = true;
+		}
+		if (!found && unknown.length > 0) visit.pending.push({ host, from, families: unknown });
+	}
+
+	/** One cut as this walk sees it now: the servers that are known, the hosts still to look up and `more` for ask.cut. */
+	function open(state, half, cut, start, depth) {
+		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false };
+		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
+		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name);
+		visit.more = further(state, half, cut, visit, depth);
+		return visit;
+	}
+
+	/**
+	 * The lookups of one cut: a few at once, each only when asked for. The first host that yields an address goes back at once, the
+	 * others go on and are there for the next time.
+	 * @returns {() => Promise<object[] | null>}
+	 */
+	function further(state, half, cut, visit, depth) {
+		const running = new Set();
+		const found = [];
+		let started = 0;
+		let broken = null;
+		const room = () =>
+			depth < limits.lookup.depth &&
+			running.size < limits.lookup.together &&
+			started < limits.lookup.cut &&
+			state.lookups < limits.lookup.call;
+
+		return async function more() {
+			for (;;) {
+				alive(state);
+				if (found.length > 0) {
+					const batch = found.splice(0);
+					visit.servers.push(...batch);
+					return batch;
+				}
+				while (visit.pending.length > 0 && room()) {
+					const next = visit.pending.shift();
+					// Two cuts that need each other's hosts end here.
+					if (state.looking.has(next.host)) continue;
+					started++;
+					state.lookups++;
+					state.looking.add(next.host);
+					const job = lookup(state, half, cut, visit, next, depth + 1)
+						.then(
+							(servers) => void found.push(...servers),
+							(err) => {
+								if (!unanswered(err)) broken ??= err;
+							}
+						)
+						.finally(() => {
+							state.looking.delete(next.host);
+							running.delete(job);
+						});
+					running.add(job);
+				}
+				if (running.size > 0) await Promise.race(running);
+				else if (found.length === 0) {
+					if (broken !== null) throw broken;
+					return null;
+				}
+			}
+		};
+	}
+
+	/** The addresses of one host, asked of the servers that have them: one family first, the other only when that gave nothing. */
+	async function lookup(state, half, cut, visit, { host, from, families }, depth) {
+		const { domain, constants } = wire();
+		const types = constants.type();
+		const IN = constants.class().IN;
+		for (const family of families) {
+			const type = family === 4 ? types.A : types.AAAA;
+			let out;
+			try {
+				out = await walk(state, { name: host, type }, depth);
+			} catch (err) {
+				if (!unanswered(err)) throw err;
+				continue;
+			}
+			const { answers, authorities } = out.reply.message;
+			const own = answers.filter((record) => record.class === IN && domain.equal(record.name, host));
+			// A name server's name is never an alias (RFC 2181 10.3).
+			if (own.some((record) => record.type === types.CNAME) || answers.some((record) => redirects(record, host))) return [];
+
+			const said = [{ host, from }, ...out.said];
+			const keep = (addresses, ttl) =>
+				cuts.address.keep(half, host, family, { addresses, origin: cut.origin, found: out.origin, ttl, said, under: cut.entry });
+			const records = own.filter((record) => record.type === type);
+			if (records.length === 0) {
+				const soa = authorities.find(
+					(record) => record.class === IN && record.type === types.SOA && domain.within(host, record.name) && domain.within(record.name, out.zone)
+				);
+				if (soa !== undefined) keep([], negative(soa));
+				continue;
+			}
+			const [set] = sets(records);
+			const addresses = set.records
+				.map((record) => record.data.address)
+				.filter((address) => ranges.follow(address, { by: out.server.address, lan: state.call.lan }))
+				.slice(0, limits.lookup.addresses);
+			if (addresses.length === 0) continue;
+			keep(addresses, set.ttl);
+			visit.said.push(...said);
+			return addresses.map((address) => named(address, cut.origin, out.origin, host, from));
+		}
+		return [];
+	}
+
+	/** The cut a referral leads to, kept when it may be. */
+	function referred(state, half, cut, visit, name, { reply, server }) {
+		const value = cuts.read(reply.message, { name, zone: cut.zone, server, lan: state.call.lan });
+		if (value === null) throw rejection("failed", "a referral could not be read");
+		const origin = originOf(visit);
+		const entry = cuts.keep(half, value, { origin, said: visit.said, under: cut.entry });
+		return { zone: value.zone, names: value.names, glue: value.glue, origin, entry, whole: false };
+	}
+
+	/** The walk for one name. Beside what `find` gives it has `said`: every `address` question asked on the way. */
+	async function walk(state, { name, type, start = null, accept }, depth) {
+		alive(state);
+		const { call } = state;
+		const { domain, constants } = wire();
+		const types = constants.type();
+		const half = store.for(call.lan, { isolated: call.isolated });
+		const full = domain.canonical(name);
+		const count = domain.count(full);
+
+		// The one question that goes to the route's zone about itself (design 5.2).
+		if (start !== null && type === types.DS && domain.equal(full, start.zone)) {
+			const list = start.list.map((server) => ({ ...server, from: server.from ?? start.from ?? null }));
+			const out = await ask.cut(call, { name: full, type, list, cut: start.zone, origin: start.origin, accept });
+			const { reply, server } = out;
+			return { reply, server, zone: start.zone, origin: start.origin, entry: undefined, from: server.from, said: [] };
+		}
+
+		let cut;
+		const entry = cuts.find(half, full, type, {
+			address: state.question,
+			origins: start === null ? ["public"] : [start.origin],
+			floor: start?.zone ?? null
+		});
+		if (entry !== null) cut = { ...entry.value, origin: entry.origin, entry };
+		else if (start !== null) {
+			cut = { zone: start.zone, list: start.list, from: start.from, origin: start.origin, entry: undefined, whole: false };
+		} else cut = { ...(await root.ready(call)), origin: "public", entry: undefined };
+
+		// A forwarder is asked for the whole name.
+		const plain = !state.minimise || (start !== null && start.list.some(isForwarder));
+		const allowed = limits.call.steps + count;
+		const visits = [];
+		let known = domain.count(cut.zone);
+		let step = 0;
+		let visit = null;
+
+		for (let steps = 1; ; steps++) {
+			alive(state);
+			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`);
+			if (visit === null) {
+				visit = open(state, half, cut, start, depth);
+				visits.push(visit);
+			}
+			const next = plain || visit.full ? full : shown(full, known, step);
+			const short = domain.count(next) < count;
+			const asked = short ? next : full;
+			if (short) step++;
+
+			let out;
+			try {
+				out = await ask.cut(call, {
+					name: asked,
+					type: short ? types.A : type,
+					list: [...visit.servers],
+					cut: cut.zone,
+					origin: visit.origin,
+					more: visit.more,
+					short,
+					accept: short ? undefined : accept
+				});
+			} catch (err) {
+				if (!unanswered(err)) throw err;
+				// A shortened name that fails: the whole name, at the same cut, at once.
+				if (short) {
+					visit.full = true;
+					visit.failed = true;
+					continue;
+				}
+				if (cut.zone === "." && root.status().intercepted) {
+					throw rejection("unready", "somebody else answers in place of the root servers");
+				}
+				throw err;
+			}
+			// The whole name worked where a shortened one had failed.
+			if (!short && visit.failed && cut.entry) cut.entry = cuts.whole(half, cut.entry);
+
+			const { reply, server } = out;
+			if (reply.kind === "referral") {
+				cut = referred(state, half, cut, visit, asked, out);
+				known = domain.count(cut.zone);
+				visit = null;
+				continue;
+			}
+			if (short) {
+				// Unsigned, so not believed: some servers say this of a name that only has names below it.
+				if (reply.rcode === constants.rcode().NXDOMAIN) {
+					visit.full = true;
+					continue;
+				}
+				if (!reply.message.answers.some((record) => redirects(record, full) && domain.within(record.name, cut.zone))) {
+					known = domain.count(asked);
+					continue;
+				}
+			}
+			return {
+				reply,
+				server,
+				zone: cut.zone,
+				origin: origins.fact(cut.origin, ...visits.map(originOf)),
+				entry: cut.entry,
+				from: server.from ?? null,
+				said: visits.flatMap((each) => each.said)
+			};
+		}
+	}
+
+	return Object.freeze({
+		/**
+		 * The only way to get a call. It ends when `fn` has settled, or at once when the caller's signal fires: what still runs is
+		 * aborted and `address` is let go.
+		 * @param {object} options what ask.begin takes, plus `address(host, from)` and `minimise` (the setting)
+		 * @param {(call: object) => Promise<unknown>} fn
+		 */
+		async run({ address, minimise = true, signal = null, ...options }, fn) {
+			if (typeof address !== "function") throw new TypeError("walk.run: address is needed");
+			if (signal?.aborted) throw rejection("timeout", "the call was aborted", { aborted: true });
+			const controller = new AbortController();
+			const call = ask.begin({ ...options, signal: controller.signal });
+			const state = { call, address, minimise: minimise !== false, ended: false, lookups: 0, looking: new Set() };
+			state.question = (host, from) => {
+				alive(state);
+				return state.address(host, from);
+			};
+			states.set(call, state);
+			const end = () => {
+				if (state.ended) return;
+				state.ended = true;
+				ask.end(call);
+				controller.abort();
+				signal?.removeEventListener("abort", end);
+				state.address = null;
+			};
+			signal?.addEventListener("abort", end, { once: true });
+			try {
+				return await fn(call);
+			} finally {
+				end();
+			}
+		},
+
+		/**
+		 * The first reply that settles a name: an answer, a CNAME or DNAME on the way, NODATA or NXDOMAIN.
+		 * @param {object} call from `run`
+		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object) => boolean }} request
+		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards
+		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
+		 *   from: object | null }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
+		 */
+		async find(call, request) {
+			// eslint-disable-next-line no-unused-vars
+			const { said, ...found } = await walk(states.get(call), request, 0);
+			return found;
+		}
+	});
+}

@@ -23,6 +23,7 @@
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
+import { delegation, referral } from "./referral.mjs";
 import { idOf, isForwarder, onInternet } from "./servers.mjs";
 
 const HEADER = 12;
@@ -40,7 +41,7 @@ const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mi
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
 const unproven = (notes) => !notes.mixed;
 /** A rejection: `code` is one of the design's section 3.4. */
-const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
+export const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
 /**
  * Does a packet answer the question in `sent`? Never throws.
@@ -102,37 +103,34 @@ function recase(packet, random) {
 	return letters;
 }
 
-/** Is the name with key `name` at or below the one with key `zone`? A key is the labels, each after its length. */
-function atOrBelow(name, zone) {
-	let at = 0;
-	for (;;) {
-		if (name.slice(at) === zone) return true;
-		if (at >= name.length) return false;
-		at += 1 + name.charCodeAt(at);
-	}
+/** Is `record` a DNAME that leads `name` elsewhere: one at a strict ancestor of it? */
+export function redirects(record, name) {
+	const { domain, constants } = wire();
+	return record.type === constants.type().DNAME && domain.within(name, record.name) && !domain.equal(name, record.name);
 }
-const below = (name, zone) => name !== zone && atOrBelow(name, zone);
 
 /** What a NOERROR or NXDOMAIN reply is (design 4.4), "lame" when it is of no use from this server. */
-function classify(message, question, cut, server) {
-	const key = wire().domain.key;
-	const types = wire().constants.type();
-	const name = key(question.name);
-	const nxdomain = message.rcode === wire().constants.rcode().NXDOMAIN;
+function classify(message, question, zone, server) {
+	const { domain, constants } = wire();
+	const types = constants.type();
+	const nxdomain = message.rcode === constants.rcode().NXDOMAIN;
 	const answered = message.answers.some((record) => {
-		const owner = key(record.name);
 		// ANY is answered by whatever the name has.
-		if (owner === name && (question.type === types.ANY || record.type === question.type || record.type === types.CNAME)) return true;
-		return record.type === types.DNAME && below(name, owner);
+		if (domain.equal(record.name, question.name) && (question.type === types.ANY || record.type === question.type || record.type === types.CNAME)) {
+			return true;
+		}
+		return redirects(record, question.name);
 	});
 	const usable = nxdomain || !answered ? "negative" : "answer";
 	// A forwarder has no zone: what it says is an answer, never a referral and never a sign that it is the wrong server.
 	if (message.flags.aa || isForwarder(server)) return usable;
 	if (!nxdomain && !answered) {
-		const owners = message.authorities.filter((record) => record.type === types.NS).map((record) => key(record.name));
-		if (owners.some((owner) => below(owner, cut) && atOrBelow(name, owner))) return "referral";
+		// An old server answers a DS question with a referral to the zone itself: for DS the new cut has to lie above the name.
+		const count = domain.count(question.name);
+		const name = question.type === types.DS && count > 0 ? domain.last(question.name, count - 1) : question.name;
+		if (referral(message, { name, zone }) !== null) return "referral";
 		// A referral to the same cut, upwards or elsewhere.
-		if (owners.length > 0) return "lame";
+		if (delegation(message).length > 0) return "lame";
 	}
 	// A small router as a stub target often doesn't say that the zone is its own.
 	return onInternet(server) ? "lame" : usable;
@@ -365,7 +363,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				unfit();
 				return { next: message.rcode === rcodes.REFUSED ? "refused" : message.rcode === rcodes.FORMERR ? "formerr" : "rcode" };
 			}
-			const kind = classify(message, question, cutKey, server);
+			const kind = classify(message, question, cut, server);
 			if (kind === "lame") {
 				unfit();
 				return { next: "lame" };
@@ -402,6 +400,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	/** The code for a cut whose servers are used up, from what happened to each (rule 20 of the slice). */
 	function used(reasons) {
 		const only = (set, why) => set.size === 1 && set.has(why);
+		// There never was a server.
+		if (reasons.length === 0) return "address";
 		if (reasons.some((set) => only(set, "limit"))) return "busy";
 		if (reasons.some((set) => set.has("timeout") || set.has("clipped") || set.has("tcp"))) return "timeout";
 		if (reasons.every((set) => only(set, "unreachable"))) return "unreachable";
@@ -411,18 +411,26 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 	/**
 	 * One question to the servers of one cut, until one gives a usable reply.
+	 *
+	 * With `short` (a shortened name) each server is asked once. `accept(reply, server)` returning false makes a reply of no use; a
+	 * throw of it ends the question. `more` returns further servers, or null when there are none: it is called each time every
+	 * server has had its one try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
+	 * pause of the cut is read and noted only when every server's origin is that one.
 	 * @returns {Promise<{ reply: object, server: object }>}
 	 */
-	async function cut(call, { name, type, list, cut: zone, short = false, signed = false }) {
+	async function cut(call, { name, type, list, cut: zone, short = false, signed = false, accept, more = null, origin: own }) {
 		if (call.signal?.aborted) throw aborted();
-		if (list.length === 0) throw rejection("address", "there is no server to ask");
+		if (list.length === 0 && more === null) throw rejection("address", "there is no server to ask");
 		const cutKey = wire().domain.key(zone);
-		const origin = origins.fact(...list.map((server) => server.origin));
+		const origin = own ?? origins.fact(...list.map((server) => server.origin));
 		const usable = list.filter((server) => !barred(call, server));
-		if (usable.length === 0) throw rejection("address", "no server has a usable address");
+		if (usable.length === 0 && more === null) throw rejection("address", "no server has a usable address");
+		/** Every server of the question, those of `more` included. */
+		const all = [...list];
+		const agreed = () => all.every((server) => server.origin === origin);
 		// A configured server has no zone that could fail.
 		const internet = list.every(onInternet);
-		if (internet && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
+		if (internet && agreed() && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
 			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`);
 		}
 
@@ -432,16 +440,32 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		const asked = new Set();
 		const pool = [...usable];
 		const tries = new Map();
+		/** `more`, until it has said null. */
+		let further = more;
+
+		/** A server that came later takes part like the others. */
+		function join(server) {
+			all.push(server);
+			if (barred(call, server)) return;
+			seen.set(server, { reasons: new Set(), origin });
+			usable.push(server);
+			pool.push(server);
+		}
 
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
-			if (out.reply !== undefined) return out.reply;
+			if (out.reply !== undefined) {
+				if (accept === undefined || accept(out.reply, server) !== false) return out.reply;
+				facts.reasons.add("failed");
+				if (pool.includes(server)) pool.splice(pool.indexOf(server), 1);
+				return null;
+			}
 			// A repeat that was not allowed says nothing new, but for a server that stayed silent the call ends as timed out.
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
 			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
-			if (out.next !== "timeout" && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
+			if ((short || out.next !== "timeout") && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
 
@@ -461,10 +485,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		/**
 		 * Does this call show that the cut is silent? Every server was asked, none sent anything, each was silent after its full wait
-		 * or unreachable, and one at least was silent.
+		 * or unreachable, and one at least was silent. Not while further servers may still come.
 		 */
 		const evidence = () => {
-			if (!silenceCounts(internet, short, type)) return;
+			if (!silenceCounts(internet, short, type) || further !== null || !agreed()) return;
 			const each = [...seen.values()];
 			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
 				servers.failed.note(call, cutKey, origin, wire().domain.key(name));
@@ -474,7 +498,15 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		let lowered = false;
 		try {
 			for (;;) {
-				if (!lowered && pool.every((server) => tries.has(server))) {
+				if (further !== null && pool.every((server) => tries.has(server))) {
+					const found = await further();
+					if (call.signal?.aborted) throw aborted();
+					if (found === null) further = null;
+					else for (const server of found) join(server);
+					continue;
+				}
+				// A shortened name gets no second round.
+				if (!lowered && !short && pool.every((server) => tries.has(server))) {
 					lowered = true;
 					const found = await lowercase();
 					if (found !== null) return found;

@@ -26,6 +26,7 @@
  */
 
 import { limits } from "./limits.mjs";
+import { global, near } from "./ranges.mjs";
 import { kinds } from "./store.mjs";
 
 const { choice, exchange, health, rest, wait, keep } = limits;
@@ -52,9 +53,8 @@ const ednsOff = (held, now) => held.edns > now;
 /** Does this address of the machine's own show that the family is there? */
 function shows(address) {
 	const bare = address.split("%")[0].toLowerCase();
-	// 2000::/3: a tailnet's or a link's own address is no IPv6 internet.
-	if (bare.includes(":")) return (parseInt(bare.split(":")[0] || "0", 16) & 0xe000) === 0x2000;
-	return !bare.startsWith("127.") && !bare.startsWith("169.254.");
+	// Outside 2000::/3 a tailnet's or a link's own address is no IPv6 internet.
+	return bare.includes(":") ? global(bare) : !near(bare);
 }
 
 /**
