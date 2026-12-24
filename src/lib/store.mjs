@@ -141,12 +141,15 @@ function isTopName(name) {
  * @returns {object[] | null} null when there are more questions than one entry may depend on
  */
 function merge(said, under, state) {
-	if (!Array.isArray(said) || (under !== null && !Array.isArray(under.said))) throw new TypeError("store: said is a list");
+	if (!Array.isArray(said)) throw new TypeError("store: said is a list");
 	const merged = [];
 	for (const question of [...said, ...(under?.said ?? [])]) {
 		if (!isPlain(question)) throw new TypeError("store: a question in said is { host, from }");
 		const own = { sum: 0, limit: memory.entry };
 		const held = copy(question, own, 2);
+		if (typeof held.host !== "string" || (held.from !== null && !isPlain(held.from))) {
+			throw new TypeError("store: a question in said is { host, from }, from null or an object");
+		}
 		if (merged.some((other) => isDeepStrictEqual(other, held))) continue;
 		if (merged.length === memory.questions) return null;
 		count(state, own.sum);
@@ -175,9 +178,11 @@ export function still(entry, address) {
  */
 export function createStore({ clock, size }) {
 	// `plain` and `top` hold the records of one side, each in the order of use, the longest unused first.
-	const side = () => ({ limit: 0, used: 0, plain: new Map(), top: new Map() });
+	const side = () => ({ limit: 0, used: 0, topUsed: 0, plain: new Map(), top: new Map() });
 	const sides = { inside: side(), outside: side() };
 	const both = [sides.inside, sides.outside];
+	/** The side of every cut this store gave out, for `under`. */
+	const cuts = new WeakMap();
 	let limit = 0;
 	let root = null;
 	let rootSize = 0;
@@ -196,6 +201,7 @@ export function createStore({ clock, size }) {
 		if (record === undefined) return;
 		map.delete(id);
 		half.used -= record.size;
+		if (map === half.top) half.topUsed -= record.size;
 	}
 
 	/** The longest unused record of a map, but never the one just put. */
@@ -204,10 +210,16 @@ export function createStore({ clock, size }) {
 		return null;
 	}
 
-	/** Push out until the side is within its limit. The top-level names go only when nothing else is left. */
+	/**
+	 * Push out until the side is within its limit. The top-level names go last while they take at most `memory.top` percent of it.
+	 * Without that end, somebody who asks for every top-level domain once would fill the side with them for good: an expired entry
+	 * stays until it is read or pushed out.
+	 */
 	function trim(half, spare) {
 		while (half.used > half.limit) {
-			const victim = oldest(half.plain, spare) ?? oldest(half.top, spare);
+			const crowded = half.topUsed > (half.limit * memory.top) / 100;
+			const [first, then] = crowded ? [half.top, half.plain] : [half.plain, half.top];
+			const victim = oldest(first, spare) ?? oldest(then, spare);
 			if (victim === null) return;
 			remove(half, victim.map, victim.id);
 		}
@@ -217,13 +229,19 @@ export function createStore({ clock, size }) {
 	function half(own, isolated) {
 		return Object.freeze({
 			/**
+			 * `under` is the entry of the cut this one hangs below, as `put` or `get` of the same side gave it. Left out: there is no cut
+			 * above. null: the cut above wasn't kept, so what it depended on is unknown here, and this isn't kept either.
 			 * @returns {object | null} the entry, or null when it isn't kept
+			 * @throws {TypeError} for an `under` of the other side, or of an origin this one can't hang below: a mistake in the calling code
 			 */
-			put(kind, key, { origin, value, ttl, said = [], under = null }) {
+			put(kind, key, { origin, value, ttl, said = [], under }) {
 				const rule = ruleOf(kind);
 				if (isolated) return null;
 				if (!Number.isFinite(ttl)) throw new TypeError("store: ttl is a finite number of seconds");
+				if (under === null) return null;
+				if (under !== undefined && cuts.get(under) !== own) throw new TypeError("store: under is not a cut of this side");
 				if (!origins.kept(origin)) return null;
+				if (under !== undefined && !origins.below(origin, under.origin)) throw new TypeError("store: under is a cut of another origin");
 
 				const name = keyOf(key);
 				const state = { sum: cost.entry + cost.letter * lengthOf(name), limit: memory.entry };
@@ -249,8 +267,10 @@ export function createStore({ clock, size }) {
 				const span = lasts * 1000;
 				const at = clock.now();
 				const entry = Object.freeze({ kind, key: name, origin, value: held, said: questions, end: at + span });
+				if (kind === "cut") cuts.set(entry, own);
 				const record = { entry, size: state.sum, span, at };
 				const map = rule.top === true && isTopName(name) ? own.top : own.plain;
+				if (map === own.top) own.topUsed += record.size;
 				const id = idOf(kind, name, origin);
 				remove(own, map, id);
 				map.set(id, record);
@@ -323,6 +343,7 @@ export function createStore({ clock, size }) {
 				each.plain.clear();
 				each.top.clear();
 				each.used = 0;
+				each.topUsed = 0;
 			}
 		},
 

@@ -282,6 +282,14 @@ describe("said", () => {
 		expect(still(put(inside, "cut", D), () => "never asked")).toBe(true);
 	});
 
+	it("refuses a question that has no host or no from", () => {
+		const { store, inside } = make();
+		for (const question of [{}, { host: A }, { from: null }, { host: 1, from: null }, { host: A, from: "cut" }, { host: A, from: [] }]) {
+			expect(() => put(inside, "cut", A, { said: [question] }), JSON.stringify(question)).toThrow(TypeError);
+		}
+		expect(store.entries()).toEqual([]);
+	});
+
 	it("counts a throw from address as no, and deletes nothing", () => {
 		const { inside } = make();
 		const entry = put(inside, "cut", A, { said: questions(2) });
@@ -480,13 +488,28 @@ describe("pushing out", () => {
 	});
 
 	it("keeps the cuts, DS and keys of top names while anything else is left", () => {
-		// 4,480 for the outside: three top entries of 1,108, 1,102 and 1,108, and one other of 1,120.
-		const { store, outside } = make(17_920);
+		// 6,720 for the outside: three top entries of 1,108, 1,102 and 1,108 (3,318, not above half), and three others of 1,120.
+		const { store, outside } = make(26_880);
 		put(outside, "cut", "com.");
 		put(outside, "ds", ".");
 		put(outside, "keys", "org.");
 		for (let i = 0; i < 10; i++) put(outside, "cut", `${i}.example.`);
-		expect(keys(store, "outside")).toEqual([".", "9.example.", "com.", "org."]);
+		expect(keys(store, "outside")).toEqual([".", "7.example.", "8.example.", "9.example.", "com.", "org."]);
+	});
+
+	it("pushes top names out first once they hold more than half of the side", () => {
+		// 3,360 for the outside. Three top entries of 1,106 are 3,318; with one of them left, two others of 1,120 fit.
+		const { store, outside } = make(13_440);
+		for (const key of ["aa.", "bb.", "cc."]) put(outside, "cut", key);
+		put(outside, "cut", A);
+		put(outside, "cut", B);
+		expect(keys(store, "outside")).toEqual([A, B, "cc."]);
+		put(outside, "cut", C);
+		expect(keys(store, "outside")).toEqual([B, C, "cc."]);
+		// The count of the top names starts again after a flush.
+		store.flush();
+		for (const key of ["aa.", A, B, C]) put(outside, "cut", key);
+		expect(keys(store, "outside")).toEqual(["aa.", B, C]);
 	});
 
 	it("protects a name of at most one label, in three kinds only", () => {
@@ -520,6 +543,11 @@ describe("pushing out", () => {
 		expect(keys(store, "outside")).toEqual(["bb.", "cc.", "dd."]);
 		expect(put(outside, "cut", A)).not.toBeNull();
 		expect(keys(store, "outside")).toEqual([A, "cc.", "dd."]);
+		// The same where what was just put is the only other entry, and the top name holds less than half: 2,360 and 1,106.
+		const second = make(13_440);
+		put(second.outside, "cut", "aa.");
+		expect(put(second.outside, "cut", A, { value: "x".repeat(600) })).not.toBeNull();
+		expect(keys(second.store, "outside")).toEqual([A]);
 	});
 
 	it("takes a new size at once", () => {
@@ -727,7 +755,10 @@ function createModel(clock) {
 			while (used(side) > SHARES[side]) {
 				const others = sides[side].filter((other) => other !== record);
 				const plain = others.filter((other) => !other.top);
-				const from = plain.length > 0 ? plain : others;
+				const tops = others.filter((other) => other.top);
+				const crowded = sides[side].reduce((sum, other) => sum + (other.top ? other.size : 0), 0) > SHARES[side] / 2;
+				const first = crowded ? tops : plain;
+				const from = first.length > 0 ? first : others;
 				forget(side, from.reduce((a, b) => (a.use < b.use ? a : b)));
 			}
 			return record;

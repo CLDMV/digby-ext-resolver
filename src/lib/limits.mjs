@@ -74,9 +74,10 @@ export const limits = freeze({
 	rsa: { bits: { least: 1024, most: 4096 }, exponent: 4 },
 	// Entries in a lookup's trace.
 	trace: { steps: 200 },
-	// The memory. `outside` is the percentage of its size that the outside may hold, `entry` the most one entry may count in
+	// The memory. `outside` is the percentage of its size that the outside may hold, `top` the percentage of a side up to which the
+	// entries of top-level names are pushed out last, `entry` the most one entry may count in
 	// octets, `questions` the most `address` questions one entry may depend on, `depth` how deeply a value may be nested.
-	memory: { outside: 25, entry: 262_144, questions: 64, depth: 8 },
+	memory: { outside: 25, top: 50, entry: 262_144, questions: 64, depth: 8 },
 	// What the memory counts, in octets: `entry` for each entry, `letter` for each character of a string or a key, `string`,
 	// `list`, `object` and `key` (a KeyObject) for each of those, `item` and `field` for each place in a list or an object,
 	// `bytes` for a byte array, `large` in place of `small` above `edge` octets of its own.

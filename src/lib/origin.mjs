@@ -23,15 +23,19 @@
 /**
  * @param {string} id the id of a route
  * @returns {string} its origin
+ * @throws {TypeError} without an id: two routes without one would share what is kept
  */
-export const route = (id) => "route#" + id;
+export const route = (id) => {
+	if (typeof id !== "string" || id === "") throw new TypeError("origin.route: a route needs an id");
+	return "route#" + id;
+};
 
 /**
  * May something of this origin be kept?
  * @param {unknown} value
  * @returns {boolean} true for `"public"` and a route's origin, false for `"none"` and for anything else
  */
-export const kept = (value) => value === "public" || (typeof value === "string" && value.startsWith("route#"));
+export const kept = (value) => value === "public" || (typeof value === "string" && value.startsWith("route#") && value !== "route#");
 
 /**
  * The strictest of some origins: equal ones stay, anything else is `"none"`. So `"none"` beats everything, and so do a route with
@@ -50,6 +54,15 @@ export const strictest = (...values) => {
 	}
 	return result;
 };
+
+/**
+ * May a fact of one origin hang below a cut of another? Below a public cut anything may. What hangs below a route's cut came through
+ * that route, so it can't be public or another route's.
+ * @param {string} value the origin of the fact
+ * @param {string} above the origin of the cut
+ * @returns {boolean}
+ */
+export const below = (value, above) => above === "public" || above === value;
 
 /**
  * The origin of a server, before it is asked.

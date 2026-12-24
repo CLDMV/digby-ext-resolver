@@ -6,7 +6,7 @@ So far this is the memory itself (`src/lib/store.mjs` and `src/lib/origin.mjs`).
 
 ## What is kept, and for how long
 
-The time comes from the record's own TTL, held between the limits below.
+For what comes from DNS records the time is their own TTL, held between the limits below. Notes about failures and servers have no TTL; for them the resolver chooses a time up to the limit.
 
 | What | At least | At most |
 |---|---|---|
@@ -20,17 +20,17 @@ The time comes from the record's own TTL, held between the limits below.
 | that asking a zone failed | | 5 minutes |
 | how a server behaves (timings and the like) | | 15 minutes, starting again at each use |
 
-The root's servers and keys are kept beside all this and are never pushed out.
+The root's servers and keys are kept once, beside all this and for both sides below, and are never pushed out.
 
 ## Two sides
 
-Clients inside your network and clients outside each have a memory of their own. Nothing learnt for one side is read on the other, and neither side can push the other's entries out. The outside gets a quarter of the size, the inside the rest.
+Clients inside your network and clients outside each have a memory of their own. Apart from the root's servers and keys, nothing in one is read on the other side, and neither side can push the other's entries out. The outside gets a quarter of the size, the inside the rest.
 
 Within a side, each entry records where it was learnt: from the public DNS, or from the servers of one route. It is used only for a question that may use that source. Anything that depends on one of your own servers in any other way isn't kept.
 
 ## When it is full
 
-The entries that haven't been used for the longest go first. The servers, DS and keys of the root and of top-level names such as `com.` go only when nothing else is left.
+The entries that haven't been used for the longest go first. The servers, DS and keys of the root and of top-level names such as `com.` go last, as long as they take no more than half of that side.
 
 ## Restart
 

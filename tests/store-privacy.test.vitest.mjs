@@ -158,6 +158,46 @@ describe("sides", () => {
 	});
 });
 
+describe("the cut above", () => {
+	const said = [{ host: "ns1.lan.example.com.", from: null }];
+
+	it("refuses a cut of the other side, of another store and one made by hand", () => {
+		for (const lan of SIDES) {
+			const { store } = make();
+			const above = put(store.for(lan), "cut", { said });
+			expect(above).not.toBeNull();
+			for (const isolated of [false, true]) {
+				const read = store.for(lan, { isolated }).get("cut", KEY.cut, { origins: ["public"] });
+				expect(() => put(store.for(!lan), "address", { under: read }), `read from ${lan}`).toThrow(TypeError);
+			}
+			expect(() => put(make().store.for(lan), "address", { under: above })).toThrow(TypeError);
+			for (const made of [{ ...above }, { said: [] }, "cut"]) expect(() => put(store.for(lan), "address", { under: made })).toThrow(TypeError);
+			expect(store.entries().map((entry) => entry.kind)).toEqual(["cut"]);
+			expect(put(store.for(lan), "address", { under: above })?.said).toEqual(said);
+		}
+	});
+
+	it("refuses a route's cut above something public or of another route", () => {
+		const { store } = make();
+		const half = store.for(true);
+		const above = put(half, "cut", { origin: "route#a", said });
+		for (const from of ["public", "route#b"]) expect(() => put(half, "address", { origin: from, under: above }), from).toThrow(TypeError);
+		expect(put(half, "address", { origin: "none", under: above })).toBeNull();
+		expect(put(half, "address", { origin: "route#a", under: above })?.said).toEqual(said);
+		expect(put(half, "ds", { origin: "route#a", under: put(half, "cut", { said }) })?.said).toEqual(said);
+	});
+
+	it("keeps nothing below a cut that wasn't kept", () => {
+		const { store } = make();
+		const half = store.for(true);
+		const many = Array.from({ length: 65 }, (_, i) => ({ host: `ns${i}.example.com.`, from: null }));
+		const above = put(half, "cut", { said: many });
+		expect(above).toBeNull();
+		for (const kind of KINDS) expect(put(half, kind, { under: above }), kind).toBeNull();
+		expect(store.entries()).toEqual([]);
+	});
+});
+
 describe("an isolated half", () => {
 	it("reads what is there", () => {
 		const { store } = make();

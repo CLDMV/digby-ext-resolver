@@ -37,12 +37,16 @@ const TABLE = [
 ];
 
 /** Values of none of the three forms. */
-const STRAYS = [S, "", "Public", "PUBLIC", "route", "Route#a", " public", undefined, null, 0, 1, true, {}, ["public"]];
+const STRAYS = [S, "", "Public", "PUBLIC", "route", "route#", "Route#a", " public", undefined, null, 0, 1, true, {}, ["public"]];
 
 describe("origin.route", () => {
 	it("puts the route's id behind the mark", () => {
 		expect(origin.route("a")).toBe("route#a");
 		expect(origin.route("cut#k8s.example.com.#ns1.example.net.=")).toBe("route#cut#k8s.example.com.#ns1.example.net.=");
+	});
+
+	it("refuses a route without an id", () => {
+		for (const id of [undefined, null, "", 7]) expect(() => origin.route(id), String(id)).toThrow(TypeError);
 	});
 });
 
@@ -81,6 +85,13 @@ describe("origin.strictest", () => {
 
 	it("throws a TypeError without a value", () => {
 		expect(() => origin.strictest()).toThrow(TypeError);
+	});
+});
+
+describe("origin.below", () => {
+	it("lets anything hang below public, and below a route only its own", () => {
+		expect([P, A, B].map((value) => origin.below(value, P))).toEqual([true, true, true]);
+		expect([P, A, B].map((value) => origin.below(value, A))).toEqual([false, true, false]);
 	});
 });
 
