@@ -56,7 +56,7 @@ export const limits = freeze({
 	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
-	// DNSSEC checking. Counts; `tolerance` is in seconds.
+	// DNSSEC checking. Counts; `tolerance` is in seconds. `covers`: NSEC records looked at that cover the same name.
 	check: {
 		signatures: 100,
 		failed: 16,
@@ -68,7 +68,8 @@ export const limits = freeze({
 		rounds: 2_000,
 		iterations: 50,
 		pause: 8,
-		tolerance: 300
+		tolerance: 300,
+		covers: 4
 	},
 	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets. 5, because BIND's old "large exponent"
 	// 4294967297 has 5 octets, and a zone whose DS records name only such a key would fail its check. A longer one is

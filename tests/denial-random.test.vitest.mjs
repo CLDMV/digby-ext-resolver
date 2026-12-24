@@ -139,7 +139,7 @@ function model(owners, mode) {
 	}
 
 	/** Is this verdict a claim the zone contradicts? */
-	function wrong(name, kind, { verdict, optout: unauthenticated }) {
+	function wrong(name, kind, { verdict, optout: unauthenticated, cut }) {
 		if (verdict === "bogus") return false;
 		const excused = unauthenticated && hidden(name);
 		if (verdict === "insecure") return !(kind === DS && optout && !chained(name));
@@ -149,7 +149,9 @@ function model(owners, mode) {
 		const types = under ? [kind] : ((exists(name) ? owners.get(name)?.types : wildcard?.types) ?? []);
 		const typeThere = types.includes(kind) || types.includes(CNAME);
 		if (verdict === "nxdomain") return nameThere && !excused;
-		return typeThere && !excused;
+		/* NODATA also says that the name, or a wildcard for it, is there, and for DS whether there is a cut. */
+		const cutWrong = kind === DS && cut !== types.includes(NS);
+		return (typeThere || !nameThere || cutWrong) && !excused;
 	}
 
 	/** Does `*.encloser` answer the name? */

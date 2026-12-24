@@ -113,9 +113,14 @@ function atWildcard({ star, type, matched, covering, encloser, records, optout =
 	return ent.length > 0 ? empty(ent) : answer("nxdomain", rests(covering));
 }
 
-/** The NSEC records that cover a name and may speak about it. */
+/**
+ * The NSEC records that cover a name and may speak about it. A zone has one for each name; a hostile one can sign thousands
+ * into one reply, and each taken here costs a pass over all of them.
+ */
 const nsecOver = (records, name) =>
-	records.filter((record) => covers.nsec(record.owner, record.next, name) && !(silent(record.types) && within(name, record.owner)));
+	records
+		.filter((record) => covers.nsec(record.owner, record.next, name) && !(silent(record.types) && within(name, record.owner)))
+		.slice(0, limits.check.covers);
 
 /**
  * The closest encloser by a covering NSEC: the longest name above `name` that its owner or its next name is at or below.

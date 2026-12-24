@@ -176,6 +176,15 @@ describe("what an NSEC covers", () => {
 		expect(await verdictOf(`zz.${zone}`, A, sets)).toBe("nxdomain");
 	});
 
+	it("looks at no more than 4 records over one name", async () => {
+		const useless = (length) => Array.from({ length }, (_, i) => nsec(`a${i}.${zone}`, `c.${zone}`, [A, RRSIG, NSEC]));
+		const good = nsec(`b.${zone}`, `c.${zone}`, [A, RRSIG, NSEC]);
+		expect(await verdictOf(`x.b.${zone}`, A, [...useless(3), good])).toBe("nxdomain");
+		expect(await verdictOf(`x.b.${zone}`, A, [...useless(4), good])).toBe("bogus");
+		expect((await wild(`x.b.${zone}`, 3, [...useless(3), good])).verdict).toBe("proven");
+		expect((await wild(`x.b.${zone}`, 3, [...useless(4), good])).verdict).toBe("bogus");
+	});
+
 	it("shows that names exist below a name, whatever the rcode said", async () => {
 		const sets = [nsec(`a.${zone}`, `a.b.${zone}`, [A, RRSIG, NSEC])];
 		expect(await judge(`b.${zone}`, A, sets, { rcode: 3 })).toMatchObject({ verdict: "nodata", cut: null });
