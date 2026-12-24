@@ -76,8 +76,8 @@ describe("the design's rows", () => {
 		serve(world, S, short, answer);
 		const out = await one(world, world.call(), S);
 		expect(transports(world)).toEqual(["udp", "tcp"]);
-		expect(out.value.reply.transport).toBe("tcp");
-		expect(out.value.reply.message.answers.map((each) => each.data.address)).toEqual(["203.0.113.80"]);
+		expect(out.value?.reply?.transport).toBe("tcp");
+		expect(out.value?.reply?.message.answers.map((each) => each.data.address)).toEqual(["203.0.113.80"]);
 	});
 
 	it("W9: goes to the next server when TCP stays silent, and doesn't count that towards down", async () => {
@@ -95,7 +95,7 @@ describe("the design's rows", () => {
 		serve(world, S, (query) => (decode(query).edns === null ? answer(query) : reply(query, { rcode: rcodes.FORMERR })));
 		await one(world, world.call(), S);
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.kind).toBe("answer");
+		expect(out.value?.reply?.kind).toBe("answer");
 		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false, false]);
 	});
 
@@ -121,7 +121,7 @@ describe("the design's rows", () => {
 		serve(world, S, (query) => answer(query, { lower: true }), answer);
 		await one(world, world.call(), S);
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.transport).toBe("udp");
+		expect(out.value?.reply?.transport).toBe("udp");
 		expect(transports(world)).toEqual(["udp", "tcp", "udp"]);
 		expect(nameOf(world.exchange.calls[2].data)).toBe(NAME);
 	});
@@ -140,7 +140,7 @@ describe("the design's rows", () => {
 		const world = createWorld();
 		serve(world, S, (query) => (nameOf(query) === NAME ? answer(query) : reply(query, { rcode: rcodes.NXDOMAIN })));
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.rcode).toBe(rcodes.NOERROR);
+		expect(out.value?.reply?.rcode).toBe(rcodes.NOERROR);
 		expect(world.exchange.calls.map((call) => nameOf(call.data) === NAME)).toEqual([false, true]);
 		expect(held(world, S).case).toBeGreaterThan(world.clock.now());
 	});
@@ -149,7 +149,7 @@ describe("the design's rows", () => {
 		const world = createWorld();
 		serve(world, S, rcodeReply(rcodes.NXDOMAIN));
 		const twice = await one(world, world.call(), S);
-		expect([twice.value.reply.kind, world.exchange.calls.length]).toEqual(["negative", 2]);
+		expect([twice.value?.reply?.kind, world.exchange.calls.length]).toEqual(["negative", 2]);
 		expect(held(world, S).case).toBeUndefined();
 
 		serve(world, T, (query) => reply(query, { rcode: rcodes.NXDOMAIN, authorities: [signature] }));
@@ -177,7 +177,7 @@ describe("the design's rows", () => {
 			for (let i = 0; i < count; i++) world.exchange.forge(S, forged);
 			serve(world, S, answer);
 			const out = await one(world, world.call(), S);
-			expect(out.value.reply.kind).toBe("answer");
+			expect(out.value?.reply?.kind).toBe("answer");
 			expect(transports(world), `${count} forged`).toEqual(expected);
 			expect(world.servers.notes(world.call(), S).mix).toBe(true);
 		}
@@ -192,7 +192,7 @@ describe("the design's rows", () => {
 		});
 		serve(world, S, silent, answer);
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.transport).toBe("tcp");
+		expect(out.value?.reply?.transport).toBe("tcp");
 		expect(world.servers.notes(world.call(), S).mix).toBe(true);
 	});
 
@@ -201,7 +201,7 @@ describe("the design's rows", () => {
 		for (let i = 0; i < 4; i++) world.exchange.forge(S, (query) => answer(query, { lower: true }));
 		serve(world, S, silent, answer);
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.transport).toBe("tcp");
+		expect(out.value?.reply?.transport).toBe("tcp");
 		expect(world.servers.notes(world.call(), S).mix).toBe(true);
 	});
 
@@ -210,7 +210,7 @@ describe("the design's rows", () => {
 		world.exchange.forge(S, (query) => reply(query, { rcode: rcodes.FORMERR, bare: true }));
 		serve(world, S, answer);
 		const out = await one(world, world.call(), S);
-		expect(out.value.reply.kind).toBe("answer");
+		expect(out.value?.reply?.kind).toBe("answer");
 		expect(world.exchange.calls.map((call) => decode(call.data).edns !== null)).toEqual([true, false]);
 		expect(world.servers.notes(world.call(), S).edns).toBe(true);
 		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
@@ -355,7 +355,7 @@ describe("the question", () => {
 		const world = createWorld();
 		serve(world, S, answer);
 		const out = await one(world, world.call(), S, { transport: "tcp" });
-		expect([out.value.reply.transport, transports(world)]).toEqual(["tcp", ["tcp"]]);
+		expect([out.value?.reply?.transport, transports(world)]).toEqual(["tcp", ["tcp"]]);
 		await one(world, world.call(), S, { size: 1452 });
 		expect(decode(world.exchange.calls[1].data).edns.udpSize).toBe(1452);
 		const bad = await one(world, world.call(), S, { size: 4096 });
@@ -387,7 +387,7 @@ describe("reading the reply", () => {
 		const world = createWorld();
 		serve(world, S, silent, (query) => answer(query, { lower: true }));
 		const lower = await settle(world, world.ask.one(world.call(), question(S, { name: "UPPER.example.com.", transport: "tcp" })));
-		expect(lower.value.reply.kind).toBe("answer");
+		expect(lower.value?.reply?.kind).toBe("answer");
 		const other = (query) => {
 			const packet = answer(query);
 			packet[0] ^= 0xff;
@@ -405,7 +405,7 @@ describe("reading the reply", () => {
 			const world = createWorld();
 			serve(world, S, referral(owner));
 			const out = await settle(world, world.ask.one(world.call(), { ...question(S), cut: "com." }));
-			results.push(out.value.reply?.kind ?? out.value.next);
+			results.push(out.value?.reply?.kind ?? out.value.next);
 		}
 		expect(results).toEqual(["referral", "referral", "lame", "lame", "lame"]);
 	});
@@ -419,7 +419,7 @@ describe("reading the reply", () => {
 		for (const to of [S, forwarder, stub]) {
 			serve(world, to, plain);
 			const out = await one(world, world.call(), to);
-			results.push(out.value.reply?.kind ?? out.value.next);
+			results.push(out.value?.reply?.kind ?? out.value.next);
 		}
 		expect(results).toEqual(["lame", "answer", "answer"]);
 	});
@@ -450,7 +450,7 @@ describe("a cut", () => {
 	it("rule 10: fails at once while the cut rests", async () => {
 		const world = createWorld();
 		serve(world, S, rcodeReply(rcodes.SERVFAIL));
-		expect((await cut(world, world.call(), [S])).error.code).toBe("failed");
+		expect((await cut(world, world.call(), [S])).error?.code).toBe("failed");
 		const count = world.exchange.calls.length;
 		serve(world, T, answer);
 		expect((await cut(world, world.call(), [T])).error?.code).toBe("failed");
@@ -599,7 +599,7 @@ describe("errors of the exchange", () => {
 		world.random.next(0);
 		const out = await cut(world, world.call(), [S, T]);
 		expect(out.error).toBeUndefined();
-		expect(out.value.server).toBe(T);
+		expect(out.value?.server).toBe(T);
 		expect(held(world, S).timeouts).toBe(0);
 		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
 		expect(world.servers.status().fault).toBe(0);
@@ -614,7 +614,7 @@ describe("short names", () => {
 		expect(held(world, S)).toBeNull();
 		serve(world, T, rcodeReply(rcodes.SERVFAIL));
 		const failed = await cut(world, world.call(), [T], { short: true });
-		expect(failed.error.code).toBe("failed");
+		expect(failed.error?.code).toBe("failed");
 		expect([...entriesOf(world, "lame"), ...entriesOf(world, "failed")]).toEqual([]);
 		serve(world, U, answer);
 		await one(world, world.call(), U, { short: true });
@@ -652,8 +652,8 @@ describe("letting go", () => {
 		controller.abort();
 		expect(left(world, controller.signal)).toEqual([0, 0, 0]);
 		controller.abort();
-		expect((await settle(world, running)).error.code).toBe("timeout");
-		expect((await cut(world, call, [S])).error.code).toBe("timeout");
+		expect((await settle(world, running)).error?.code).toBe("timeout");
+		expect((await cut(world, call, [S])).error?.code).toBe("timeout");
 		expect(world.exchange.calls.length).toBe(1);
 		expect(entriesOf(world, "failed")).toEqual([]);
 	});
