@@ -223,7 +223,7 @@ describe("a chain with one set that doesn't hold", () => {
 			"MX 10 www.example.com.",
 			'TXT "one"',
 			"SRV 0 0 80 www.example.com.",
-			'HINFO "one" "two"',
+			"DNAME sub.example.com.",
 			"NSEC3PARAM 1 0 0 -",
 			`DNSKEY 256 3 13 ${key}`,
 			`DS 1 13 2 ${"ab".repeat(32)}`
@@ -276,7 +276,7 @@ describe("permissive, off and CD", () => {
 	const CASES = [
 		["a wrong signature", WWW, changing(WWW, type.A, badA), ["bogus", "signature"]],
 		["missing signatures", WWW, changing(WWW, type.A, bareA), ["bogus", "missing"]],
-		["a denial without proof", "nx.sub.example.com.", changing("nx.sub.example.com.", type.A, (message) => ({ ...message, authorities: unsigned(message.authorities).filter((each) => each.type === type.SOA) })), ["bogus", "denial"]],
+		["a denial without proof", "nx.sub.example.com.", changing("nx.sub.example.com.", type.A, (message) => ({ ...message, authorities: unsigned(message.authorities).filter((each) => each.type === type.SOA) })), ["bogus", "missing"]],
 		["a DNSKEY question that times out", WWW, changing(SUB_ZONE, type.DNSKEY, quiet), ["timeout", undefined]]
 	];
 

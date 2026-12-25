@@ -189,7 +189,7 @@ describe("random chains", () => {
 
 	it("finds a built-in fault: with nothing checked a changed address goes out", { timeout: 600_000 }, async () => {
 		let found = 0;
-		for (let seed = 1; seed <= 100; seed++) {
+		for (let seed = 1; seed <= SEEDS; seed++) {
 			const { model, out, change, touched } = await run(seed, { validation: "off" });
 			if (change === "another address" && touched !== null && out.value !== undefined && !same(out.value, model)) found++;
 		}
