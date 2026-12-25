@@ -28,12 +28,13 @@ const TICK = 1;
  * May this question be shared, and with what? The one place that says it.
  * @param {object} call
  * @param {object} server
- * @param {object} sent what would go out. `edns` is null or has `udpSize` and `dnssecOk`; `letters` is "mixed", "lower" or "given"
+ * @param {object} sent what would go out. `edns` is null or has `udpSize` and `dnssecOk`; `letters` is "mixed", "lower" or "given". `cut` is the zone that was asked
  * @returns {string | null} equal for two questions whose packets may be one; null: this one goes alone
  */
-export function shareKey(call, server, { entry, transport, name, type, rd, cd, edns, letters, copy }) {
+export function shareKey(call, server, { entry, transport, name, type, rd, cd, edns, letters, cut, copy }) {
 	// A check or a test name of ours, and a copy, have to know that their own packet was answered, and live their own time.
-	if (call.isolated || call.ours === true || copy || server.origin === "none") return null;
+	// The root's own check too: one that joined late would be cut short, isn't repeated and would read as silent.
+	if (call.isolated || call.ours === true || call.through === true || copy || server.origin === "none") return null;
 	return JSON.stringify([
 		call.lan,
 		server.origin,
@@ -48,7 +49,9 @@ export function shareKey(call, server, { entry, transport, name, type, rd, cd, e
 		edns !== null && edns.dnssecOk,
 		edns === null ? 0 : edns.udpSize,
 		// Three values: the lower-case try confirms nothing when it joins a question that went with its capitals as given.
-		letters
+		letters,
+		// What `notice` says of the reply depends on the zone that was asked.
+		cut === undefined ? null : wire().domain.key(cut)
 	]);
 }
 

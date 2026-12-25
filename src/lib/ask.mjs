@@ -178,7 +178,8 @@ function classify(message, question, zone, server) {
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
  *   server: only `true` is yes, `"loop"` that the server is ourselves. None of the three may be left out. `watch` and `back` may be.
  *   `notice(info, call)`, optional, hears every reply of a server of
- *   the internet before anything is noted from what it says: `false` or a throw drops the reply.
+ *   the internet before anything is noted from what it says: `false` or a throw drops the reply. It is asked once for each
+ *   exchange, with the first call that waits, and what it says holds for every call that shares it.
  *
  * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the
  * internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any more. Without it no family is ever shut. The root's own question
@@ -315,14 +316,26 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 * What one exchange says about its server. The only place that notes it: share.mjs calls it once for each exchange, for the first
 	 * call that is still there, before any call wakes up. Of a copy only that the server is there.
 	 */
-	function learn(call, server, { looped, fault, is, elapsed }, copy) {
+	function learn(call, server, value, asked) {
+		const { looped, fault, is, message, elapsed } = value;
 		if (looped) return;
 		if (fault) servers.fault(call);
 		if (is === undefined || is === "other") return;
 		// It has been heard, whether or not the packet can be read: its silences are over.
 		if (onInternet(server)) servers.replied(call, server);
 		else watch?.spoke(call, server);
-		if (is !== "read" || copy) return;
+		// Nothing is judged of a copy's reply.
+		if (is !== "read" || asked === null) return;
+		// A reply that somebody else may have made: `foreign` is written for all who wait, and nothing more is noted from what it says.
+		if (notice !== undefined && onInternet(server)) {
+			try {
+				const { rcode, flags } = message;
+				value.foreign = notice({ server, ...asked, rcode, aa: flags.aa, ra: flags.ra, message }, call) === false;
+			} catch {
+				value.foreign = true;
+			}
+			if (value.foreign) return;
+		}
 		servers.good(call, server);
 		servers.answered(call, server, elapsed);
 	}
@@ -396,6 +409,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			...flags,
 			edns,
 			letters,
+			cut: how.cut,
 			copy: own !== null
 		});
 		const pending = share.run({
@@ -407,14 +421,14 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 				const sent = { question, server, entry, transport, flags, edns, lower: how.lower, mix, bare, time };
 				return launch(ending, release, heard, sent, call);
 			},
-			learn: (value) => learn(call, server, value, own !== null)
+			learn: (value) => learn(call, server, value, own !== null ? null : { name: question.name, type: question.type, cut: how.cut })
 		});
 		// A check and a test name of ours aren't a client's question, and `watch.passed` has seen to a copy.
 		const seen = admitted && own === null && !call.ours && !onInternet(server) ? (watch?.asked(call, server) ?? null) : null;
 
 		const out = await pending;
 		if (out.stop !== undefined) return { why: out.stop, mismatched: 0, caseSeen: false };
-		const { mixed, looped, fault, is, message, mismatched, elapsed, error = out.error } = out.value ?? {};
+		const { mixed, looped, fault, is, message, foreign, mismatched, elapsed, error = out.error } = out.value ?? {};
 		const { caseSeen = false, mismatched: turnedAway = 0 } = out.heard;
 		const toward = { why: "loop", mismatched: 0, caseSeen: false };
 		if (is === undefined) {
@@ -446,7 +460,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		}
 		if (signal?.aborted) throw aborted();
 		if (looped) return toward;
-		return { is, message, mixed, mismatched, caseSeen, elapsed };
+		return { is, message, foreign, mixed, mismatched, caseSeen, elapsed };
 	}
 
 	/**
@@ -471,7 +485,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		};
 		// A name server noted as not keeping case is asked in lower case, whatever case the name came in.
 		const small = lower || (internet && !known.mix);
-		const how = { transport, size, lower: small, edns: known.edns, mix: mixes(server, lower, known), bare: known.edns };
+		const how = { transport, size, lower: small, edns: known.edns, mix: mixes(server, lower, known), bare: known.edns, cut };
 		// Only such a question counts towards "down": many servers drop other types.
 		how.counted = silenceCounts(internet, short, type);
 		// What is learnt on the way, noted only once the server has given a usable reply.
@@ -537,19 +551,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 				how.bare = false;
 				continue;
 			}
-			const { message } = out;
-			// A reply that somebody else may have made is dropped before anything is noted from what it says.
-			if (internet && notice !== undefined) {
-				let take;
-				try {
-					const { rcode, flags } = message;
-					take = notice({ server, name, type, cut, rcode, aa: flags.aa, ra: flags.ra, message }, call) !== false;
-				} catch {
-					take = false;
-				}
-				if (!take) return { next: "foreign" };
-			}
+			if (out.foreign) return { next: "foreign" };
 
+			const { message } = out;
 			if (!short) servers.families.answered(call, server);
 
 			if (message.flags.tc) {
@@ -634,7 +638,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 * that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
 	 * try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
 	 * pause of the cut is read and noted only when every server's origin is that one.
-	 * With `again` this server's reply was of no use: it is left out while another usable one is there, and when none is left it is
+	 * With `again` this server's reply was of no use: it is left out while another usable one is there that isn't down, and else it is
 	 * asked once more, over TCP.
 	 * @returns {Promise<{ reply: object, server: object }>}
 	 */
@@ -785,12 +789,13 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					const found = await lowercase();
 					if (found !== null) return found;
 				}
-				if (pool.length === 0) {
-					if (shelved === null || retried !== null) break;
+				// The server of `again` comes back when no other is left, or only one that is down.
+				if (shelved !== null && retried === null && pool.every((server) => servers.down(server))) {
 					retried = shelved;
 					seen.set(shelved, blank());
 					pool.push(shelved);
 				}
+				if (pool.length === 0) break;
 				const server = servers.choose(call, pool, tries, signed, cutKey);
 				tries.set(server, (tries.get(server) ?? 0) + 1);
 				if (watch !== undefined) {
