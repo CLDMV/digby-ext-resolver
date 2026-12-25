@@ -476,4 +476,12 @@ describe("lookups", () => {
 		});
 		expect(codes).toEqual(["answer", "answer", "answer"]);
 	});
+
+	it("counts a silent cut although one of its name servers can only be found through the cut itself", async () => {
+		const net = "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns2.example.net.";
+		const world = createWorld(glueless({ net }));
+		world.exchange.silent("203.0.113.66");
+		expect((await look(world, "www.example.net.", { deadline: world.clock.now() + 60_000 })).error?.code).toBe("timeout");
+		expect(kept(world, "failed")).toHaveLength(1);
+	});
 });

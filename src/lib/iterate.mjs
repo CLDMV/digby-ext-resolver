@@ -193,7 +193,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					visit.origin = "none";
 					self.ours = true;
 				}
-				if (child.gave) skipped = self.gave = true;
+				// A host at or below the cut is found through the cut's own servers: when their silence stopped its lookup, that says
+				// nothing for them, and the cut can still rest.
+				const within = child.why?.code === "timeout" && wire().domain.within(host, cut.zone);
+				if (child.gave && !within) skipped = self.gave = true;
 				tally.why ??= child.why;
 			};
 			const job = child.result
