@@ -199,6 +199,53 @@ describe("a round", () => {
 	});
 });
 
+describe("an address that may not be asked", () => {
+	it("is left out before the tries are counted", async () => {
+		const hosts = [1, 2, 3, 4, 5].map((i) => ({ host: `ns${i}.example.net.`, addresses: [`203.0.113.${i}`, `2001:db8:1::${i}`] }));
+		// IPv6 is off and the machine has only an IPv6 address: its addresses come first in the order, and none may be asked.
+		const world = createAnchorWorld({ hosts, ipv6: "off" });
+		world.servers.families.addresses(["2001:db8:ffff::2"]);
+		await world.start(undefined, 60_000);
+		expect(state(world), "barred addresses aren't tries").toEqual(["known", null]);
+		expect(keyAsks(world).filter((each) => each.address.includes(":")), "none of them is asked").toEqual([]);
+	});
+});
+
+describe("stopped in the middle of a round", () => {
+	it("ends the exchange that was out", async () => {
+		const world = createAnchorWorld();
+		world.zone.answer = (query, { type: wanted }) => (wanted === type.DNSKEY ? null : undefined);
+		await world.start();
+		expect(keyAsks(world).length, "a question is out").toBe(1);
+		const waiting = ready(world);
+		world.stop();
+		await world.clock.run(60_000);
+		expect(waiting.error?.code).toBe("unready");
+		expect([keyAsks(world).length, world.planned.size, world.clock.pending()]).toEqual([1, 0, 0]);
+		expect(state(world)).toEqual(["none", null]);
+	});
+
+	it("ends the signature check that was running", async () => {
+		const held = [];
+		let holding = false;
+		const run = (...args) => (holding ? held.push(args) : direct(...args));
+		const world = createAnchorWorld({ run });
+		world.zone.answer = (query, { type: wanted }) => {
+			if (wanted === type.DNSKEY) holding = true;
+			return undefined;
+		};
+		await world.start();
+		expect(held.length, "a check is running").toBe(1);
+		world.stop();
+		await world.clock.run(60_000);
+		for (const args of held) direct(...args);
+		await world.clock.run(0);
+		expect(world.made.verify.status()).toEqual({ running: 0, waiting: 0 });
+		expect([world.asked(type.SOA).length, world.planned.size, world.clock.pending()]).toEqual([0, 0, 0]);
+		expect([state(world), world.store.root.get()?.keys]).toEqual([["none", null], undefined]);
+	});
+});
+
 describe("with TCP blocked", () => {
 	/** Run until the first round has said something. */
 	async function firstRound(world) {

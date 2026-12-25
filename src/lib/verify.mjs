@@ -59,6 +59,13 @@ export function dated(rrsig, now) {
 	return null;
 }
 
+/**
+ * A 32-bit date of an RRSIG as Unix seconds: the one nearest `now` (RFC 4034 3.1.5).
+ * @param {number} field
+ * @param {number} now - Unix seconds
+ */
+export const near = (field, now) => now + ((field - now) | 0);
+
 /** The labels of a name in wire form, each with its length octet, without the root. */
 function labelsOf(name) {
 	const labels = [];
@@ -104,8 +111,6 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 	const wildcard = expanded(owner, rrsig.labels);
 
 	const now = clock.wall();
-	// The signed distance, as dated() takes it.
-	const left = (rrsig.expiration - now) | 0;
 	if (dates !== false) {
 		const out = dated(rrsig, now);
 		if (out !== null) return { reason: out };
@@ -120,7 +125,7 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 		if (i > 0 && same(sorted[i], sorted[i - 1])) continue;
 		parts.push(signed, fields(type, signature.class, rrsig.originalTtl, sorted[i].length), sorted[i]);
 	}
-	return { reason: null, data: Buffer.concat(parts), wildcard, until: now + left };
+	return { reason: null, data: Buffer.concat(parts), wildcard, until: near(rrsig.expiration, now) };
 }
 
 /**

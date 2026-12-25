@@ -30,7 +30,7 @@ import { createWaiting, inOrder, rootServer } from "./hints.mjs";
 import { limits } from "./limits.mjs";
 import { doubled } from "./servers.mjs";
 import { sets } from "./sets.mjs";
-import { dated } from "./verify.mjs";
+import { dated, near } from "./verify.mjs";
 
 const { anchors: rules, check, edns, time: clockRules, wait } = limits;
 
@@ -62,9 +62,6 @@ export function builtIn() {
 		data: { keyTag: tag, algorithm, digestType, digest: new Uint8Array(Buffer.from(digest, "hex")) }
 	}));
 }
-
-/** A 32-bit date of an RRSIG as Unix seconds near `now` (RFC 4034 3.1.5). */
-const near = (field, now) => now + ((field - now) | 0);
 
 /** The root's own set of a type in the answer section, with its signatures, or null. */
 function atRoot(message, wanted) {
@@ -147,6 +144,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		let tried = 0;
 		for (let looked = 0; looked < round.order.length && tried < tries; looked++) {
 			const server = rootServer(round.order[round.at++ % round.order.length]);
+			// Left out before it counts as a try. `one` asks the same again when it sends, since a family can be shut in between.
 			if (ask.barred(round.call, server)) continue;
 			const out = await ask.one(round.call, { name: ".", type, server, cut: ".", transport, size });
 			alive(round);
