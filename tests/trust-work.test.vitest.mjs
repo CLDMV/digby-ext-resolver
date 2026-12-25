@@ -167,6 +167,14 @@ describe("who is noted when a limit is reached", () => {
 		expect(badOnes(world)).toEqual([]);
 	});
 
+	it("nobody, when a client asks a sound zone for a name with so many labels that hashing them is too much", async () => {
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { denial: { salt: new Uint8Array([1]), iterations: 50 } } } }));
+		// 61 names to hash, 51 rounds each.
+		const long = await world.look(`${"a.".repeat(60)}${SUB_ZONE}`);
+		expect([said(long), badOnes(world)]).toEqual(["rejected limit", []]);
+		expect(said(await world.look(WWW))).toBe("secure null");
+	});
+
 	it("the zone that used most of it, not the good one that came last", async () => {
 		const world = await createTrustWorld(many());
 		const out = await world.run(async (work) => {

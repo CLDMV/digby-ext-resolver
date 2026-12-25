@@ -36,7 +36,7 @@ import { doubled } from "./servers.mjs";
 import { usable } from "./store.mjs";
 
 /** The most that one call may use of each thing that is counted. */
-const MOST = { checks: limits.check.signatures, records: limits.check.prepared, failed: limits.check.failed, rounds: limits.check.rounds };
+const MOST = { checks: limits.check.signatures, records: limits.check.prepared, failed: limits.check.failed };
 /** Of several reasons, the most telling one has the highest rank. */
 const TELLS = { key: 1, signature: 2, early: 3, expired: 3 };
 
@@ -154,7 +154,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	 * records are checked: what a limit notes rests on it too.
 	 * @returns {boolean} false when too many checks have failed: this one isn't made, and what it was for is bogus
 	 */
-	function spend(work, how, zone, { origin, checks = 0, records = 0, failed = 0, rounds = 0 }) {
+	function spend(work, how, zone, { origin, checks = 0, records = 0, failed = 0 }) {
 		if (checks > 0) {
 			if (work.total.failed >= MOST.failed) {
 				heavy(work, "failed");
@@ -169,10 +169,10 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const id = idOf(zone, how);
 		let entry = work.by.get(id);
 		if (entry === undefined) {
-			entry = { zone, how, origin: origins.strictest(origin), used: { checks: 0, records: 0, failed: 0, rounds: 0 } };
+			entry = { zone, how, origin: origins.strictest(origin), used: { checks: 0, records: 0, failed: 0 } };
 			work.by.set(id, entry);
 		} else entry.origin = origins.strictest(entry.origin, origin);
-		for (const [kind, much] of Object.entries({ checks, records, failed, rounds })) {
+		for (const [kind, much] of Object.entries({ checks, records, failed })) {
 			entry.used[kind] += much;
 			work.total[kind] += much;
 		}
@@ -657,21 +657,11 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		return now.state === "secure" ? bogus(zone, "denial", limited ? "limit" : "reply", { origin: now.origin }) : handed(now);
 	}
 
-	/** One question to denial.mjs, its rounds of hashing counted on the zone that denied. */
-	const reckon = (work, how, zone, origin, fn) =>
-		turn(work, async () => {
-			const before = work.denial.rounds;
-			const rounds = () => spend(work, how, zone, { origin, rounds: work.denial.rounds - before });
-			try {
-				const found = await fn(work.denial);
-				rounds();
-				return found;
-			} catch (error) {
-				rounds();
-				if (error.code === "limit") heavy(work, "rounds");
-				throw error;
-			}
-		});
+	/**
+	 * One question to denial.mjs, which counts its rounds of hashing itself and rejects with `limit`. No zone rests for them: how many
+	 * it takes depends on how many labels the name has that a client asked for, and a sound zone would rest for a long one.
+	 */
+	const reckon = (work, fn) => turn(work, () => fn(work.denial));
 
 	const lowest = (list) => list.reduce((least, set) => Math.min(least, set.ttl), limits.keep.most);
 
@@ -689,7 +679,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		if (state.state !== "secure") return { ...none, ...handed(state) };
 		const { good, limited, origin } = await proven(work, how, list, zone, found.origin);
 		const referral = found.reply.kind === "referral";
-		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
+		const out = await reckon(work, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
 		if (out.verdict === "bogus") return { ...none, ...(await unproven(work, how, zone, limited)) };
 		const rest = { optout: out.optout, sets: out.used, ttl: lowest(out.used), origin };
 		if (out.verdict === "insecure") return { ...none, ...insecure(zone, rest), shown: true };
@@ -703,7 +693,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		if (state.state !== "secure") return { ...none, ...handed(state) };
 		const { any, good, limited, origin } = await proven(work, how, proofSets(found.reply), zone, found.origin);
 		if (!any) return { ...none, ...(await unproven(work, how, zone, limited)) };
-		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
+		const out = await reckon(work, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
 		if (out.verdict === "bogus") return { ...none, ...(await unproven(work, how, zone, limited)) };
 		const rest = { optout: out.optout, sets: out.used, ttl: lowest(out.used), origin };
 		return out.verdict === "proven" ? secure(zone, rest) : { ...insecure(zone, rest), shown: true };
@@ -730,7 +720,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 				proofs: new WeakMap(),
 				filing: new Map(),
 				by: new Map(),
-				total: { checks: 0, records: 0, failed: 0, rounds: 0 },
+				total: { checks: 0, records: 0, failed: 0 },
 				denial: denial.begin(),
 				turn: Promise.resolve(),
 				leave: () => verify.leave(call)
