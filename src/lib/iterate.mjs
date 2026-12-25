@@ -116,14 +116,31 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 	const counts = (call, address) => !ask.barred(call, { address, route: null }) && call.ranks[familyOf(address)] < LAST;
 
 	/**
+	 * A host as `seek` follows it: `known` are the addresses that came with the cut, `route` another route that has the others.
+	 */
+	const hostOf = (call, { host, from, route }, known) => ({
+		host,
+		from,
+		route,
+		addresses: known.map(({ address }) => address),
+		left: [4, 6]
+			.filter((family) => !known.some(({ address }) => familyOf(address) === family))
+			.sort((a, b) => call.ranks[a] - call.ranks[b])
+	});
+
+	/**
 	 * Which addresses does a host of a cut have, as far as that is known without asking a server? `address` is asked first, then the
 	 * glue, then `seek` for the rest.
 	 */
 	function hostAddresses(state, half, cut, start, visit, { host, from, given }, self) {
 		const { call } = state;
 		const { domain } = wire();
-		const families = call.ipv6 === "off" ? [4] : [4, 6].sort((a, b) => call.ranks[a] - call.ranks[b]);
 		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
+		const follow = (way, came) => {
+			const each = hostOf(call, way, came);
+			visit.hosts.push(each);
+			visit.servers.push(...seek(state, half, cut, start, visit, each));
+		};
 		// The root's own names aren't asked about. A route's are.
 		if (cut.zone !== "." || start !== null) {
 			alive(state);
@@ -144,37 +161,28 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 					const sent = start?.from?.id !== undefined && given.route?.id === start.from.id ? glue : [];
 					for (const each of sent) known(each.address);
 					// Else a lookup like any other, over the route that has the addresses.
-					if (!sent.some((each) => counts(call, each.address))) visit.pending.push({ host, from, families, route: given.route });
+					follow({ host, from, route: given.route }, sent);
 				}
 				return;
 			}
 			visit.said.push({ host, from });
 		}
 		for (const each of glue) visit.servers.push(named(each.address, cut.origin, each.origin, host, from));
-		const each = {
-			host,
-			from,
-			addresses: glue.map(({ address }) => address),
-			left: [4, 6]
-				.filter((family) => !glue.some(({ address }) => familyOf(address) === family))
-				.sort((a, b) => call.ranks[a] - call.ranks[b])
-		};
-		visit.hosts.push(each);
-		visit.servers.push(...seek(state, half, cut, start, visit, each));
+		follow({ host, from }, glue);
 	}
 
 	/**
 	 * What does this call need of a host beside the addresses it has? Nothing while it can count on one of them, else the families
 	 * that are left: from the memory, or by a lookup, which goes to `visit.pending`. This is the one place that decides it. It is
 	 * asked when the visit begins, and again before the visit ends, since a family may have been shut in between.
-	 * @param {{ host: string, from: object | null, addresses: string[], left: number[] }} each `left` are the families that neither the
-	 *   glue, the memory nor a lookup was asked for
+	 * @param {{ host: string, from: object | null, route?: object, addresses: string[], left: number[] }} each `left` are the families
+	 *   that neither the glue, the memory nor a lookup was asked for
 	 * @returns {object[]} the servers that the memory gave
 	 */
 	function seek(state, half, cut, start, visit, each) {
 		const { call } = state;
 		const { domain } = wire();
-		const { host, from } = each;
+		const { host, from, route } = each;
 		if (each.addresses.some((address) => counts(call, address))) return [];
 
 		// For a name at or below a route's zone only what that route said counts.
@@ -190,7 +198,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 				left.push(family);
 				continue;
 			}
-			const kept = cuts.address.find(half, host, family, { address: state.question, origins: wanted });
+			// What another route's servers say of a host is kept nowhere.
+			const kept = route !== undefined ? null : cuts.address.find(half, host, family, { address: state.question, origins: wanted });
 			if (kept === null) {
 				unknown.push(family);
 				continue;
@@ -199,8 +208,9 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			each.addresses.push(...kept.addresses);
 			visit.said.push(...kept.entry.said);
 		}
-		if (unknown.length > 0 && !each.addresses.some((address) => counts(call, address))) visit.pending.push({ host, from, families: unknown, each });
-		else left.push(...unknown);
+		if (unknown.length > 0 && !each.addresses.some((address) => counts(call, address))) {
+			visit.pending.push({ host, from, route, families: unknown, each });
+		} else left.push(...unknown);
 		each.left = left;
 		// What the memory gave obeys the route's rule too: `again` asks after `open` has applied it.
 		return cut.takes ? servers.filter(cut.takes) : servers;
@@ -299,8 +309,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 						if (out.addresses.length > 0) {
 							visit.said.push(...out.said);
 							// A lookup ends at the first family that gives something: those after it are left.
-							each?.addresses.push(...out.addresses);
-							each?.left.push(...families.slice(families.indexOf(familyOf(out.addresses[0])) + 1));
+							each.addresses.push(...out.addresses);
+							each.left.push(...families.slice(families.indexOf(familyOf(out.addresses[0])) + 1));
 						}
 						for (const address of out.addresses) found.push(named(address, cut.origin, out.found, host, from));
 					},

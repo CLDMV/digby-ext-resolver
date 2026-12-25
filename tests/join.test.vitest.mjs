@@ -26,8 +26,11 @@ import { createRandom } from "./helpers/random.mjs";
 import { optionsFor, says, zones } from "./helpers/answering.mjs";
 import { ended, signedWorld } from "./helpers/answering-signed.mjs";
 import { createRig, question, route, serve as serveRoute, settled, stateOf, until, ZONE } from "./helpers/watching.mjs";
-import { SIGN } from "./helpers/trusting.mjs";
+import { packet } from "./helpers/root.mjs";
+import { chain, SIGN } from "./helpers/trusting.mjs";
+import { answered, asked, createWorld as createTreeWorld } from "./helpers/walking.mjs";
 import { createAsk } from "../src/lib/ask.mjs";
+import { createWalk } from "../src/lib/iterate.mjs";
 import { createRanges } from "../src/lib/ranges.mjs";
 import { createServers } from "../src/lib/servers.mjs";
 import { shareKey } from "../src/lib/share.mjs";
@@ -39,7 +42,7 @@ const CUT = "example.com.";
 const S = server("198.51.100.1");
 
 /** `servers` with the notes of a usable reply counted. */
-function createWorld({ notice } = {}) {
+function createWorld({ notice, may = () => true, gate } = {}) {
 	const clock = createClock();
 	const random = createRandom({ seed: 1 });
 	const exchange = createExchange({ clock });
@@ -48,7 +51,7 @@ function createWorld({ notice } = {}) {
 	const noted = { replied: 0, good: 0, answered: 0 };
 	const counting = (name) => [name, (...args) => (noted[name]++, real[name](...args))];
 	const servers = { ...real, ...Object.fromEntries(Object.keys(noted).map(counting)) };
-	const ask = createAsk({ exchange, clock, random, servers, may: () => true, notice });
+	const ask = createAsk({ exchange, clock, random, servers, may, notice, gate });
 	exchange.udp.answer(S.address, answer);
 	exchange.tcp.answer(S.address, answer);
 	return { clock, exchange, noted, ask };
@@ -239,6 +242,193 @@ describe("the second question after a reply that didn't hold", () => {
 	it("J7: while another server is up it is that one", async () => {
 		const got = await again({ up: true });
 		expect([got.down, got.out.value?.server.address, got.transports]).toEqual([false, OTHER, []]);
+	});
+});
+
+describe("a rule of one line, reached through the code of the other", () => {
+	const HOST = "ns.corp.example.org.";
+	const ALIAS = "www.corp.example.org.";
+	const CORP = Object.freeze({ kind: "stub", id: "corp", zone: "corp.example.org.", to: [INSIDE] });
+	const FOUR = "203.0.113.6";
+	const SIX = "2001:db8:1::6";
+
+	/** example.net. has one name server, whose addresses a route of ours has. `shut` are the families the gate shuts. */
+	function createShut() {
+		const world = createTreeWorld({
+			".": { at: ["198.51.100.1", "2001:db8::1"], zone: "net. NS a.nic.net.\na.nic.net. A 198.51.100.2\na.nic.net. AAAA 2001:db8::2" },
+			"net.": { at: ["198.51.100.2", "2001:db8::2"], zone: `example.net. NS ${HOST}` },
+			"example.net.": { at: [FOUR, SIX], zone: "www A 203.0.113.80" },
+			[CORP.zone]: { at: INSIDE, zone: `ns A ${FOUR}\nns AAAA ${SIX}` }
+		});
+		const { exchange, clock, random, servers, cuts, ranges, root, store } = world;
+		const shut = new Set();
+		const gate = { shut: (family) => shut.has(family), held: () => false, settled: async () => {} };
+		const ask = createAsk({ exchange, clock, random, servers, may: () => true, gate });
+		let walk;
+		const where = createWhere({ ranges, question: (call) => walk.question(call) });
+		where.own.set({ listeners: [{ address: "10.0.10.11", port: 53 }], outside: [], interfaces: ["10.0.10.11"] });
+		walk = createWalk({ ask, cuts, ranges, root, store, where });
+		const address = (host) => (host.toLowerCase() === HOST ? { route: CORP } : null);
+		const find = () => walk.run({ lan: true, ipv6: "on", address }, (call) => walk.find(call, { name: WWW, type: types.A }));
+		return { ...world, shut, find };
+	}
+	const toInside = (list) => list.filter((line) => line.startsWith(`${INSIDE} `));
+
+	it("J8: while IPv4 is shut a route is asked for the IPv6 address of a name server, and for no other", async () => {
+		const world = createShut();
+		world.shut.add(4);
+		const out = await settle(world, world.find());
+		expect([out.error?.code, answered(out)]).toEqual([undefined, ["203.0.113.80"]]);
+		expect(toInside(asked(world))).toEqual([`${INSIDE} ${HOST} AAAA`]);
+	});
+
+	it("J8: IPv4 is shut after a route gave that address: it is asked for the other one then", async () => {
+		const world = createShut();
+		// The question has to be put once more, over TCP, and by then the family is shut.
+		world.exchange.udp.answer(FOUR, (query) => packet(query, { tc: true }));
+		const slow = world.exchange.hold(FOUR);
+		const running = world.find();
+		running.catch(() => {});
+		await world.clock.run(0);
+		expect(asked(world).at(-1)).toBe(`${FOUR} ${WWW} A`);
+		world.shut.add(4);
+		slow.release();
+		const out = await settle(world, running);
+		expect([out.error?.code, answered(out)]).toEqual([undefined, ["203.0.113.80"]]);
+		expect(toInside(asked(world))).toEqual([`${INSIDE} ${HOST} A`, `${INSIDE} ${HOST} AAAA`]);
+	});
+
+	it("J9: a server whose family is shut while the question waits doesn't hide that the other one is ourselves", async () => {
+		const self = server("2001:db8::1");
+		let over = false;
+		const gate = {
+			shut: (family) => family === 4 && over,
+			held: (family) => family === 4 && !over,
+			settled: async () => {
+				over = true;
+			}
+		};
+		const world = createWorld({ gate, may: (_, to) => (to.address === self.address ? "loop" : true) });
+		const call = world.ask.begin({ lan: true, ipv6: "on" });
+		const out = await settle(world, world.ask.cut(call, { name: NAME, type: types.A, list: [S, self], cut: CUT }));
+		expect([out.error?.code, world.exchange.calls.length]).toEqual(["loop", 0]);
+	});
+
+	/** A name of the route that leads to a public one, asked in a signed world. `held` is what the memory has, before and after. */
+	async function led({ tree } = {}) {
+		const world = await site({ tree });
+		says(world, INSIDE, { [ALIAS]: { answers: [{ name: ALIAS, type: types.CNAME, class: 1, ttl: 300, data: { target: WWW } }] } });
+		const held = () =>
+			world.store
+				.entries()
+				.filter((entry) => entry.kind !== "server")
+				.map((entry) => `${entry.side} ${entry.kind} ${entry.key} ${entry.origin}`)
+				.sort();
+		const before = held();
+		const [out] = await world.all([{ name: ALIAS, route: CORP }]);
+		return { world, out, before, after: held() };
+	}
+
+	it("J10: a target outside the route is checked in public, and nothing of it is kept", async () => {
+		const { world, out, before, after } = await led();
+		expect(told(out)).toEqual([0, false, ["203.0.113.80"]]);
+		expect(typed(world, "DNSKEY")).toBeGreaterThan(0);
+		expect(toInside(world.asked())).toEqual([`${INSIDE} ${ALIAS} A`]);
+		expect(after).toEqual(before);
+	});
+
+	it("J10: one that doesn't hold is asked for twice and fails, and nothing of it is kept", async () => {
+		const change = (message, about) => {
+			if (about.address !== NET || about.name.toLowerCase() !== WWW) return message;
+			const answers = message.answers.map((each) => (each.type === types.A ? { ...each, data: { address: "203.0.113.66" } } : each));
+			return { ...message, answers };
+		};
+		const { world, out, before, after } = await led({ tree: { change } });
+		expect(told(out)).toEqual(["bogus"]);
+		expect(world.asked().filter((line) => line === `${NET} ${WWW} A`)).toHaveLength(2);
+		expect(toInside(world.asked())).toEqual([`${INSIDE} ${ALIAS} A`]);
+		expect(after).toEqual(before);
+	});
+});
+
+describe("what a client outside must not get by a later way round", () => {
+	const HOST = "ns.hosting.example.net.";
+	const NAME_THERE = "www.corp.example.org.";
+	const CORP = Object.freeze({ kind: "delegation", id: "corp", zone: "corp.example.org.", servers: [{ name: HOST }] });
+	const FOUR = "203.0.113.6";
+	const SIX = "2001:db8:1::6";
+	const LISTED = "2001:db8:bad::6";
+
+	/**
+	 * A route of ours whose only name server is known by name, asked from outside. Its IPv4 address is public, and the memory has the
+	 * IPv6 address `kept` for it, put there as a lookup without the route's rule would.
+	 */
+	async function outside(kept) {
+		const world = createTreeWorld(
+			{
+				".": { at: "198.51.100.1", zone: "net. NS a.nic.net.\na.nic.net. A 198.51.100.2" },
+				"net.": { at: "198.51.100.2", zone: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.5" },
+				"example.net.": { at: "203.0.113.5", zone: `ns.hosting A ${FOUR}` },
+				[CORP.zone]: { at: [FOUR, SIX, LISTED], zone: "www A 203.0.113.80" }
+			},
+			{ list: ["2001:db8:bad::/48"] }
+		);
+		const { exchange, clock, random, servers, cuts, ranges, root, store } = world;
+		const shut = new Set([6]);
+		const gate = { shut: (family) => shut.has(family), held: () => false, settled: async () => {} };
+		let walk;
+		const where = createWhere({ ranges, question: (call) => walk.question(call) });
+		where.own.set({ listeners: [{ address: "10.0.10.11", port: 53 }], outside: [], interfaces: ["10.0.10.11"] });
+		const ask = createAsk({ exchange, clock, random, servers, may: where.may, gate });
+		walk = createWalk({ ask, cuts, ranges, root, store, where });
+		cuts.address.keep(store.for(false), HOST, 6, { addresses: [kept], origin: "public", found: "public", ttl: 300, said: [] });
+
+		// The question has to be put once more, over TCP, and by then IPv4 is shut and IPv6 is open.
+		exchange.udp.answer(FOUR, (query) => packet(query, { tc: true }));
+		const slow = exchange.hold(FOUR);
+		const running = walk.run({ lan: false, ipv6: "on", address: () => null }, (call) => {
+			const { start } = where.start(NAME_THERE, { route: CORP, address: walk.question(call), lan: false }, undefined);
+			return walk.find(call, { name: NAME_THERE, type: types.A, start });
+		});
+		running.catch(() => {});
+		await clock.run(0);
+		const before = asked(world).at(-1);
+		shut.delete(6);
+		shut.add(4);
+		slow.release();
+		const out = await settle(world, running);
+		const over = asked(world).filter((line) => line.startsWith(`${kept} `));
+		return { before, answered: answered(out), over };
+	}
+
+	it("J11: an address from memory that the route takes is asked when the other family is shut", async () => {
+		const got = await outside(SIX);
+		expect(got).toEqual({ before: `${FOUR} ${NAME_THERE} A`, answered: ["203.0.113.80"], over: [`${SIX} ${NAME_THERE} A`] });
+	});
+
+	it("J11: one that the route's rule turns down is not asked, though it comes after the visit began", async () => {
+		const got = await outside(LISTED);
+		expect(got).toEqual({ before: `${FOUR} ${NAME_THERE} A`, answered: undefined, over: [] });
+	});
+
+	const DEEP = "a.b.nothing.example.com.";
+	const HIDDEN = "ftp.example.com.";
+
+	/** A name that is proven not to be, found by a shortened question. `ftp` is a name of ours that is hidden outside. */
+	async function denied(lan) {
+		const world = await signedWorld(chain(), {});
+		const resolve = world.resolver({ minimise: true, hidden: (name, options) => options.lan !== true && name === HIDDEN });
+		const out = await world.ask(DEEP, { resolve, lan, wanted: true });
+		const owners = [...new Set(out.value?.authorities.map((record) => record.name.toLowerCase()))].sort();
+		const whole = world.asked().filter((line) => line.split(" ")[1] === DEEP);
+		return { came: [out.value?.rcode, out.value?.authenticated], owners, whole };
+	}
+
+	it("J12: a proof that ends the walk early gives a client outside no record of a hidden owner", async () => {
+		expect([await denied(true), await denied(false)]).toEqual([
+			{ came: [3, true], owners: ["example.com.", HIDDEN], whole: [] },
+			{ came: [3, true], owners: ["example.com."], whole: [] }
+		]);
 	});
 });
 

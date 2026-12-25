@@ -491,7 +491,7 @@ describe("behind a route", () => {
 		const where = await world();
 		const begin = { kind: "stub" };
 		const walk = { ...where.walk, find: (call, request) => where.walk.find(call, { ...request, start: null }) };
-		const routed = where.resolver({ start: () => begin, walk });
+		const routed = where.resolver({ start: () => ({ start: begin, apart: false }), walk });
 		const out = await where.ask(WWW, { resolve: routed });
 		expect([came(out), times(where, SUB_ZONE, "DNSKEY")]).toEqual([[0, false], 0]);
 	});

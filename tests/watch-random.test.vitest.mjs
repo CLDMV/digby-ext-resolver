@@ -108,7 +108,11 @@ async function life(seed, options) {
 		// No question waits for a check: what it sends goes out as it comes.
 		read();
 		const own = rig.exchange.calls.slice(first).filter((call, i) => kinds[first + i] === "plain");
-		if (own.length === 0 || own.some((call) => call.at !== start)) fail(`the question for ${name} waited`);
+		/** A question whose exchange was running already joins it and sends nothing of its own. */
+		const joined =
+			own.length === 0 &&
+			rig.exchange.calls.some((call) => call.ended === null && wire.decode(call.data).questions[0].name.toLowerCase() === name);
+		if (!joined && (own.length === 0 || own.some((call) => call.at !== start))) fail(`the question for ${name} waited`);
 		seen.copies += own.length > 1 ? own.length - 1 : 0;
 		for (const call of own) {
 			for (const server of servers) if (call.to.address === server.address) server.sent?.push(call);
