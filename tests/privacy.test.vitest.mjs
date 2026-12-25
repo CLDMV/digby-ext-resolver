@@ -382,10 +382,10 @@ describe.each(RUNS)("%s", (_, wall) => {
 
 	it("P21: a client outside asks for a name in a private zone: nobody is asked, whatever the type", async () => {
 		const site = createSite({ zones: [{ name: "lan.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.10.20"] }] });
-		for (const type of ["A", "TXT", "ANY"]) {
+		for (const type of ["A", "TXT", "ANY", "DS"]) {
 			expect(await sends(site, "nas.lan.example.com.", { client: "outside", type }), type).toMatchObject({ out: "address", sent: [] });
 		}
-		expect([site.where.status().rules.hidden, kept(site)]).toEqual([3, []]);
+		expect([site.where.status().rules.hidden, kept(site)]).toEqual([4, []]);
 	});
 
 	const HIDDEN = { name: "home.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.10.20"] };
