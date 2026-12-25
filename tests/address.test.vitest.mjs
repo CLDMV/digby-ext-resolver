@@ -435,4 +435,15 @@ describe("lookups", () => {
 		world.exchange.fail(HOSTS, "limit");
 		expect(answered(await look(world, "www.example.net."))).toEqual(["203.0.113.80"]);
 	});
+
+	it("says what stopped the lookups of a cut that has no other server", async () => {
+		for (const [code, stop] of Object.entries({
+			busy: (world) => world.exchange.fail(HOSTS, "limit"),
+			timeout: (world) => world.exchange.silent(HOSTS)
+		})) {
+			const world = createWorld(glueless());
+			stop(world);
+			expect((await look(world, "www.example.net.")).error?.code, code).toBe(code);
+		}
+	});
 });

@@ -22,7 +22,7 @@
  * depth and number, and ask.mjs limits the exchanges and the time.
  *
  * Each walk has a node: the one `find` started, or a lookup of a name server's address. `needs` are the lookups it waits for, `ours`
- * says that `address` said something on its way, `gave` that name servers were left unasked or a lookup got no answer.
+ * says that `address` said something on its way, `gave` that name servers were left unasked or a lookup got no answer, `why` what stopped that lookup.
  */
 
 import { redirects, rejection } from "./ask.mjs";
@@ -44,7 +44,7 @@ function alive(state) {
 	if (state.ended) throw rejection("timeout", "the call was aborted", { aborted: true });
 }
 
-const node = () => ({ needs: new Set(), ours: false, gave: false, result: null });
+const node = () => ({ needs: new Set(), ours: false, gave: false, why: null, result: null });
 /** Is `wanted` the lookup `from`, or one it waits for? Waiting for `from` would then never end. Nothing ever closes such a circle. */
 const waitsFor = (from, wanted) => from === wanted || [...from.needs].some((next) => waitsFor(next, wanted));
 
@@ -140,7 +140,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 	/** One cut as this walk sees it now: the servers that are known, the hosts still to look up and `more` for ask.cut. */
 	function open(state, half, cut, start, depth, self) {
-		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false };
+		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false, why: null };
 		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
 		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name, self);
 		visit.more = further(state, half, cut, visit, depth, self);
@@ -191,6 +191,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					self.ours = true;
 				}
 				if (child.gave) skipped = self.gave = true;
+				visit.why ??= child.why;
 			};
 			const job = child.result
 				.then(
@@ -240,6 +241,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				else if (found.length === 0) {
 					if (broken !== null) throw broken;
 					if (visit.pending.length > 0) skipped = self.gave = true;
+					// Without a single server, what stopped a lookup is what stopped the cut: that isn't a zone without an address.
+					if (visit.servers.length === 0 && visit.why !== null) throw visit.why;
 					// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
 					return skipped || visit.origin === "none" ? false : null;
 				}
@@ -265,6 +268,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				// No answer says nothing about the host: it may well have this address, so servers may be missing. What the other
 				// family gives isn't kept then, or this one would never be asked for again.
 				self.gave = missed = true;
+				if (err.code === "busy" || err.code === "timeout") self.why ??= err;
 				if (!passed(err)) throw err;
 				continue;
 			}
