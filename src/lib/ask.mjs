@@ -40,7 +40,7 @@ const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mi
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
 const unproven = (notes) => !notes.mixed;
 /** A rejection: `code` is one of the design's section 3.4. */
-const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
+export const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
 /**
  * Does a packet answer the question in `sent`? Never throws.
@@ -140,9 +140,10 @@ function classify(message, question, cut, server) {
 
 /**
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
- *   server: only `true` is yes. None of the three may be left out.
+ *   server: only `true` is yes. None of the three may be left out. `notice(info, call)`, optional, hears every reply of a server of
+ *   the internet before anything is noted from what it says: `false` or a throw drops the reply.
  */
-export function createAsk({ exchange, clock, random, servers, may }) {
+export function createAsk({ exchange, clock, random, servers, may, notice }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
@@ -344,6 +345,17 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				how.edns = false;
 				how.bare = false;
 				continue;
+			}
+			// A reply that somebody else may have made is dropped before anything is noted from what it says.
+			if (internet && notice !== undefined) {
+				let take;
+				try {
+					const { rcode, flags } = message;
+					take = notice({ server, name, type, cut, rcode, aa: flags.aa, ra: flags.ra, message }, call) !== false;
+				} catch {
+					take = false;
+				}
+				if (!take) return { next: "foreign" };
 			}
 
 			servers.good(call, server);

@@ -30,6 +30,7 @@ const REQUIRED = [
 	"constants.edns.option",
 	"domain.canonical",
 	"domain.key",
+	"domain.within",
 	"rdata.encode",
 	"rdata.decode",
 	"rdata.parse",

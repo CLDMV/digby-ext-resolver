@@ -61,6 +61,18 @@ export const limits = freeze({
 	},
 	// How long something is kept. Seconds, like a TTL.
 	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
+	// Priming the root. Milliseconds: `empty` between rounds while there is no set; `pause` after a failed round with one, and
+	// `pause.first` is also the minute between rounds while the network is intercepted and between rounds started by a reply.
+	// `renew` is a percentage of the NS TTL, which counts as at least `life.least` and at most `life.most` seconds. Counts: `probes`
+	// addresses of one family a probe asks, `signs` addresses with a sign that make a network an intercepting one.
+	prime: {
+		empty: 5_000,
+		pause: { first: 60_000, most: 3_600_000 },
+		renew: 75,
+		life: { least: 3_600, most: 604_800 },
+		probes: 2,
+		signs: 2
+	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
 	// DNSSEC checking. Counts; `tolerance` is in seconds.

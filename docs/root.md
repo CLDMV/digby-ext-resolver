@@ -1,0 +1,33 @@
+# The root's servers
+
+To look a name up by itself, the resolver has to start at the root of the DNS. This page says where it gets the root's servers from, how old that knowledge may get, and what "this network redirects DNS questions" means. The walk down from the root and the settings page are not built yet.
+
+## Where the list comes from
+
+The package carries the 13 root server names with their 26 addresses, copied from [named.root](https://www.internic.net/domain/named.root) of December 22, 2026 (zone 2026122201). This list is only used to get started. The resolver asks one of the addresses for the root's own name servers, and the reply replaces the built-in list whole. An old built-in list therefore still works as long as one of its addresses is still a root server.
+
+## How old it may get
+
+- The list is asked for again when three quarters of its time to live have passed. A time to live under an hour counts as an hour, one over a week as a week.
+- If that fails, the list in hand stays in use, for as long as it takes. The resolver tries again after a minute, then after two, four and so on up to an hour.
+- With no list yet (for instance when the machine starts before the router is up) it tries every 5 seconds.
+- While there is no list, a lookup waits for it up to its own time limit and then fails as not ready.
+
+## "This network redirects DNS questions"
+
+Some networks send every DNS question to a resolver of their own, wherever it was addressed. The replies look like answers from the root, but come from somebody else. The resolver notices two signs in a reply from a root address: it offers recursion without being the authority, or it carries data the root doesn't have, such as an address for a name in somebody's house.
+
+Signs from two different root addresses mean the network redirects. While that is so:
+
+- The resolver hands the root's list to nobody, so no lookup starts from the root. This protects the names in the house too, since whoever answers instead may know them.
+- It asks again every minute. The first real reply from the root ends the state.
+
+The fix is on the network: turn off the router's or the provider's DNS redirection, or use a forwarder instead of looking names up from the root.
+
+A router that answers "no such name" in place of the root, without either sign, is not noticed this way.
+
+## For the code that calls this
+
+`createRoot({ ask, clock, random, store, hints, ipv6 })` needs `createServers({ probe: (family) => root.probe(family) })` and `createAsk({ notice: (info, call) => root.notice(info, call) })`. `start()` asks at once and then by the clock, `stop()` ends what runs and keeps the list. After a `stop`, whoever starts it again also has to call `servers.families.addresses(…)`, since the probes answered "no" meanwhile. `ready({ deadline, signal })` gives the list or rejects with code `unready`, `cut()` gives it or `null`, `status()` gives `{ ready, intercepted, since }`.
+
+The list is kept in the store's root entry beside whatever else is there, so it is one for clients inside and outside.
