@@ -607,7 +607,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 		expect(await sends(site, "app.k8s.example.com.")).toMatchObject({ out: "loop", sent: [] });
 	});
 
-	it("says address for a CNAME into the public DNS only when the target is ours and hidden", async () => {
+	it("gives a client outside the target of a CNAME in the public DNS that is none of ours", async () => {
 		const site = createSite({ tree: publicDns({ org: "x.example.org. CNAME www.example.org.\nwww.example.org. A 203.0.113.80" }) });
 		serve(site, ORG, (name) => (name === "x.example.org." ? { answers: [cname(name, "www.example.org.")] } : { answers: [a(name, "203.0.113.80")] }));
 		expect((await sends(site, "x.example.org.", { client: "outside" })).out).toEqual(["203.0.113.80"]);
