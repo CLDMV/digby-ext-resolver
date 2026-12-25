@@ -265,7 +265,7 @@ describe("a random run: several calls at once, two sides, a server that lies", (
 			const name = kind === "routed" || random.int(2) === 0 ? WWW : pick(NAMES);
 			return { name, lan: kind !== "outside", route: kind === "routed" ? STUB : null };
 		});
-		const holds = [NET, "198.51.100.1", "198.51.100.2", INSIDE].filter(() => random.int(2) === 0);
+		const holds = ["198.51.100.1", "198.51.100.2", INSIDE, NET].filter(() => random.int(2) === 0);
 		return { lies, questions, holds };
 	}
 
