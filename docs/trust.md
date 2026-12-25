@@ -40,6 +40,6 @@ A CNAME a server sends beside its DNAME is neither checked nor handed out: the D
 
 With checking on, a question of type ANY for a name with more than 8 types ends with the error `limit`, also in a zone that isn't signed.
 
-The last 20 names that failed their check are listed, the newest first, with the zone, the reason and the time. Nothing reads the list to decide anything.
+The last 20 names that failed their check are listed, the newest first, with the zone, the reason and the time. There is one such list for clients inside and one for clients outside, so a client outside can't push what failed inside out of it. Nothing reads the lists to decide anything.
 
 A referral for a zone higher up that was forged and kept fails the zones below it. Before a zone is blamed, the kept referral its lookup rests on is dropped, with the referrals that came from its servers, and the zone is asked for once more from above it. This happens at most once in each time a zone rests as bad. Where the referrals of two zones above one another were forged, one lookup drops one of them and fails, and a later one gets through once the zone's rest is over: 5 seconds the first time. An isolated lookup changes nothing that is kept, so it doesn't ask again; the next ordinary lookup does.

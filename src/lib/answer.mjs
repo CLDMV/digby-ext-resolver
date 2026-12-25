@@ -310,15 +310,21 @@ function denialOf(message, name, zone) {
  *   a chain (where.mjs); without it a question with a route fails. `hidden(name, options)`: may this name not go out, nor be given to
  *   this client? Without it nothing is hidden. `minimise` is the setting.
  *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
- *   "off". `clock` dates the list of names that failed
- * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) & { bogus: () => object[] }}
+ *   "off". `clock` dates the lists of names that failed
+ * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) &
+ *   { bogus: (side?: { lan?: boolean }) => object[] }}
  */
 export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on" }) {
 	const mode = trust === undefined ? "off" : validation;
-	/** `{ name, zone, reason, at }`, the newest first. Nothing reads it to decide anything. */
-	const failed = [];
+	/**
+	 * `{ name, zone, reason, at }`, the newest first, one list for each side: a client outside can't push out what failed inside.
+	 * Nothing reads them to decide anything.
+	 */
+	const lists = { inside: [], outside: [] };
+	const listOf = (lan) => (lan === true ? lists.inside : lists.outside);
 
-	function noted(name, { zone, reason }) {
+	function noted(lan, name, { zone, reason }) {
+		const failed = listOf(lan);
 		const at = failed.findIndex((each) => each.name === name && each.reason === reason);
 		if (at !== -1) failed.splice(at, 1);
 		failed.unshift(Object.freeze({ name, zone, reason, at: clock.wall() }));
@@ -499,7 +505,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 					if (error.aborted || (error.code === "limit" && mode !== "permissive")) throw error;
 				}
 			}
-			if (!options.isolated) noted(fold(question.name), part.bogus);
+			if (!options.isolated) noted(options.lan, fold(question.name), part.bogus);
 			const { reason, zone } = part.bogus;
 			if (mode !== "permissive") throw rejection("bogus", "a check failed", { reason, zone });
 			// The first reply: what the client would have got without checking, and the second may have come from a worse server.
@@ -614,7 +620,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			throw failure(question, cause);
 		}
 	}
-	/** The names whose checks failed, the newest first. */
-	resolve.bogus = () => Object.freeze([...failed]);
+	/** The names whose checks failed for one side, the newest first: inside unless `lan: false` asks for outside. */
+	resolve.bogus = ({ lan = true } = {}) => Object.freeze([...listOf(lan)]);
 	return resolve;
 }
