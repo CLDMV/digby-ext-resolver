@@ -28,6 +28,13 @@ One thing stays open: a private signed zone that loses its signatures counts as 
 
 Looking up a name server's address is never checked, also in a zone of ours.
 
+### When a server is down
+
+A missing reply proves nothing. A question for a DS or for keys that gets no answer ends the lookup with that failure, such as a timeout: the zone is not taken as unsigned, it is not bogus, and it doesn't rest.
+
+- **A server of our own zone:** while it is down it is passed over, or, when all of the zone are down, waited for only briefly (`asking.md`). A lookup that needs it fails soon.
+- **The public DNS is out of reach:** a zone under **public** needs its DS from outside, so it can be checked only while what was fetched is still kept. A zone under **signed** goes on as before for an unsigned reply when nothing is known of it, and needs no public server while its keys are kept and hold. A signed reply without kept keys needs the DS, from what is still kept for the route or else from outside, and the lookup fails when nobody answers.
+
 ## What is remembered, and for how long
 
 - A zone's keys: as long as the lowest of the set's lifetime, its signature's, and the DS set they rest on.

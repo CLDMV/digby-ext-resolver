@@ -12,7 +12,7 @@ For the servers of a zone:
 
 - Servers that haven't been asked for this question come first.
 - IPv4 and IPv6 are watched separately, by the replies of servers on the internet only. The one that works is used; while neither is known, IPv4 goes first.
-- A server that stayed silent during this lookup, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
+- A server that stayed silent during this lookup, that is down, or that said it can't serve the zone comes last (one you entered that is down is passed over, see below). It is still asked when the others fail.
 - Among the rest, 95 times in 100 one of those within 100 ms of the fastest is taken, otherwise one of the slower ones, so that each gets measured again now and then. A server never measured counts as 200 ms.
 
 Lookups that want the same thing from the same server at the same moment share one packet and its reply, if they are for clients on the same side and nothing about the question differs; each keeps its own limits and its own time, and one that waited less than it would have alone holds nothing against the server and doesn't count that as one of its tries. Lookups that may leave no trace, and the resolver's own checks of a server, those of the root servers included, always ask for themselves. Its questions about the root's keys may share like any other. A shared reply is checked once for signs that somebody else made it, and one that has them counts for none of the lookups. Questions about different zones don't share.
@@ -31,7 +31,9 @@ Every question goes out from a new port with a new number. Questions to name ser
 
 ## What happens when a server is down
 
-This applies to servers on the internet. Forwarders and the servers of forward and stub zones are never noted as down or broken: each question to them waits its time. A check of their own, to notice a dead one, is not built yet.
+Servers on the internet are judged by what clients' questions show. The servers you entered, for forward zones, stub zones and delegations, are not: whether one is down is found by Digby's own check alone, so a domain that can't be resolved never takes your only forwarder out of use.
+
+### A server on the internet
 
 | What the resolver sees | What it does |
 |---|---|
@@ -44,9 +46,20 @@ A server that answers is never left out, whatever it answers.
 
 After an outage of more than 10 seconds, the first good reply from a server on the internet clears what was noted about public servers during it.
 
+### A server you entered
+
+A client's question that stays silent counts against nothing by itself: it only makes the check run. When a server counts as down, and how soon, is told in `routes.md`. While it is down:
+
+- it is passed over while another server of the same list isn't down;
+- when all are down, each is asked once and waited for 200 milliseconds;
+- once a minute a client's question also goes to it, and nobody waits for that reply;
+- the first packet from it, for whomever, brings it up again.
+
+Such a server is never put aside for refusing or failing, and its zone never fails at once: there is nothing to rest.
+
 ## What is remembered
 
-Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
+Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. What the checks of your own servers showed is held apart, for both sides together, and goes after a day without use. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
 
 A lookup that may leave no trace reads this and changes nothing.
 
