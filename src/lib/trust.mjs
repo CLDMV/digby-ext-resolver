@@ -269,6 +269,26 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		work.cuts.delete(zone);
 	}
 
+	/** Is this cut one that was kept from before this call? The root's servers have none. */
+	const before = (work, entry) => Boolean(entry) && !work.fresh.has(entry);
+
+	/**
+	 * The kept cuts that the walks for a zone's DS and keys started at go: one forged referral higher up fails the zones below it too.
+	 * Only those of walks that stayed among public servers are noted (`ask`).
+	 */
+	function dropStarts(work, how, zone) {
+		const id = idOf(zone, how);
+		for (const start of work.starts) {
+			if (start.id !== id) continue;
+			handle(work, how).drop("cut", start.entry.key, { origin: start.entry.origin });
+			work.cuts.delete(start.zone);
+			work.starts.delete(start);
+		}
+	}
+
+	/** Did a walk for this zone start at such a cut? */
+	const startedKept = (work, how, zone) => [...work.starts].some((start) => start.id === idOf(zone, how));
+
 	/** Everything the memory and this call hold about a zone's keys. From now on the memory isn't read for it. */
 	function forget(work, how, zone) {
 		const name = fold(zone);
@@ -311,13 +331,19 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			if (kept !== null) return kept;
 		}
 		let state = await chain(work, how, name);
-		if (isOwn(state, name) && state.rest && !work.renewed.has(id)) {
+		/** Would the zone rest for this? Only then does the cut a walk started at go: so at most once in each rest. */
+		const blamed = () => isOwn(state, name) && FAULTS[state.fault].bad;
+		if (isOwn(state, name) && !work.renewed.has(id) && (state.rest || (blamed() && startedKept(work, how, name)))) {
+			if (blamed()) dropStarts(work, how, name);
 			forget(work, how, name);
 			state = await chain(work, how, name);
 		}
 		if (isOwn(state, name)) {
 			dropCut(work, how, name);
-			if (FAULTS[state.fault].bad) noteBad(work, how, name);
+			if (blamed()) {
+				dropStarts(work, how, name);
+				noteBad(work, how, name);
+			}
 		}
 		return state;
 	}
@@ -336,7 +362,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const found = await dnskey(work, how, name);
 		live(work);
 		const [first] = found.cuts ?? [];
-		const old = Boolean(first?.entry) && same(first.zone, name) && !work.fresh.has(first.entry);
+		const old = before(work, first?.entry) && same(first.zone, name);
 		const mem = said.mem || old;
 		const origin = origins.below(found.origin, said.origin) ? found.origin : "none";
 		work.filing.set(name, { origin: found.origin, above: said.origin, said: found.said, under: found.entry });
@@ -374,6 +400,11 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const found = await walk.find(work.call, { name, type, start: how.start, apart: how.apart });
 		live(work);
 		absorb(work, found);
+		// A route's zones are never walked here, and what a server of ours had a part in is not public: neither is fetched past it.
+		const [first] = found.cuts ?? [];
+		if (found.origin === "public" && before(work, first?.entry) && first.entry.origin === "public") {
+			work.starts.add({ id: idOf(name, how), zone: fold(first.zone), entry: first.entry });
+		}
 		return found;
 	}
 
@@ -381,7 +412,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	function absorb(work, found) {
 		for (const [i, cut] of (found.cuts ?? []).entries()) {
 			if (i > 0 && cut.entry) work.fresh.add(cut.entry);
-			const old = i === 0 && Boolean(cut.entry) && !work.fresh.has(cut.entry);
+			const old = i === 0 && before(work, cut.entry);
 			work.cuts.set(fold(cut.zone), { ...cut, limit: i > 0 ? found.cuts[i - 1].zone : ".", old });
 		}
 	}
@@ -716,6 +747,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 				dnskeys: new Map(),
 				renewed: new Set(),
 				cuts: new Map(),
+				starts: new Set(),
 				fresh: new WeakSet(),
 				proofs: new WeakMap(),
 				filing: new Map(),
@@ -736,6 +768,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			work.call.signal?.removeEventListener("abort", work.leave);
 			work.leave();
 			for (const map of [work.zones, work.parents, work.dnskeys, work.cuts, work.filing, work.by]) map.clear();
+			work.starts.clear();
 			work.call = work.denial = work.leave = null;
 		},
 
