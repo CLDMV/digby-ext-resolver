@@ -171,7 +171,8 @@ function step(index, name, type) {
 		return { cname, signatures: sent?.signatures ?? [], dnames: all(above), alias: sent, dname: above, made };
 	}
 
-	const asked = type === types.ANY ? held : held.filter((set) => set.type === type);
+	// A signature that covers nothing here is a set of its own (sets.mjs), and under ANY it is no record of the name.
+	const asked = type === types.ANY ? held.filter((set) => set.type !== types.RRSIG) : held.filter((set) => set.type === type);
 	if (!asked.every(single)) return null;
 	// A signature lies with the set it covers, so those that are asked for are in several places.
 	const end =
@@ -414,9 +415,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			if (type === types.ANY && found.length > limits.check.set) throw rejection("limit", "too many types to check");
 			const part = { end: [], proofs: [], checks: [] };
 			for (const set of found) {
-				// Signatures aren't signed: there is nothing to check. Under ANY one that covers nothing here is left out.
+				// Signatures aren't signed: there is nothing to check.
 				if (set.type === types.RRSIG) {
-					if (type !== types.RRSIG) continue;
 					part.end.push(...set.records);
 					part.checks.push(UNCHECKED);
 					continue;

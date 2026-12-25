@@ -25,7 +25,7 @@ import { lines, optionsFor, stopper, ttls } from "./helpers/answering.mjs";
 import { asked, came, ended, signedWorld, spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { direct } from "./helpers/anchors.mjs";
 import { wire } from "./helpers/codec.mjs";
-import { REAL, EXAMPLE, SUB, chain, delegate, type, wrong } from "./helpers/trusting.mjs";
+import { REAL, EXAMPLE, SUB, chain, delegate, signs, type, wrong } from "./helpers/trusting.mjs";
 
 const EXAMPLE_ZONE = "example.com.";
 const SUB_ZONE = "sub.example.com.";
@@ -53,6 +53,26 @@ const changing = (name, kind, edit, when = () => true) => ({
 });
 const answers = (edit) => (message) => ({ ...message, answers: edit(message.answers) });
 const badA = answers((records) => spoilt(records, type.A, WWW));
+const ANY = 255;
+/** A signature over MX records, which the replies it is put into don't have. */
+const stray = (name) => ({
+	name,
+	type: type.RRSIG,
+	class: 1,
+	ttl: 300,
+	data: {
+		typeCovered: 15,
+		algorithm: 13,
+		labels: name.split(".").length - 1,
+		originalTtl: 300,
+		expiration: REAL + 3_600,
+		inception: REAL - 3_600,
+		keyTag: 1,
+		signerName: SUB_ZONE,
+		signature: new Uint8Array(64)
+	}
+});
+const onlyStray = changing(WWW, ANY, (message) => ({ ...message, rcode: 0, answers: [stray(WWW)], authorities: [] }));
 const bareA = answers(unsigned);
 
 /** The sub zone on two servers. */
@@ -229,8 +249,43 @@ describe("a chain with one set that doesn't hold", () => {
 			`DS 1 13 2 ${"ab".repeat(32)}`
 		].slice(0, count);
 		const zone = records.map((line) => `many ${line}`).join("\n");
-		const where = await world({}, { more: { [EXAMPLE_ZONE]: zone } });
-		expect(came(await where.ask("many.example.com.", { type: "ANY" }))).toEqual(expected);
+		const many = "many.example.com.";
+		const beside = changing(many, ANY, answers((list) => [...list, stray(many)]));
+		const where = await world(beside, { more: { [EXAMPLE_ZONE]: zone } });
+		expect(came(await where.ask(many, { type: "ANY" }))).toEqual(expected);
+	});
+});
+
+describe("a signature that covers nothing in the reply", () => {
+	it("alone, from a signed zone, is refused like a reply without records, after the second try", async () => {
+		const where = await world(onlyStray);
+		expect(came(await where.ask(WWW, { type: "ANY" }))).toEqual(["bogus", "missing"]);
+		expect(times(where, WWW, "ANY", [SUB])).toBe(2);
+	});
+
+	it("alone, from a zone that isn't signed, is no data", async () => {
+		const where = await world(onlyStray, { sign: { [SUB_ZONE]: null } });
+		const out = await where.ask(WWW, { type: "ANY", wanted: true });
+		expect([came(out), out.value.answers, out.value.authorities]).toEqual([[0, false], [], []]);
+	});
+
+	it("isn't handed out under ANY when nothing is checked", async () => {
+		const where = await world(changing(WWW, ANY, answers((list) => [...list, stray(WWW)])));
+		const out = await where.ask(WWW, { type: "ANY", wanted: true, unchecked: true });
+		expect(lines(out.value.answers)).toEqual([`${WWW} A 203.0.113.82`, `${WWW} RRSIG A`]);
+	});
+
+	it("is handed out to a question for RRSIG, not authenticated", async () => {
+		let where;
+		const forged = (message) => ({
+			...message,
+			rcode: 0,
+			answers: where.tree.signed(SUB_ZONE).filter((each) => signs(each, type.A, WWW)),
+			authorities: []
+		});
+		where = await world(changing(WWW, type.RRSIG, forged));
+		const out = await where.ask(WWW, { type: "RRSIG" });
+		expect([came(out), lines(out.value.answers)]).toEqual([[0, false], [`${WWW} RRSIG A`]]);
 	});
 });
 
