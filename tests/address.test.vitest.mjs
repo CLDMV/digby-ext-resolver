@@ -484,4 +484,29 @@ describe("lookups", () => {
 		expect((await look(world, "www.example.net.", { deadline: world.clock.now() + 60_000 })).error?.code).toBe("timeout");
 		expect(kept(world, "failed")).toHaveLength(1);
 	});
+
+	it("counts nothing against a cut when the servers of a zone below it kept a name server from being found", async () => {
+		const net = "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.sub.example.net.";
+		const world = createWorld({
+			...basic(),
+			"net.": { at: NET, zone: net },
+			"example.net.": { at: "203.0.113.66", zone: "sub NS ns1.sub.example.net.\nns1.sub A 203.0.113.67" },
+			"sub.example.net.": { at: "203.0.113.67", zone: "www A 203.0.113.80" }
+		});
+		expect(answered(await look(world, "www.sub.example.net."))).toEqual(["203.0.113.80"]);
+		for (const address of ["203.0.113.66", "203.0.113.67"]) world.exchange.silent(address);
+		for (const name of ["www.example.net.", "ftp.example.net."]) {
+			expect((await look(world, name, { deadline: world.clock.now() + 60_000 })).error?.code).toBe("timeout");
+		}
+		expect(to(world, "203.0.113.67").some((line) => line.includes(" ns.sub.example.net. "))).toBe(true);
+		const failed = world.store.entries().filter((entry) => entry.kind === "failed");
+		expect(failed.filter((entry) => entry.key === wire.domain.key("example.net."))).toEqual([]);
+	});
+
+	it("looks a host up whose glue has only addresses of a family that this call can't count on", async () => {
+		const net = "example.net. NS ns.other.net.\nns.other.net. AAAA 2001:db8::5\nother.net. NS ns1.other.net.\nns1.other.net. A 203.0.113.7";
+		const world = createWorld({ ...basic(), "net.": { at: NET, zone: net }, "other.net.": { at: HOSTS, zone: `ns A ${EXAMPLE}` } });
+		expect(answered(await look(world, "www.example.net.", { ipv6: "off" }))).toEqual(["203.0.113.80"]);
+		expect(to(world, "2001:db8::5")).toEqual([]);
+	});
 });

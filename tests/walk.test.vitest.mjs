@@ -324,6 +324,25 @@ describe("the root", () => {
 			expect((await look(world, "www.example.net.")).error?.code).toBe(code);
 		}
 	});
+
+	it("shows no further name to anybody once somebody else answers in their place, but a route's servers", async () => {
+		// Noticed on the way: the whole name doesn't follow the shortened one.
+		const during = createWorld(basic());
+		during.exchange.udp.answer(ROOT, (query) => {
+			during.rootState.intercepted = true;
+			return respond(query, { rcode: 5, aa: false });
+		});
+		expect((await look(during, "www.example.net.")).error?.code).toBe("unready");
+		expect(asked(during)).toEqual([`${ROOT} net. A`]);
+		// With a cut that is kept.
+		const later = createWorld({ ...basic(), "corp.example.": { at: "10.0.10.53", zone: "www A 10.0.10.80" } });
+		await look(later, "www.example.net.");
+		later.rootState.intercepted = true;
+		const before = asked(later).length;
+		expect((await look(later, "ftp.example.net.")).error?.code).toBe("unready");
+		expect(asked(later)).toHaveLength(before);
+		expect(answered(await look(later, "www.corp.example.", { start: route("10.0.10.53", "corp.example.") }))).toEqual(["10.0.10.80"]);
+	});
 });
 
 describe("limits", () => {
@@ -553,13 +572,20 @@ describe("made-up trees", () => {
 				const enough = tree.living && tree.has.loop * 3 + tree.has.glueless <= 12;
 				expect(enough, `${label}: ${out.error.message}`).toBe(false);
 			}
+			// A second name of the same zone. A cut rests only when every server it has is dead.
+			await look(world, `other.${tree.name.slice(tree.name.indexOf(".") + 1)}`, { deadline: world.clock.now() + 60_000 });
+			for (const entry of world.store.entries().filter((each) => each.kind === "failed" && each.value.pause > 0)) {
+				const zone = Object.keys(tree.zones).find((each) => wire.domain.key(each) === entry.key);
+				expect([tree.zones[zone].at].flat().every((address) => tree.drop.includes(address)), `${label}: ${zone} rests`).toBe(true);
+				note("rests");
+			}
 			note(out.error?.code ?? (tree.missing ? "nxdomain" : "answer"));
 			note(`depth ${tree.depth}`);
 			note(tree.living ? "one living server each" : "a cut without one");
 			for (const [what, count] of Object.entries(tree.has)) if (count > 0) note(what);
 		}
 		console.log(`made-up trees, seeds 1 to 300: ${JSON.stringify(seen)}`);
-		for (const what of ["answer", "nxdomain", "address", "dead", "lame", "glueless", "loop", "depth 5", "one living server each"]) {
+		for (const what of ["answer", "nxdomain", "address", "dead", "lame", "glueless", "loop", "depth 5", "one living server each", "rests"]) {
 			expect(seen[what] ?? 0, what).toBeGreaterThan(0);
 		}
 	});

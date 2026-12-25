@@ -22,7 +22,11 @@
  * depth and number, and ask.mjs limits the exchanges and the time.
  *
  * Each walk has a node: the one `find` started, or a lookup of a name server's address. `needs` are the lookups it waits for, `ours`
- * says that `address` said something on its way, `gave` that name servers were left unasked or a lookup got no answer, `why` what stopped that lookup.
+ * says that `address` said something on its way.
+ *
+ * A lookup of a name server ends in one of three ways: with addresses, with "it has none", or stopped, before it knew. Only what it
+ * ended with counts for the cut that needs it, not what happened on its way. A stop is `{ why, at }`: the error when the code is one to
+ * hand on (`busy`, `timeout`), and the key of the cut whose servers stayed silent, null when it was anything else.
  */
 
 import { barred, redirects, rejection } from "./ask.mjs";
@@ -31,7 +35,7 @@ import { negative } from "./life.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { sets } from "./sets.mjs";
-import { isForwarder } from "./servers.mjs";
+import { isForwarder, LAST } from "./servers.mjs";
 
 /** The failures that say something about the servers asked, not about this call or this host. */
 const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
@@ -44,7 +48,15 @@ function alive(state) {
 	if (state.ended) throw rejection("timeout", "the call was aborted", { aborted: true });
 }
 
-const node = () => ({ needs: new Set(), ours: false, gave: false, why: null, result: null });
+/** The stop of a host that was never asked for: a limit, or a circle. */
+const UNASKED = Object.freeze({ why: null, at: null });
+/** Several stops as one, null for none. A cut is named only when it is the same for all. */
+const joined = (stops) =>
+	stops.length === 0
+		? null
+		: { why: stops.find((stop) => stop.why !== null)?.why ?? null, at: stops.every((stop) => stop.at === stops[0].at) ? stops[0].at : null };
+
+const node = () => ({ needs: new Set(), ours: false, result: null });
 /** Is `wanted` the lookup `from`, or one it waits for? Waiting for `from` would then never end. Nothing ever closes such a circle. */
 const waitsFor = (from, wanted) => from === wanted || [...from.needs].some((next) => waitsFor(next, wanted));
 
@@ -70,6 +82,15 @@ export function shown(name, known, step) {
 
 /** What a fact from one cut rests on: the cut and every server it has, silent ones included. */
 const originOf = (visit) => origins.fact(visit.origin, ...visit.servers.map((server) => server.origin));
+
+/** `address` said something: what this cut's servers do counts for this call only, and so does what the walk finds. */
+function claimed(visit, self) {
+	visit.origin = "none";
+	self.ours = true;
+}
+
+/** The cut a visit is about, in a call. */
+const keyOf = (cut) => JSON.stringify([cut.origin, wire().domain.key(cut.zone)]);
 
 const serverOf = (address, origin, from) => ({ address, port: 53, origin, route: null, from });
 /** A server whose address came from a server of origin none is what names its own names (design 7.1). */
@@ -102,9 +123,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			}
 			if (given !== null) {
 				// It depends on one of our own entries: a failure counts only where it would count for everybody.
+				claimed(visit, self);
 				const origin = origins.server(cut.origin, given, cut.origin);
-				visit.origin = origin;
-				self.ours = true;
 				// A route's way is R6's: until then such a host is left out.
 				for (const address of given.addresses ?? []) visit.servers.push(serverOf(address, origin, { kind: "server", name: host }));
 				return;
@@ -113,19 +133,22 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		}
 		const add = (address, found) => visit.servers.push(named(address, cut.origin, found, host, from));
 
+		/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
+		const familyOf = (address) => (address.includes(":") ? 6 : 4);
+		const counts = (address) => !barred(call, { address }) && call.ranks[familyOf(address)] < LAST;
+
 		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
-		if (glue.length > 0) {
-			for (const each of glue) add(each.address, each.origin);
-			return;
-		}
+		for (const each of glue) add(each.address, each.origin);
+		let found = glue.some((each) => counts(each.address));
+		if (found) return;
 
 		// For a name at or below a route's zone only what that route said counts.
 		let wanted = ["public"];
 		if (start !== null) wanted = domain.within(host, start.zone) ? [start.origin] : [start.origin, "public"];
 		const families = call.ipv6 === "off" ? [4] : [4, 6].sort((a, b) => call.ranks[a] - call.ranks[b]);
 		const unknown = [];
-		let found = false;
 		for (const family of families) {
+			if (glue.some((each) => familyOf(each.address) === family)) continue;
 			const kept = cuts.address.find(half, host, family, { address: state.question, origins: wanted });
 			if (kept === null) {
 				unknown.push(family);
@@ -133,7 +156,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			}
 			for (const address of kept.addresses) add(address, kept.origin);
 			visit.said.push(...kept.entry.said);
-			if (kept.addresses.length > 0) found = true;
+			if (kept.addresses.some(counts)) found = true;
 		}
 		if (!found && unknown.length > 0) visit.pending.push({ host, from, families: unknown });
 	}
@@ -150,18 +173,19 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	/**
 	 * The lookups of one cut: a few at once, each only when asked for. The first host that yields an address goes back at once, the
 	 * others go on and are there for the next time. A host that is being looked up already isn't looked up again: it is waited for,
-	 * unless that would be waiting for this walk itself. At the end it says null, or false when servers may be missing through no
-	 * fault of the cut's: a host was left out, or `address` said something on a way.
+	 * unless that would be waiting for this walk itself. At the end `ended` says what it came to.
 	 * @returns {() => Promise<object[] | null | false>}
 	 */
 	function further(state, half, cut, visit, depth, self) {
 		const running = new Set();
 		const found = [];
-		// The hosts of this cut that the call has looked up, however often it comes to it. One of them may be looked up again.
-		const key = JSON.stringify([cut.origin, wire().domain.key(cut.zone)]);
-		const tally = state.cuts.get(key) ?? { hosts: new Set(), why: null };
+		// The hosts of this cut that the call has looked up, however often it comes to it, and what stopped the last lookup of each.
+		// One of them may be looked up again.
+		const key = keyOf(cut);
+		const tally = state.cuts.get(key) ?? { hosts: new Set(), stops: new Map() };
 		state.cuts.set(key, tally);
-		let skipped = false;
+		/** The hosts this visit has no address for by itself. */
+		const wanted = new Set(visit.pending.map((each) => each.host));
 		let broken = null;
 		const room = (host) =>
 			depth < limits.lookup.depth &&
@@ -187,29 +211,21 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		/** Take what a lookup gives, as this cut's servers. */
 		function wait(child, { host, from }) {
 			self.needs.add(child);
-			/** What holds for its way holds for this one. */
 			const learn = () => {
-				if (child.ours) {
-					visit.origin = "none";
-					self.ours = true;
-				}
-				// A host at or below the cut is found through the cut's own servers: when their silence stopped its lookup, that says
-				// nothing for them, and the cut can still rest.
-				const within = child.why?.code === "timeout" && wire().domain.within(host, cut.zone);
-				if (child.gave && !within) skipped = self.gave = true;
-				tally.why ??= child.why;
+				if (child.ours) claimed(visit, self);
 			};
 			const job = child.result
 				.then(
 					(out) => {
 						learn();
-						if (out === null) return;
-						visit.said.push(...out.said);
+						tally.stops.set(host, out.stop);
+						if (out.addresses.length > 0) visit.said.push(...out.said);
 						for (const address of out.addresses) found.push(named(address, cut.origin, out.found, host, from));
 					},
+					// What ends the call: every other end is a result.
 					(err) => {
 						learn();
-						if (!unanswered(err)) broken ??= err;
+						broken ??= err;
 					}
 				)
 				.finally(() => {
@@ -224,6 +240,23 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			const other = state.looking.get(host);
 			return other !== undefined && other.depth <= depth + 1 ? other : undefined;
 		};
+
+		/**
+		 * Every lookup is over and there is no further server. May one be missing, and through whose fault? Decided here only.
+		 * @returns {null | false} null: the cut has no other server that could be found, or only through its own silent ones, so the
+		 *   question can count against it. false: one may be missing. Without any server to ask it throws what stopped the lookups:
+		 *   that isn't a zone without an address
+		 */
+		function ended() {
+			if (broken !== null) throw broken;
+			for (const { host } of visit.pending) if (!tally.stops.get(host)) tally.stops.set(host, UNASKED);
+			const stop = joined([...tally.stops].filter(([host, each]) => wanted.has(host) && each !== null).map(([, each]) => each));
+			if (stop !== null && stop.why !== null && visit.servers.every((server) => barred(state.call, server))) {
+				throw rejection(stop.why.code, `the name servers of ${cut.zone} could not be looked up`, { at: stop.at });
+			}
+			// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
+			return (stop !== null && stop.at !== key) || visit.origin === "none" ? false : null;
+		}
 
 		return async function more() {
 			for (;;) {
@@ -240,48 +273,42 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					const [next] = visit.pending.splice(at, 1);
 					const other = shared(next.host);
 					// Two cuts that need each other's hosts end here.
-					if (other !== undefined && waitsFor(other, self)) skipped = self.gave = true;
+					if (other !== undefined && waitsFor(other, self)) tally.stops.set(next.host, UNASKED);
 					else wait(other ?? begin(next), next);
 				}
 				if (running.size > 0) await Promise.race(running);
-				else if (found.length === 0) {
-					if (broken !== null) throw broken;
-					if (visit.pending.length > 0) skipped = self.gave = true;
-					// Without a server to ask, what stopped a lookup is what stopped the cut: that isn't a zone without an address.
-					if (tally.why !== null && visit.servers.every((server) => barred(state.call, server))) throw tally.why;
-					// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
-					return skipped || visit.origin === "none" ? false : null;
-				}
+				else if (found.length === 0) return ended();
 			}
 		};
 	}
 
 	/**
 	 * The addresses of one host, asked of the servers that have them: one family first, the other only when that gave nothing.
-	 * @returns {Promise<{ addresses: string[], found: string, said: object[] } | null>} null when there is none
+	 * @returns {Promise<{ addresses: string[], found?: string, said?: object[], stop: object | null }>} no address and no stop: it has
+	 *   none. An address and a stop: the other family got no answer
 	 */
 	async function lookup(state, half, cut, { host, from, families }, self, depth) {
 		const { domain, constants } = wire();
 		const types = constants.type();
 		const IN = constants.class().IN;
-		let missed = false;
+		/** What stopped a family. It says nothing about the host: it may well have that address. */
+		const stops = [];
 		for (const family of families) {
 			const type = family === 4 ? types.A : types.AAAA;
 			let out;
 			try {
 				out = await walk(state, { name: host, type }, depth, self);
 			} catch (err) {
-				// No answer says nothing about the host: it may well have this address, so servers may be missing. What the other
-				// family gives isn't kept then, or this one would never be asked for again.
-				self.gave = missed = true;
-				if (err.code === "busy" || err.code === "timeout") self.why ??= err;
 				if (!passed(err)) throw err;
+				stops.push({ why: err.code === "busy" || err.code === "timeout" ? err : null, at: err.at ?? null });
 				continue;
 			}
 			const { answers, authorities } = out.reply.message;
 			const own = answers.filter((record) => record.class === IN && domain.equal(record.name, host));
 			// A name server's name is never an alias (RFC 2181 10.3).
-			if (own.some((record) => record.type === types.CNAME) || answers.some((record) => redirects(record, host))) return null;
+			if (own.some((record) => record.type === types.CNAME) || answers.some((record) => redirects(record, host))) {
+				return { addresses: [], stop: null };
+			}
 
 			const said = [{ host, from }, ...out.said];
 			// Whatever the last server was: with `address` on the way it holds for this call only.
@@ -302,10 +329,11 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				.filter((address) => ranges.follow(address, { by: out.server.address, lan: state.call.lan }))
 				.slice(0, limits.lookup.addresses);
 			if (addresses.length === 0) continue;
-			if (!missed) keep(addresses, set.ttl);
-			return { addresses, found, said };
+			// Not kept when the other family got no answer, or that one would never be asked for again.
+			if (stops.length === 0) keep(addresses, set.ttl);
+			return { addresses, found, said, stop: joined(stops) };
 		}
-		return null;
+		return { addresses: [], stop: joined(stops) };
 	}
 
 	/** The cut a referral leads to, kept when it may be. */
@@ -346,6 +374,14 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			cut = { zone: start.zone, list: start.list, from: start.from, origin: start.origin, entry: undefined, whole: false };
 		} else cut = { ...(await root.ready(call)), origin: "public", entry: undefined };
 
+		/**
+		 * While somebody else answers in place of the root servers no name goes out to the public DNS (design 5.1): it would be shown to
+		 * whoever that is. Asked before every question, so also for a kept cut and before the whole name follows a shortened one.
+		 */
+		const genuine = () => {
+			if (start === null && root.status().intercepted) throw rejection("unready", "somebody else answers in place of the root servers");
+		};
+
 		// A forwarder is asked for the whole name.
 		const plain = !state.minimise || (start !== null && start.list.some(isForwarder));
 		const allowed = limits.call.steps + count;
@@ -356,6 +392,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 		for (let steps = 1; ; steps++) {
 			alive(state);
+			genuine();
 			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`, { steps: true });
 			if (visit === null) {
 				visit = open(state, half, cut, start, depth, self);
@@ -380,15 +417,15 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				});
 			} catch (err) {
 				if (!unanswered(err)) throw err;
+				genuine();
+				// Whose silence it was, for whoever needs this name. One that comes from a lookup has it already.
+				if (err.at === undefined) err.at = err.code === "timeout" ? keyOf(cut) : null;
 				// A shortened name that fails: the whole name, at the same cut, at once.
 				if (short) {
 					visit.full = true;
 					// One that never left says nothing about the servers.
 					visit.failed = err.unsent !== true;
 					continue;
-				}
-				if (cut.zone === "." && root.status().intercepted) {
-					throw rejection("unready", "somebody else answers in place of the root servers");
 				}
 				throw err;
 			}

@@ -50,6 +50,9 @@ const doubled = (pause, { first, most }) => (pause ? Math.min(2 * pause, most) :
 /** Is EDNS switched off for the server whose entry this is, at `now`? */
 const ednsOff = (held, now) => held.edns > now;
 
+/** The rank of a family that is absent or rests: its addresses are asked last, and no call counts on them. */
+export const LAST = 3;
+
 /** Does this address of the machine's own show that the family is there? */
 function shows(address) {
 	const bare = address.split("%")[0].toLowerCase();
@@ -176,7 +179,7 @@ export function createServers({ clock, random, store, probe }) {
 					if (each.present && each.state === "works") return 0;
 					// While neither is known, IPv4 goes first.
 					if (each.present && each.state === "unknown") return number === 4 ? 1 : 2;
-					return 3;
+					return LAST;
 				};
 				return { 4: rank(4), 6: rank(6) };
 			},
