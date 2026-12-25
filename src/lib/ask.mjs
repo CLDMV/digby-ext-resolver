@@ -19,7 +19,8 @@
  * Nothing leaves without `may`, which is asked right before every single exchange with the question that then goes out. There is
  * no second way to the network in here. Its `"loop"` says that the server is Digby itself.
  *
- * `watch` (watch.mjs) hears what becomes of the questions to configured servers.
+ * `watch` (watch.mjs) hears what becomes of the questions to configured servers, and `back` (back.mjs) every exchange that starts, so
+ * that one which comes back to us ends.
  */
 
 import { wire } from "./codec.mjs";
@@ -140,9 +141,9 @@ function classify(message, question, zone, server) {
 
 /**
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
- *   server: only `true` is yes, `"loop"` that the server is ourselves. None of the three may be left out. `watch` may be.
+ *   server: only `true` is yes, `"loop"` that the server is ourselves. None of the three may be left out. `watch` and `back` may be.
  */
-export function createAsk({ exchange, clock, random, servers, may, watch }) {
+export function createAsk({ exchange, clock, random, servers, may, watch, back }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
@@ -244,14 +245,37 @@ export function createAsk({ exchange, clock, random, servers, may, watch }) {
 			};
 		}
 
+		// Told to `back` before the packet goes, which may send a test name first. It can end the exchange.
+		let looped = false;
+		let over = null;
+		let ending = signal;
+		if (back !== undefined) {
+			const loop = new AbortController();
+			over = back.sent(
+				packet,
+				server,
+				() => {
+					looped = true;
+					loop.abort();
+				},
+				call
+			);
+			ending = signal === null ? loop.signal : AbortSignal.any([signal, loop.signal]);
+		}
+		const toward = { why: "loop", mismatched: 0, caseSeen: false };
+
 		let reply;
 		let seen = null;
 		try {
-			const pending = send(signal, transport, options, release);
+			const pending = send(ending, transport, options, () => {
+				release();
+				over?.();
+			});
 			// A check and a test name of ours aren't a client's question, and `watch.passed` has seen to a copy.
 			if (own === null && !call.ours && !onInternet(server)) seen = watch?.asked(call, server) ?? null;
 			reply = await pending;
 		} catch (err) {
+			if (looped && !signal?.aborted) return toward;
 			switch (err?.code) {
 				case "timeout":
 					// Its full wait has passed over UDP and no packet came.
@@ -273,6 +297,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch }) {
 			}
 		}
 		if (signal?.aborted) throw aborted();
+		if (looped) return toward;
 		return { data: reply.data, packet, mixed, mismatched: reply.mismatched ?? 0, caseSeen, elapsed: reply.elapsed };
 	}
 

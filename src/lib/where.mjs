@@ -18,6 +18,8 @@
  * Digby itself (`own.has`), where does a walk begin and over which servers of a route (`start`), may this client know this name
  * (`hidden`), and may this name go to this server (`may`, asked before every packet).
  *
+ * A server that is known to ask Digby back (back.mjs) is not sent a question that came from its own address.
+ *
  * The strict side counts: what can't be decided goes nowhere. No message names a rule or an address.
  */
 
@@ -39,6 +41,15 @@ function octetsOf(text) {
 	if (given === null || given.length === 4) return given;
 	const carried = inner(given);
 	return carried?.form === "mapped" ? carried.octets : given;
+}
+
+/**
+ * One form of an address for comparing, as `own.has` compares them.
+ * @returns {string | null} null: it is no address
+ */
+export function addressKey(text) {
+	const octets = octetsOf(text);
+	return octets === null ? null : octets.join(".");
 }
 
 /** A port there is. */
@@ -76,9 +87,10 @@ function quiet(value) {
 
 /**
  * @param {{ ranges: object, question: (call: object) => Function | undefined }} options `ranges` from ranges.mjs. `question` gives
- *   the guarded `address` of a call: `walk.question`
+ *   the guarded `address` of a call: `walk.question`. `marked(address, port)` says whether that server is known to ask Digby back:
+ *   `back.has`
  */
-export function createWhere({ ranges, question }) {
+export function createWhere({ ranges, question, marked = () => false }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
 	let mine = null;
 	/** How often each rule said no, what couldn't be read, and the names `hidden` stopped. */
@@ -87,8 +99,16 @@ export function createWhere({ ranges, question }) {
 	const stoppedNames = [];
 	/** For the `address` of one call: what it said about each name. */
 	const memos = new WeakMap();
+	/** For the `address` of one call: the address its question came from. */
+	const askers = new WeakMap();
 	/** The checks and test names of our own. */
 	const ourCalls = new WeakSet();
+
+	/** Did the question come from the address of this server, which is known to ask us? */
+	function askedBy(server, asker) {
+		const sender = addressKey(asker);
+		return sender !== null && sender === addressKey(server.address) && marked(server.address, server.port) === true;
+	}
 
 	function count(rule, isolated) {
 		if (!isolated) rules[rule]++;
@@ -120,9 +140,15 @@ export function createWhere({ ranges, question }) {
 			mine = next;
 		},
 
+		/** One more address of our own, kept until the next `set`. */
+		add({ address, port = PORT }) {
+			const octets = octetsOf(address);
+			if (mine !== null && octets !== null && isPort(port)) mine.exact.add(`${octets.join(".")} ${port}`);
+		},
+
 		/**
 		 * This call is a check or a test name of ours: it holds nothing of a client's, so `may` doesn't ask who it is for. For
-		 * watch.mjs, right after `begin`, and nobody else.
+		 * watch.mjs and back.mjs, right after `begin`, and nobody else.
 		 */
 		call(call) {
 			ourCalls.add(call);
@@ -232,7 +258,7 @@ export function createWhere({ ranges, question }) {
 	 * anything about the route isn't known, that may be a public server, so only public ones are asked. `takes` says so of a server that
 	 * is found later.
 	 */
-	function begin(name, route, { address, lan, isolated }) {
+	function begin(name, route, { address, lan, isolated, asker = askers.get(address) }) {
 		const origin = origins.route(route.id);
 		const entry = (address, port) => ({ address, port, origin, route: route.kind, from: route });
 		const { parts, bad, whole } = listed(route, entry);
@@ -244,11 +270,12 @@ export function createWhere({ ranges, question }) {
 		const best = all ? Math.min(...servers.map((server) => rank(server, lan) ?? Infinity)) : 0;
 		const takes = (server) => rank(server, lan) === best;
 		const chosen = parts
-			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server)) }))
+			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server) && !askedBy(server, asker)) }))
 			.filter(({ host, servers: its, taken }) => taken.length > 0 || (host !== undefined && its.length === 0))
 			.slice(0, limits.lookup.names);
 		if (chosen.length === 0) {
-			const loop = servers.length > 0 && servers.every((server) => own.has(server));
+			const ours = servers.length > 0 && servers.every((server) => own.has(server));
+			const loop = ours || servers.some((server) => takes(server) && !own.has(server) && askedBy(server, asker));
 			count(loop ? "loop" : "route", isolated);
 			throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
 		}
@@ -276,6 +303,8 @@ export function createWhere({ ranges, question }) {
 			count("unready", isolated);
 			throw rejection("unready", "Digby's own addresses aren't known yet");
 		}
+		// A lookup over a route has no `asker` of its own: it goes by that of the call, which `may` needs too.
+		if (options.asker !== undefined && typeof options.address === "function") askers.set(options.address, options.asker);
 		// Before the walk, or the names above a hidden one would be asked on the way to it.
 		if (hidden(name, options)) throw rejection("address", `${name} may not be asked`);
 		const routed = route !== null && route !== undefined;
@@ -314,7 +343,7 @@ export function createWhere({ ranges, question }) {
 		if (outside && !ours && (address === undefined || concealed(asked.name, address, call.isolated))) return "may";
 		// `start` has seen to this for every other call.
 		if (ours && mine === null) return no("unready");
-		if (own.has(server)) return no("loop");
+		if (own.has(server) || askedBy(server, askers.get(address))) return no("loop");
 		if (server.route !== null && server.route !== undefined) {
 			const zone = server.from?.zone ?? (server.route === "forward" ? "." : null);
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");
