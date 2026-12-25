@@ -117,8 +117,9 @@ function build(made, leaking = false) {
 			"example.org.": { at: ["10.0.10.53", "203.0.113.20"], zone: `www A 203.0.113.81\ny CNAME ${made.orgTarget}` },
 			"priv.example.net.": { at: "203.0.113.21", zone: "www A 203.0.113.83" },
 			...(leaking ? {} : { [CORP]: { at: "203.0.113.53", zone: `${x}\nns1 A 203.0.113.60` } }),
-			// The same zone once more, spelled without its last dot: the private server has other data and one name more.
-			"corp.example.net": {
+			// The same zone once more, its first letter spelled as an escape, so that it is a second key: the private server has
+			// other data and one name more.
+			"\\099orp.example.net.": {
 				at: leaking ? ["203.0.113.53", "10.0.20.53"] : "10.0.20.53",
 				zone: `${made.corpTarget === null ? `x A ${PRIVATE_ONLY[0]}` : x}\nonly A ${PRIVATE_ONLY[1]}\nns1 A 203.0.113.60`
 			},
