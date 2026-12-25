@@ -31,8 +31,9 @@ export const limits = freeze({
 	// One call. Counts; `margin` is in milliseconds; `steps` are on top of the name's labels.
 	// `time` is what a call without a deadline gets, in milliseconds.
 	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50, time: 4_000 },
-	// Finding a name server's address. Counts; `addresses` are for each family.
-	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4 },
+	// Finding a name server's address. Counts; `addresses` are for each family. `listed`: how many entries of a route's list are read
+	// to choose the `names` that are used.
+	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4, listed: 64 },
 	// Counts. Exchanges in flight: `total` in all, `public` to one public address, `route` to one forward or stub address.
 	// `mismatched`: replies turned down in one exchange.
 	exchange: { total: 1500, public: 50, route: 400, mismatched: 3 },
@@ -141,5 +142,12 @@ export const limits = freeze({
 	},
 	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
 	// written when it began that much later than the one stored.
-	time: { root: 3_600, store: 86_400 }
+	time: { root: 3_600, store: 86_400 },
+	// Names that `hidden` stopped, listed in the status. A count.
+	hidden: { list: 20 },
+	// The check of a configured server. Milliseconds; `silent` counts checks in a row and `together` checks at once; `forget` is in
+	// seconds. `again` stands in for `idle` until a check has passed.
+	probe: { wait: 1_500, every: 5_000, silent: 2, idle: 3_600_000, again: 60_000, forget: 86_400, copy: 60_000, together: 16 },
+	// Servers that ask Digby back. Milliseconds; `names` counts test names that are out at once.
+	back: { keep: 7_200_000, every: 3_600_000, again: 60_000, names: 256 }
 });

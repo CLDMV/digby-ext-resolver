@@ -15,6 +15,8 @@ For the servers of a zone:
 - A server that stayed silent during this lookup, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
 - Among the rest, 95 times in 100 one of those within 100 ms of the fastest is taken, otherwise one of the slower ones, so that each gets measured again now and then. A server never measured counts as 200 ms.
 
+Lookups that want the same thing from the same server at the same moment share one packet and its reply, if they are for clients on the same side and nothing about the question differs; each keeps its own limits and its own time, and one that waited less than it would have alone holds nothing against the server and doesn't count that as one of its tries. Lookups that may leave no trace, and the resolver's own checks, always ask for themselves.
+
 ## How long a server is waited for
 
 A forwarder always gets the `timeout` setting (1.5 seconds): the time it takes depends on the name it is asked for. Any other server is waited for by its earlier replies: 800 ms for one never asked, otherwise between 200 ms and the setting. The wait doubles for each time it stays silent during the same lookup. Silence to a shortened name doesn't count towards that. Over TCP the wait is twice as long, again at most the setting, since a connection takes a round trip of its own.

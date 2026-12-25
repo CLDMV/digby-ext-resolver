@@ -34,8 +34,8 @@ import { sets } from "./sets.mjs";
 /** The codes of design 3.4. Anything else is `failed`. */
 const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
 
-/** A name as `stop` and `hidden` get it: folded as the engine folds its names. */
-const fold = (name) => wire().domain.canonical(name).toLowerCase();
+/** A name as `stop`, `hidden` and `address` get it: folded as the engine folds its names. */
+export const fold = (name) => wire().domain.canonical(name).toLowerCase();
 
 /** For CNAME and ANY the records at the name itself are the answer, and nothing is followed. */
 function followed(type) {
@@ -75,8 +75,8 @@ function rcodeOf(denial, reply) {
 const timed = (records, ttl) => records.map((record) => ({ ...record, ttl }));
 
 /** A question that has a route can't be answered where nobody says how to start there. */
-function unrouted(question, options) {
-	if (options.route === null || options.route === undefined) return null;
+function unrouted(name, options) {
+	if (options.route === null || options.route === undefined) return { start: null, apart: false };
 	throw rejection("failed", "there is no way to a route here");
 }
 
@@ -248,7 +248,10 @@ function seenBy(records, { type, wanted }, at) {
 	);
 }
 
-/** The result in the order of design 3.2: the CNAMEs, the DNAMEs that made one, the signatures of the CNAMEs, the end of the chain. */
+/**
+ * The result in the order of design 3.2: the CNAMEs, the DNAMEs that made one, the signatures of the CNAMEs, the end of the chain. Then,
+ * as the last step, the second look at every owner (design 8.3 rule 5): `unseen` is null for a client inside.
+ */
 function shaped(parts, question) {
 	const { domain, constants } = wire();
 	const types = constants.type();
@@ -265,10 +268,17 @@ function shaped(parts, question) {
 		...links.filter((record) => record.type !== types.CNAME),
 		...tail.filter((record) => !redirected(record))
 	];
+	let authorities = seenBy(parts.authorities, question, null);
+	const { unseen } = question;
+	if (unseen !== null) {
+		if (answers.some((record) => unseen(record.name))) throw rejection("address", "the answer has a name that may not be given out");
+		// Every record of such an owner goes, its signatures with it.
+		authorities = authorities.filter((record) => !unseen(record.name));
+	}
 	return Object.freeze({
 		rcode: parts.rcode,
 		answers: Object.freeze(answers),
-		authorities: Object.freeze(seenBy(parts.authorities, question, null)),
+		authorities: Object.freeze(authorities),
 		authenticated: parts.authenticated,
 		next: parts.next
 	});
@@ -296,9 +306,10 @@ function denialOf(message, name, zone) {
 }
 
 /**
- * @param {object} options `walk` from iterate.mjs. `start(question, options)` gives `null` or `walk.find`'s start for each name of a chain;
- *   without it a question with a route fails. `hidden(name, options)`: may this target not go out? Without it nothing is hidden.
- *   `minimise` is the setting. `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
+ * @param {object} options `walk` from iterate.mjs. `start(name, options, from)` gives `walk.find`'s `start` and `apart` for each name of
+ *   a chain (where.mjs); without it a question with a route fails. `hidden(name, options)`: may this name not go out, nor be given to
+ *   this client? Without it nothing is hidden. `minimise` is the setting.
+ *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
  *   "off". `clock` dates the list of names that failed
  * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) & { bogus: () => object[] }}
  */
@@ -318,14 +329,18 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 	async function chain(call, question, options, work) {
 		const { domain, constants } = wire();
 		const types = constants.type();
-		const IN = constants.class().IN;
 		const { type } = question;
-		const asks = { type, wanted: options.dnssec?.wanted === true };
+		// With the call's own `address`, so that `hidden` asks it once for each name, here and before every packet.
+		const reach = { ...options, address: walk.question?.(call) ?? options.address };
+		const unseen = options.lan === true ? null : (name) => hidden(fold(name), reach) !== false;
+		const asks = { type, wanted: options.dnssec?.wanted === true, unseen };
 
+		/** The `from` of the reply that named the next target; left out for the question's own name. */
+		let from;
 		/** The reply for one name and what `read` makes of it: `at` is the walk's result, `how` what `trust` is told about the way. */
 		async function fetch(name, again) {
-			const begin = start({ name, type, class: IN }, options);
-			const how = { start: begin };
+			const begin = start(name, reach, from);
+			const how = { start: begin.start, apart: begin.apart };
 			/** Of the reply the walk took: the last one it put to `accept`. */
 			let reading = null;
 			/** The verdict `denied` ended the walk with: it is not asked for again. */
@@ -347,7 +362,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 							}
 							return gone;
 						};
-			const at = await walk.find(call, { name, type, start: begin, accept, again, denied });
+			const at = await walk.find(call, { name, type, start: begin.start, apart: begin.apart, accept, again, denied });
 			return { at, how, links: reading.links, last: reading.found, proof };
 		}
 
@@ -509,7 +524,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			return shaped({ ...parts, authorities, authenticated: work !== null && authenticated(parts.checks, parts.next) }, asks);
 		};
 		let name = domain.canonical(question.name);
-		const way = { seen: new Set([fold(name)]), stop: (each) => options.stop(each), hidden: (each) => hidden(each, options) };
+		const way = { seen: new Set([fold(name)]), stop: (each) => options.stop(each), hidden: (each) => hidden(each, reach) };
 
 		let got = null;
 		let place = 0;
@@ -544,6 +559,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 				parts.signatures.push(...part.signatures);
 				parts.dnames.push(...part.dnames);
 				if (!followed(type)) return done();
+				from = got.at.from;
 				const { target } = part.cname.data;
 				const went = follow(target, way);
 				if (went.stopped) {

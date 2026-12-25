@@ -28,6 +28,9 @@
  * ended with counts for the cut that needs it, not what happened on its way. A stop is `{ why, at }`: the error when the code is one to
  * hand on (`busy`, `timeout`, and `unready` for a walk with a start of its own), and the key of the cut whose servers stayed silent,
  * null when it was anything else.
+ *
+ * A call with a route has walks of two kinds. One begins at the route's servers (`start`, where.mjs). One leaves the route (`apart`):
+ * it reads what is public and leaves nothing, and ask.mjs gets its servers as of origin `none`, so that nothing is noted about them.
  */
 
 import { redirects, rejection } from "./ask.mjs";
@@ -39,7 +42,7 @@ import { sets } from "./sets.mjs";
 import { familyOf, isForwarder, LAST } from "./servers.mjs";
 
 /** The failures that say something about the servers asked, not about this call or this host. */
-const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
+const NO_ANSWER = ["timeout", "unreachable", "address", "failed", "loop"];
 const unanswered = (err) => NO_ANSWER.includes(err?.code) && err.aborted !== true;
 /** What ends a lookup and not the call: no answer, no room for an exchange, or its own steps used up. */
 const passed = (err) => unanswered(err) || err?.code === "busy" || err?.steps === true;
@@ -90,6 +93,9 @@ function claimed(visit, self) {
 	self.ours = true;
 }
 
+/** A server as a walk apart hands it to ask.mjs: of origin none. `learnt` is its true one, which `may` reads and the walk takes back. */
+const unnoted = (server) => ({ ...server, origin: "none", learnt: server.origin });
+
 /** The cut a visit is about, in a call. */
 const keyOf = (cut) => JSON.stringify([cut.origin, wire().domain.key(cut.zone)]);
 
@@ -100,25 +106,29 @@ const named = (address, above, found, host, from) =>
 
 /**
  * @param {object} options `ask` from ask.mjs, `cuts` from cut.mjs, `ranges` from ranges.mjs, `root` with `ready(call)` and
- *   `status()`, `store` from store.mjs
+ *   `status()`, `store` from store.mjs, `where` from where.mjs: without it a server whose way is a route is left out
  */
-export function createWalk({ ask, cuts, ranges, root, store }) {
+export function createWalk({ ask, cuts, ranges, root, store, where }) {
 	/** What a call holds beside what ask.mjs keeps on it. */
 	const states = new WeakMap();
+
+	/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
+	const counts = (call, address) => !ask.barred(call, { address, route: null }) && call.ranks[familyOf(address)] < LAST;
 
 	/**
 	 * Which addresses does a host of a cut have, as far as that is known without asking a server? `address` is asked first, then the
 	 * glue, then `seek` for the rest.
 	 */
-	function hostAddresses(state, half, cut, start, visit, { host, from }, self) {
+	function hostAddresses(state, half, cut, start, visit, { host, from, given }, self) {
 		const { call } = state;
 		const { domain } = wire();
-		// The root's own names aren't asked about.
-		if (cut.zone !== ".") {
+		const families = call.ipv6 === "off" ? [4] : [4, 6].sort((a, b) => call.ranks[a] - call.ranks[b]);
+		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
+		// The root's own names aren't asked about. A route's are.
+		if (cut.zone !== "." || start !== null) {
 			alive(state);
-			let given;
 			try {
-				given = state.address(host, from);
+				given ??= state.address(host, from);
 			} catch {
 				given = { addresses: [] };
 			}
@@ -126,13 +136,20 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				// It depends on one of our own entries: a failure counts only where it would count for everybody.
 				claimed(visit, self);
 				const origin = origins.server(cut.origin, given, cut.origin);
-				// A route's way is R6's: until then such a host is left out.
-				for (const address of given.addresses ?? []) visit.servers.push(serverOf(address, origin, { kind: "server", name: host }));
+				const known = (address) => visit.servers.push(serverOf(address, origin, { kind: "server", name: host }));
+				for (const address of given?.addresses ?? []) known(address);
+				if (given?.route !== undefined && where !== undefined) {
+					// The route this walk is on already: what its servers sent along is their word about the host. Without it a server whose name
+					// lies in its own zone would wait for itself.
+					const sent = start?.from?.id !== undefined && given.route?.id === start.from.id ? glue : [];
+					for (const each of sent) known(each.address);
+					// Else a lookup like any other, over the route that has the addresses.
+					if (!sent.some((each) => counts(call, each.address))) visit.pending.push({ host, from, families, route: given.route });
+				}
 				return;
 			}
 			visit.said.push({ host, from });
 		}
-		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
 		for (const each of glue) visit.servers.push(named(each.address, cut.origin, each.origin, host, from));
 		const each = {
 			host,
@@ -158,9 +175,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		const { call } = state;
 		const { domain } = wire();
 		const { host, from } = each;
-		/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
-		const counts = (address) => !ask.barred(call, { address, route: null }) && call.ranks[familyOf(address)] < LAST;
-		if (each.addresses.some(counts)) return [];
+		if (each.addresses.some((address) => counts(call, address))) return [];
 
 		// For a name at or below a route's zone only what that route said counts.
 		let wanted = ["public"];
@@ -184,14 +199,15 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			each.addresses.push(...kept.addresses);
 			visit.said.push(...kept.entry.said);
 		}
-		if (unknown.length > 0 && !each.addresses.some(counts)) visit.pending.push({ host, from, families: unknown, each });
+		if (unknown.length > 0 && !each.addresses.some((address) => counts(call, address))) visit.pending.push({ host, from, families: unknown, each });
 		else left.push(...unknown);
 		each.left = left;
-		return servers;
+		// What the memory gave obeys the route's rule too: `again` asks after `open` has applied it.
+		return cut.takes ? servers.filter(cut.takes) : servers;
 	}
 
 	/** One cut as this walk sees it now: the servers that are known, the hosts still to look up and `more` for ask.cut. */
-	function open(state, half, cut, start, depth, self) {
+	function open(state, half, cut, start, apart, depth, self) {
 		const visit = {
 			servers: [],
 			hosts: [],
@@ -202,9 +218,12 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			failed: false,
 			missing: false
 		};
+		// A route's start has both: the servers with an address and the names of the others.
 		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
-		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name, self);
-		visit.more = further(state, half, cut, start, visit, depth, self);
+		for (const name of cut.names ?? []) hostAddresses(state, half, cut, start, visit, name, self);
+		// A route's own zone, for a client outside: where.mjs chose which of its servers may be asked.
+		if (cut.takes) visit.servers = visit.servers.filter(cut.takes);
+		visit.more = further(state, half, cut, start, apart, visit, depth, self);
 		return visit;
 	}
 
@@ -214,7 +233,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	 * unless that would be waiting for this walk itself. At the end `ended` says what it came to.
 	 * @returns {() => Promise<object[] | null | false>}
 	 */
-	function further(state, half, cut, start, visit, depth, self) {
+	function further(state, half, cut, start, apart, visit, depth, self) {
 		const running = new Set();
 		const found = [];
 		// The hosts of this cut that the call has looked up, however often it comes to it, and what stopped the last lookup of each.
@@ -231,17 +250,37 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			(tally.hosts.has(host) || tally.hosts.size < limits.lookup.cut) &&
 			state.lookups < limits.lookup.call;
 
+		/**
+		 * The way the lookup of a host goes: over the route another `address` gave, over the walk's own for a name at or below its zone,
+		 * else through the public DNS, apart when this walk is or when a cut that isn't public named the host.
+		 */
+		function way(next) {
+			if (next.route !== undefined) return { start: null, apart: true };
+			if (start !== null && wire().domain.within(next.host, start.zone)) return { start, apart };
+			return { start: null, apart: apart || cut.origin !== "public" };
+		}
+
+		/**
+		 * A running lookup is known by its way as well as its host: a public answer is never taken for a route's, or the other way round. One
+		 * that leaves out what `takes` doesn't take isn't shared with a cut that has no such rule.
+		 */
+		function known(next) {
+			const over = next.route !== undefined ? `given ${next.route.id}` : (way(next).start?.origin ?? "public");
+			return JSON.stringify([over, way(next).apart, Boolean(cut.takes), next.host]);
+		}
+
 		/** A new lookup of one host, for whoever needs it. */
 		function begin(next) {
 			const child = node();
+			const key = known(next);
 			child.depth = depth + 1;
 			tally.hosts.add(next.host);
 			state.lookups++;
-			state.looking.set(next.host, child);
+			state.looking.set(key, child);
 			// Before it runs: a lookup that it begins at once must see that this walk waits for it.
 			self.needs.add(child);
-			child.result = lookup(state, half, cut, next, child, child.depth).finally(() => {
-				if (state.looking.get(next.host) === child) state.looking.delete(next.host);
+			child.result = lookup(state, half, cut, next, way(next), child, child.depth).finally(() => {
+				if (state.looking.get(key) === child) state.looking.delete(key);
 			});
 			return child;
 		}
@@ -260,8 +299,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 						if (out.addresses.length > 0) {
 							visit.said.push(...out.said);
 							// A lookup ends at the first family that gives something: those after it are left.
-							each.addresses.push(...out.addresses);
-							each.left.push(...families.slice(families.indexOf(familyOf(out.addresses[0])) + 1));
+							each?.addresses.push(...out.addresses);
+							each?.left.push(...families.slice(families.indexOf(familyOf(out.addresses[0])) + 1));
 						}
 						for (const address of out.addresses) found.push(named(address, cut.origin, out.found, host, from));
 					},
@@ -281,8 +320,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		}
 
 		/** The lookup of a host that runs already. One that runs deeper than our own would has less room, and isn't taken. */
-		const shared = (host) => {
-			const other = state.looking.get(host);
+		const shared = (next) => {
+			const other = state.looking.get(known(next));
 			return other !== undefined && other.depth <= depth + 1 ? other : undefined;
 		};
 
@@ -328,10 +367,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				}
 				for (;;) {
 					// Waiting for a lookup that runs already starts none, so no limit counts for it.
-					const at = visit.pending.findIndex((each) => shared(each.host) !== undefined || room(each.host));
+					const at = visit.pending.findIndex((each) => shared(each) !== undefined || room(each.host));
 					if (at < 0) break;
 					const [next] = visit.pending.splice(at, 1);
-					const other = shared(next.host);
+					const other = shared(next);
 					// Two cuts that need each other's hosts end here.
 					if (other !== undefined && waitsFor(other, self)) tally.stops.set(next.host, UNASKED);
 					else wait(other ?? begin(next), next);
@@ -345,19 +384,31 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	/**
 	 * The addresses of one host, asked of the servers that have them: one family first, the other only when that gave nothing.
 	 * @returns {Promise<{ addresses: string[], found?: string, said?: object[], stop: object | null }>} no address and no stop: it has
-	 *   none. An address and a stop: the other family got no answer
+	 *   none that this cut may use. An address and a stop: the other family got no answer
 	 */
-	async function lookup(state, half, cut, { host, from, families }, self, depth) {
+	async function lookup(state, half, cut, { host, from, families, route }, down, self, depth) {
 		const { domain, constants } = wire();
 		const types = constants.type();
 		const IN = constants.class().IN;
+		let over = down.start;
+		if (route !== undefined) {
+			// That route is asked and nobody else. One that may not be asked leaves the host without addresses.
+			self.ours = true;
+			try {
+				const options = { route, address: state.question, lan: state.call.lan, isolated: state.call.isolated };
+				over = where.start(host, options, from).start;
+			} catch {
+				return { addresses: [], stop: null };
+			}
+			if (over === null) return { addresses: [], stop: null };
+		}
 		/** What stopped a family. It says nothing about the host: it may well have that address. */
 		const stops = [];
 		for (const family of families) {
 			const type = family === 4 ? types.A : types.AAAA;
 			let out;
 			try {
-				out = await walk(state, { name: host, type }, depth, self);
+				out = await walk(state, { name: host, type, start: over, apart: down.apart }, depth, self);
 			} catch (err) {
 				if (!passed(err)) throw err;
 				stops.push({ why: err.code === "busy" || err.code === "timeout" ? err : null, at: err.at ?? null });
@@ -387,6 +438,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			const addresses = set.records
 				.map((record) => record.data.address)
 				.filter((address) => ranges.follow(address, { by: out.server.address, lan: state.call.lan }))
+				.filter((address) => !cut.takes || cut.takes({ address }))
 				.slice(0, limits.lookup.addresses);
 			if (addresses.length === 0) continue;
 			// Not kept when the other family got no answer, or that one would never be asked for again.
@@ -409,21 +461,44 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	 * The walk for one name. `said` is every `address` question asked on the way, `cuts` the cuts it stood at, from the first to the
 	 * last. In a walk that is `apart` their origins say none: what is read there mustn't be filed as public.
 	 */
-	async function walk(state, { name, type, start = null, accept, apart, again, denied }, depth, self) {
+	async function walk(state, { name, type, start = null, apart = false, accept, again, denied }, depth, self) {
 		alive(state);
 		const { call } = state;
 		const { domain, constants } = wire();
 		const types = constants.type();
-		const half = store.for(call.lan, { isolated: call.isolated });
+		const half = store.for(call.lan, { isolated: call.isolated || apart });
 		const full = domain.canonical(name);
 		const count = domain.count(full);
 
+		/** One question to the servers of a visit. What `ask.mjs` learns of a walk apart counts for nobody. */
+		async function put(visit, request) {
+			if (!apart) return ask.cut(call, { ...request, list: [...visit.servers], origin: visit.origin, more: visit.more });
+			const more = async () => {
+				const found = await visit.more();
+				return Array.isArray(found) ? found.map(unnoted) : found;
+			};
+			const out = await ask.cut(call, { ...request, list: visit.servers.map(unnoted), origin: "none", more });
+			return { reply: out.reply, server: { ...out.server, origin: out.server.learnt } };
+		}
+
+		/** A route's zone as the cut a walk begins at. */
+		const begun = start && {
+			zone: start.zone,
+			list: start.list,
+			names: start.names ?? [],
+			takes: start.takes ?? null,
+			glue: [],
+			from: start.from,
+			origin: start.origin,
+			entry: undefined,
+			whole: false
+		};
+
 		// The one question that goes to the route's zone about itself (design 5.2).
 		if (start !== null && type === types.DS && domain.equal(full, start.zone)) {
-			const list = start.list.map((server) => ({ ...server, from: server.from ?? start.from ?? null }));
-			const out = await ask.cut(call, { name: full, type, list, cut: start.zone, origin: start.origin, accept });
-			const { reply, server } = out;
-			return { reply, server, zone: start.zone, origin: start.origin, entry: undefined, from: server.from, said: [], cuts: [] };
+			const visit = open(state, half, begun, start, apart, depth, self);
+			const { reply, server } = await put(visit, { name: full, type, cut: start.zone, accept });
+			return { reply, server, zone: start.zone, origin: originOf(visit), entry: undefined, from: server.from, said: visit.said, cuts: [] };
 		}
 
 		let cut;
@@ -433,9 +508,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			floor: start?.zone ?? null
 		});
 		if (entry !== null) cut = { ...entry.value, origin: entry.origin, entry };
-		else if (start !== null) {
-			cut = { zone: start.zone, list: start.list, from: start.from, origin: start.origin, entry: undefined, whole: false };
-		} else cut = { ...(await root.ready(call)), origin: "public", entry: undefined };
+		else if (start !== null) cut = begun;
+		else cut = { ...(await root.ready(call)), origin: "public", entry: undefined };
 
 		/**
 		 * While somebody else answers in place of the root servers no name goes out to the public DNS (design 5.1): it would be shown to
@@ -459,7 +533,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			genuine();
 			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`, { steps: true });
 			if (visit === null) {
-				visit = open(state, half, cut, start, depth, self);
+				visit = open(state, half, cut, start, apart, depth, self);
 				visits.push(visit);
 			}
 			const next = plain || visit.full ? full : shown(full, known, step);
@@ -469,13 +543,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 			let out;
 			try {
-				out = await ask.cut(call, {
+				out = await put(visit, {
 					name: asked,
 					type: short ? types.A : type,
-					list: [...visit.servers],
 					cut: cut.zone,
-					origin: visit.origin,
-					more: visit.more,
 					short,
 					signed: cut.ds?.records.some((record) => record.type === types.DS) === true,
 					again: short ? undefined : again,
@@ -579,18 +650,22 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		 * @param {object} call from `run`
 		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean,
 		 *   apart?: boolean, again?: { server: object }, denied?: (found: object) => Promise<boolean> }} request
-		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards. `again`: the
-		 *   reply of this server was of no use (ask.cut). `denied`: a shortened name got NXDOMAIN; true says the whole name is proven not
-		 *   to exist, and the walk ends with that reply, which `accept` has not seen
+		 *   `start` is `{ zone, list, names, origin, from, takes }`: the servers to begin with, and the zone the walk never leaves upwards.
+		 *   `takes`, null for a client inside, says of a server that is found later whether it may be asked. A name may have `given`,
+		 *   what `address` said of it.
+		 *   `apart`: the call has a route and this walk leaves it; its origin is given as `none`. `again`: the reply of this server was
+		 *   of no use (ask.cut). `denied`: a shortened name got NXDOMAIN; true says the whole name is proven not to exist, and the walk
+		 *   ends with that reply, which `accept` has not seen
 		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
 		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
 		 */
 		async find(call, request) {
-			return walk(states.get(call), request, 0, node());
+			const found = await walk(states.get(call), request, 0, node());
+			return request.apart === true ? { ...found, origin: "none" } : found;
 		},
 
-		/** The call's `address` function, guarded: it throws once the call is over. */
+		/** The guarded `address` of a call, undefined for a call this walk doesn't know. For `may` in where.mjs. */
 		question: (call) => states.get(call)?.question
 	});
 }
