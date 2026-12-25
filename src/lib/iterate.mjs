@@ -26,7 +26,8 @@
  *
  * A lookup of a name server ends in one of three ways: with addresses, with "it has none", or stopped, before it knew. Only what it
  * ended with counts for the cut that needs it, not what happened on its way. A stop is `{ why, at }`: the error when the code is one to
- * hand on (`busy`, `timeout`), and the key of the cut whose servers stayed silent, null when it was anything else.
+ * hand on (`busy`, `timeout`, and `unready` for a walk with a start of its own), and the key of the cut whose servers stayed silent,
+ * null when it was anything else.
  */
 
 import { barred, redirects, rejection } from "./ask.mjs";
@@ -166,7 +167,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false };
 		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
 		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name, self);
-		visit.more = further(state, half, cut, visit, depth, self);
+		visit.more = further(state, half, cut, start, visit, depth, self);
 		return visit;
 	}
 
@@ -176,7 +177,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	 * unless that would be waiting for this walk itself. At the end `ended` says what it came to.
 	 * @returns {() => Promise<object[] | null | false>}
 	 */
-	function further(state, half, cut, visit, depth, self) {
+	function further(state, half, cut, start, visit, depth, self) {
 		const running = new Set();
 		const found = [];
 		// The hosts of this cut that the call has looked up, however often it comes to it, and what stopped the last lookup of each.
@@ -222,10 +223,12 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 						if (out.addresses.length > 0) visit.said.push(...out.said);
 						for (const address of out.addresses) found.push(named(address, cut.origin, out.found, host, from));
 					},
-					// What ends the call: every other end is a result.
+					// What ends the call: every other end is a result. That the public DNS can't be asked ends only a walk that goes there: a
+					// route's servers are still asked.
 					(err) => {
 						learn();
-						broken ??= err;
+						if (start !== null && err.code === "unready") tally.stops.set(host, { why: err, at: null });
+						else broken ??= err;
 					}
 				)
 				.finally(() => {

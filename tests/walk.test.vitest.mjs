@@ -343,6 +343,34 @@ describe("the root", () => {
 		expect(asked(later)).toHaveLength(before);
 		expect(answered(await look(later, "www.corp.example.", { start: route("10.0.10.53", "corp.example.") }))).toEqual(["10.0.10.80"]);
 	});
+
+	it("goes on with a route's servers when one of them can only be looked up in public and somebody else answers there", async () => {
+		const zone = "sub NS ns1.sub.corp.example.\nns1.sub A 203.0.113.9\nsub NS ns.example.net.\nonly NS ns.example.net.";
+		const world = createWorld({ ...basic(), "corp.example.": { at: "10.0.10.53", zone } });
+		world.rootState.intercepted = true;
+		let seen = 0;
+		// Its first packet is lost.
+		world.exchange.udp.answer("203.0.113.9", (query) =>
+			seen++ === 0 ? null : respond(query, { answers: [a("www.sub.corp.example.", "10.0.10.80")] })
+		);
+		const start = route("10.0.10.53", "corp.example.");
+		const out = await look(world, "www.sub.corp.example.", { start });
+		expect(out.error?.code).toBeUndefined();
+		expect(answered(out)).toEqual(["10.0.10.80"]);
+		// Without another server the reason is told.
+		expect((await look(world, "www.only.corp.example.", { start })).error?.code).toBe("unready");
+		expect([ROOT, NET, EXAMPLE].flatMap((address) => to(world, address))).toEqual([]);
+	});
+
+	it("sends a public name to nobody again when somebody else answers for the root during a lookup", async () => {
+		const world = createWorld(basic({ net: "example.net. NS ns.example.com." }));
+		world.exchange.udp.answer(EXAMPLE, () => {
+			world.rootState.intercepted = true;
+			return null;
+		});
+		expect((await look(world, "www.example.net.")).error?.code).toBe("unready");
+		expect(to(world, EXAMPLE)).toHaveLength(1);
+	});
 });
 
 describe("limits", () => {
