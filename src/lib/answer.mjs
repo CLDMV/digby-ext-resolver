@@ -77,24 +77,23 @@ export function follow(target, { seen, stop, hidden }) {
 	return { name, stopped: false };
 }
 
-/** The signatures over one type at one name. */
-function covering(records, name, type) {
-	const { domain, constants } = wire();
-	return records.filter((record) => record.type === constants.type().RRSIG && record.data.typeCovered === type && domain.equal(record.name, name));
-}
+/** The name a DNAME gives a name below its owner, null when that would be too long. */
+const rewritten = (name, dname) => wire().domain.rebase(name, dname.name, dname.data.target);
 
 /**
  * What the records of a reply say about one name, for a question of one type.
- * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], fault?: "cname" | "long" }} `end`: the records that
- *   settle the name, with their signatures. `cname`: the link to the next name, with its signatures and the DNAMEs it came from. `fault`: a
- *   CNAME that isn't what the DNAME above gives, or a DNAME that leads to a name that is too long. Nothing at all: the reply has nothing
+ * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], long?: true }} `end`: the records that settle the
+ *   name, with their signatures. `cname`: the link to the next name, with its signatures and the DNAMEs it came from. `long`: a DNAME
+ *   leads to a name that is too long. Nothing at all: the reply has nothing
  */
 function step(records, name, type) {
 	const { domain, constants } = wire();
 	const types = constants.type();
 	const own = records.filter((record) => domain.equal(record.name, name));
+	const held = sets(own);
+	const signaturesOf = (covered) => held.find((set) => set.type === covered)?.signatures ?? [];
 	const found = own.filter((record) => record.type === type);
-	if (followed(type) && found.length > 0) return { end: [...found, ...covering(records, name, type)] };
+	if (followed(type) && found.length > 0) return { end: [...found, ...signaturesOf(type)] };
 
 	const sent = own.filter((record) => record.type === types.CNAME);
 	const link = () => {
@@ -104,41 +103,37 @@ function step(records, name, type) {
 	const above = records.filter((record) => redirects(record, name));
 	if (above.length > 0) {
 		// The one nearest the root, as a server meets them on its way down.
-		const top = Math.min(...above.map((record) => domain.count(record.name)));
-		const nearest = above.filter((record) => domain.count(record.name) === top);
-		const [dname] = sets(nearest);
-		const target = domain.rebase(name, dname.name, dname.records[0].data.target);
-		if (target === null) return { fault: "long" };
-		if (sent.some((record) => !domain.equal(record.data.target, target))) return { fault: "cname" };
+		const top = above.reduce((first, record) => (domain.count(record.name) < domain.count(first.name) ? record : first));
+		const [dname] = sets(records).filter((set) => set.type === types.DNAME && domain.equal(set.name, top.name));
+		const target = rewritten(name, dname.records[0]);
+		if (target === null) return { long: true };
 		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: dname.ttl, data: { target } };
 		return {
 			cname: sent.length > 0 ? link() : made,
-			signatures: sent.length > 0 ? covering(records, name, types.CNAME) : [],
-			dnames: [...nearest, ...covering(records, dname.name, types.DNAME)]
+			signatures: signaturesOf(types.CNAME),
+			dnames: [...dname.records, ...dname.signatures]
 		};
 	}
-	if (sent.length > 0 && followed(type)) return { cname: link(), signatures: covering(records, name, types.CNAME), dnames: [] };
+	if (sent.length > 0 && followed(type)) return { cname: link(), signatures: signaturesOf(types.CNAME), dnames: [] };
 	if (followed(type)) return {};
-	const end = type === types.ANY ? own : [...sent, ...covering(records, name, types.CNAME)];
+	const end = type === types.ANY ? own : [...sent, ...signaturesOf(types.CNAME)];
 	return end.length > 0 ? { end } : {};
 }
 
 /**
  * Is a reply one that can be read? Not when a CNAME in it differs from what a DNAME above it gives: then the whole reply is refused.
+ * It goes to no target.
  * @returns {boolean} false: the next server is asked
  */
-function sound(message, name, type) {
+function sound(message) {
+	const { domain, constants } = wire();
 	const records = spoken(message.answers, ".");
-	const seen = new Set();
-	let at = name;
-	while (!seen.has(fold(at)) && seen.size <= limits.call.links) {
-		seen.add(fold(at));
-		const found = step(records, at, type);
-		if (found.fault === "cname") return false;
-		if (found.cname === undefined || !followed(type)) break;
-		at = found.cname.data.target;
-	}
-	return true;
+	const agrees = (cname) =>
+		records
+			.filter((record) => redirects(record, cname.name))
+			.map((dname) => rewritten(cname.name, dname))
+			.every((target) => target === null || domain.equal(cname.data.target, target));
+	return records.filter((record) => record.type === constants.type().CNAME).every(agrees);
 }
 
 /** New objects all the way down, frozen, with octets of their own, so that no packet stays alive through a result. */
@@ -224,6 +219,7 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 	/** The chain of one call, from the question's name to where it ends. */
 	async function chain(call, question, options) {
 		const { domain, constants } = wire();
+		const types = constants.type();
 		const IN = constants.class().IN;
 		const { type } = question;
 		const asks = { type, wanted: options.dnssec?.wanted === true };
@@ -239,18 +235,23 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 				name: asked,
 				type,
 				start: begin,
-				accept: (each) => sound(each.message, asked, type)
+				accept: (each) => sound(each.message)
 			});
-			const answers = spoken(reply.message.answers, zone);
+			// The walk also hands back the reply to a shortened name, for the DNAME in it. That reply says nothing else about the whole name.
+			const whole = domain.equal(reply.message.questions[0].name, asked);
+			const about = (record) =>
+				whole || record.type === types.DNAME || (record.type === types.RRSIG && record.data.typeCovered === types.DNAME);
+			const answers = spoken(reply.message.answers, zone).filter(about);
 
 			for (let linked = false; ; linked = true) {
 				const found = step(answers, name, type);
-				if (found.fault !== undefined) throw rejection("failed", "a reply has a DNAME that can't be followed");
+				if (found.long) throw rejection("failed", "a DNAME leads to a name that is too long");
 				if (found.end !== undefined) {
 					parts.end = found.end;
 					return shaped(parts, asks);
 				}
 				if (found.cname === undefined) {
+					if (!whole) throw rejection("failed", "the reply to a shortened name has no DNAME that can be read");
 					const denial = denialOf(reply.message, name, zone);
 					// A target the reply says nothing about is asked for by itself.
 					if (linked && reply.kind !== "negative" && denial.soa === undefined) break;
@@ -270,7 +271,7 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 				}
 				name = target;
 				// What this server says about a name outside its zone doesn't count, not even that it is missing.
-				if (!domain.within(name, zone)) break;
+				if (!whole || !domain.within(name, zone)) break;
 			}
 		}
 	}

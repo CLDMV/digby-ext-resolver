@@ -23,7 +23,7 @@ A question for the `CNAME` itself, or for all records of a name (`ANY`), is answ
 
 - At a name that has records of the type asked, or that has none, or that doesn't exist.
 - At a name the DNS engine answers itself, such as one of your own zones or a blocked name. The resolver asks about each name before it goes there, hands back the chain up to that name, and leaves the rest to the engine.
-- At a name that may not be asked about at all. The question then fails.
+- At a name that may not be asked about at all. The question then fails. Nothing decides which names those are yet.
 - After 16 links, or when the chain leads back to a name it has had. The question then fails.
 
 ## When a question fails
@@ -38,5 +38,5 @@ A question for the `CNAME` itself, or for all records of a name (`ANY`), is answ
 | `busy` | Too many questions are being worked on at once. It is worth trying again. |
 | `unready` | The resolver can't ask the public DNS yet, or something else answers in place of the root servers. |
 | `address` | The answer led to an address or a name that may not be asked. |
-| `loop` | The question came back to the resolver by way of another server. |
+| `loop` | The question came back to the resolver by way of another server. Nothing notices this yet. |
 | `failed` | Anything else: the servers gave no reply that could be used, or something went wrong in Digby itself. |

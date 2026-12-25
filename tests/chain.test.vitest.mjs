@@ -363,6 +363,41 @@ describe("a DNAME", () => {
 	});
 });
 
+describe("a DNAME in the reply to a shortened name", () => {
+	const made = ["x.y.d.example.net. CNAME x.y.t.example.net.", "d.example.net. DNAME t.example.net."];
+	const address = "x.y.t.example.net. A 203.0.113.9";
+
+	it("short: asks the target anew, although the server says the shortened target has nothing", async () => {
+		const where = world({ net: "d DNAME t.example.net.\nx.y.t A 203.0.113.9" });
+		const stop = stopper();
+		const out = await ask(where, "x.y.d.example.net.", { stop });
+		expect([lines(out.value?.answers ?? []), out.value?.authorities]).toEqual([[...made, address], []]);
+		expect(stop.calls).toEqual(["x.y.t.example.net."]);
+		expect(once(where)).toContain(`${NET} y.d.example.net. A`);
+		expect(once(where)).not.toContain(`${NET} x.y.d.example.net. A`);
+	});
+
+	it("short-only: believes nothing but the DNAME of that reply", async () => {
+		const where = world();
+		says(where, NET, {
+			"y.d.example.net.": {
+				answers: [dname("d.example.net.", "t.example.net."), a("x.y.d.example.net.", "203.0.113.66")],
+				authorities: [soa("example.net.")]
+			},
+			"x.y.t.example.net.": { answers: [a("x.y.t.example.net.", "203.0.113.9")] }
+		});
+		const out = await ask(where, "x.y.d.example.net.");
+		expect([lines(out.value?.answers ?? []), out.value?.authorities]).toEqual([[...made, address], []]);
+	});
+
+	it("short-none: fails when the DNAME of that reply can't be read, and denies nothing", async () => {
+		const where = world();
+		says(where, NET, { "y.d.example.net.": { answers: [{ ...dname("d.example.net.", "t.example.net."), class: 3 }] } });
+		const out = await ask(where, "x.y.d.example.net.");
+		expect([out.error?.code, out.value]).toEqual(["failed", undefined]);
+	});
+});
+
 describe("type CNAME and ANY", () => {
 	const net = "d DNAME t.example.net.\nx.t A 203.0.113.9\nwww CNAME b\nb TXT here\nb A 203.0.113.9";
 	const made = ["x.d.example.net. CNAME x.t.example.net.", "d.example.net. DNAME t.example.net."];
