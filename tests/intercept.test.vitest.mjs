@@ -162,17 +162,14 @@ describe("when the network intercepts", () => {
 		made.root.start();
 		const ready = watch(made.root.ready({ deadline: made.clock.now() + 60_000 }));
 		await made.clock.run(0);
-		expect(made.root.status(), "P23: intercepted").toEqual({ ready: false, intercepted: true, since: at });
+		expect(made.root.status(), "P23: intercepted").toEqual({ ready: false, intercepted: true, since: at, redirected: [4, 6] });
 		expect(ready.error?.code, "P23: the waiter is rejected").toBe("unready");
 		expect([made.root.cut(), made.store.root.get()]).toEqual([null, null]);
 		expect(stored(made), "P23: nothing is noted").toEqual([]);
 	});
 
 	it("P23: finds it at a client's question, and hands no reply over", async () => {
-		const made = world([
-			[ONE, answering],
-			[TWO, answering]
-		]);
+		const made = world(HINTED.map((address) => [address, answering]));
 		const out = watch(made.ask.cut(made.call(), { name: NAME, type: types.A, list: [rootServer(ONE), rootServer(TWO)], cut: "." }));
 		await made.clock.run(100);
 		expect([out.value, out.error?.code], "P23: no reply is handed over").toEqual([undefined, "failed"]);
@@ -185,7 +182,7 @@ describe("when the network intercepts", () => {
 
 	it("P23: rejects with unready while it is intercepted, though there is a set", async () => {
 		const made = await primed();
-		serveAll(made, [ONE, TWO], answering);
+		serveAll(made, HINTED, answering);
 		serveAll(made, addressesOf(HOSTS), hijacked);
 		await ask(made, ONE);
 		await ask(made, TWO);
@@ -195,10 +192,7 @@ describe("when the network intercepts", () => {
 	});
 
 	it("rule 8: rejects a waiting ready at the moment the state begins", async () => {
-		const made = world([
-			[ONE, ra],
-			[TWO, ra]
-		]);
+		const made = world(HINTED.map((address) => [address, ra]));
 		const ready = watch(made.root.ready({ deadline: made.clock.now() + 60_000 }));
 		await ask(made, ONE);
 		expect(ready.done).toBe(false);
@@ -208,16 +202,13 @@ describe("when the network intercepts", () => {
 	});
 
 	it("rule 7: doesn't count one address twice", async () => {
-		const made = world([
-			[ONE, ra],
-			[TWO, ra]
-		]);
+		const made = world(HINTED.map((address) => [address, ra]));
 		await ask(made, ONE);
 		await ask(made, ONE);
 		expect(made.root.status().intercepted, "rule 7: one address is not two").toBe(false);
 		const at = made.clock.wall();
 		await ask(made, TWO);
-		expect(made.root.status(), "rule 7: since is the wall clock").toEqual({ ready: false, intercepted: true, since: at });
+		expect(made.root.status(), "rule 7: since is the wall clock").toEqual({ ready: false, intercepted: true, since: at, redirected: [4, 6] });
 	});
 
 	it("rule 7: takes an address out again when it answers without a sign", async () => {
@@ -233,21 +224,6 @@ describe("when the network intercepts", () => {
 		expect(made.root.status().intercepted, "rule 7: the clean address is taken out").toBe(false);
 	});
 
-	it("rule 7: a good round leaves the sign of an address it didn't ask", async () => {
-		const made = await primed();
-		serveAll(made, [ONE, TWO, TLD.address], ra);
-		await ask(made, ONE);
-		// A round at once (rule 9), which asks the set's addresses and none of the hints'.
-		const from = made.exchange.calls.length;
-		await ask(made, TLD.address, { cut: "com.", server: TLD });
-		const asked = askedAddresses(made).slice(from);
-		expect([asked.length, asked.includes(ONE), made.root.cut() !== null]).toEqual([2, false, true]);
-		// From here on the round that the state begins with fails.
-		serveAll(made, addressesOf(HOSTS), hijacked);
-		await ask(made, TWO);
-		expect(made.root.status().intercepted, "rule 7: a good round leaves another address's sign").toBe(true);
-	});
-
 	it("rule 7: takes `ns.arpa.` and `a.root-servers.net.` with AA as the root's own", async () => {
 		const made = world([
 			[ONE, answering],
@@ -261,7 +237,7 @@ describe("when the network intercepts", () => {
 
 	it("rule 7: hears a sign from an address of the present set", async () => {
 		const made = await primed();
-		serveAll(made, addressesOf(HOSTS), ra);
+		serveAll(made, [...HINTED, ...addressesOf(HOSTS)], ra);
 		await ask(made, "203.0.113.1");
 		await ask(made, "203.0.113.2");
 		expect(made.root.status().intercepted, "rule 7: the set's addresses count").toBe(true);
@@ -275,7 +251,7 @@ describe("when the network intercepts", () => {
 		expect(gaps(times(made)), "rule 8: a round every minute").toEqual([60_000, 60_000, 60_000]);
 		serveAll(made, HINTED, primingReply);
 		await made.clock.run(60_000);
-		expect(made.root.status(), "rule 8: the state ends").toEqual({ ready: true, intercepted: false, since: null });
+		expect(made.root.status(), "rule 8: the state ends").toEqual({ ready: true, intercepted: false, since: null, redirected: [] });
 		expect(made.root.cut()).toEqual(cutOf(HOSTS));
 	});
 
@@ -288,18 +264,20 @@ describe("when the network intercepts", () => {
 		silenceAll(made, HINTED);
 		const from = made.exchange.calls.length;
 		await made.clock.run(200_000);
-		// Each silent round takes the 4 s of a call, so a pause of a minute shows as 64 s between the starts.
+		// No round runs. A silent check asks the four addresses of a family two at a time, 800 ms each, so a minute after its end is
+		// 61.6 s between the starts.
 		const starts = times(made, from).filter((at, i, all) => i === 0 || at - all[i - 1] > 4_000);
-		expect(starts.map((at) => at - t0), "rule 8: every minute after a failed round").toEqual([60_000, 124_000, 188_000]);
+		expect(starts.map((at) => at - t0), "rule 8: every minute after a failed check").toEqual([60_000, 121_600, 183_200]);
 	});
 
-	it("rule 8: asks at once when the state begins, so that a router answering for its own names stops nothing", async () => {
+	it("rule 3: checks at once at the second sign, so that a router answering for its own names stops nothing", async () => {
 		const made = await primed();
-		serveAll(made, [ONE, TWO], answering);
+		// It answers for names of its own and passes the root's own question on.
+		serveAll(made, [ONE, TWO], (query) => (decode(query).questions[0].name === "." ? primingReply(query) : answering(query)));
 		await ask(made, ONE);
 		const ready = watch(made.root.ready());
 		await ask(made, TWO);
-		expect([made.root.status().intercepted, questions(made).length], "rule 8: a round as soon as the state begins").toEqual([false, 4]);
+		expect([made.root.status().intercepted, questions(made).length], "rule 3: a check of two at once").toEqual([false, 5]);
 		expect([ready.value, made.root.cut()]).toEqual([cutOf(HOSTS), cutOf(HOSTS)]);
 	});
 
@@ -312,7 +290,7 @@ describe("when the network intercepts", () => {
 		serveAll(made, sixes, (query) => primingReply(query, { hosts }));
 		made.root.start();
 		await made.clock.run(0);
-		expect(made.root.status()).toEqual({ ready: true, intercepted: false, since: null });
+		expect(made.root.status()).toEqual({ ready: true, intercepted: false, since: null, redirected: [4] });
 		// What `servers.mjs` does each time the rest of IPv4 is over.
 		const probe = watch(made.root.probe(4));
 		await made.clock.run(100);
@@ -320,19 +298,19 @@ describe("when the network intercepts", () => {
 		expect(made.root.cut()).toEqual(cutOf(hosts));
 	});
 
-	it("rule 9: starts a round at once on RA without AA from a top-level domain's server, at most one a minute", async () => {
+	it("rule 9: starts a check at once on RA without AA from a top-level domain's server, at most one a minute", async () => {
 		const made = await primed();
 		serveAll(made, [TLD.address], ra);
 		const rounds = () => questions(made).filter((question) => question === `. ${types.NS}`).length;
 		const first = await ask(made, TLD.address, { cut: "com.", server: TLD });
 		expect(first.next, "rule 9: notice lets it pass").toBe("lame");
-		expect(rounds(), "rule 9: a round at once").toBe(2);
+		expect(rounds(), "rule 9: a check of two at once").toBe(3);
 		await made.clock.run(30_000);
 		await ask(made, TLD.address, { cut: "org.", server: TLD });
-		expect(rounds(), "rule 9: at most one a minute").toBe(2);
+		expect(rounds(), "rule 9: at most one a minute").toBe(3);
 		await made.clock.run(30_000);
 		await ask(made, TLD.address, { cut: "net.", server: TLD });
-		expect(rounds(), "rule 9: again after a minute").toBe(3);
+		expect(rounds(), "rule 9: again after a minute").toBe(5);
 		expect(made.root.status().intercepted).toBe(false);
 	});
 
@@ -361,8 +339,8 @@ describe("when the network intercepts", () => {
 	it("rule 10: doesn't take a sign out because an isolated call got a good reply", async () => {
 		let honest = false;
 		const made = world([
-			[ONE, (query) => (honest ? nxdomain(query) : ra(query))],
-			[TWO, ra]
+			...HINTED.map((address) => [address, ra]),
+			[ONE, (query) => (honest ? nxdomain(query) : ra(query))]
 		]);
 		await ask(made, ONE);
 		honest = true;
@@ -389,7 +367,7 @@ describe("when the network intercepts", () => {
 		made.root.start();
 		expect(made.root.status().intercepted, "rule 8: still intercepted").toBe(true);
 		await made.clock.run(0);
-		expect(made.root.status()).toEqual({ ready: true, intercepted: false, since: null });
+		expect(made.root.status()).toEqual({ ready: true, intercepted: false, since: null, redirected: [] });
 	});
 });
 

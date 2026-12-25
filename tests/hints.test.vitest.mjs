@@ -443,28 +443,42 @@ describe("stopping", () => {
 		const tld = { address: "203.0.113.200", port: 53, origin: "public", route: null };
 		const world = await primed({}, (query) => primingReply(query, { ttl: 3_600 }));
 		silenceAll(world, [...HINTED, ...addressesOf(HOSTS)]);
+		// Two root addresses that answer names of their own and never `. NS`.
+		restoreAll(world, HINTED4.slice(0, 2));
+		serveAll(world, HINTED4.slice(0, 2), (query) =>
+			decode(query).questions[0].name === "." ? null : packet(query, { aa: false, ra: true })
+		);
 		serveAll(world, [tld.address], (query) => packet(query, { aa: false, ra: true }));
+		const sent = (address) => world.exchange.calls.filter((call) => call.to.address === address).length;
+		const checks4 = () => world.exchange.calls.filter((call) => !call.to.address.includes(":") && decode(call.data).questions[0].name === ".").length;
+		const six = () => world.exchange.calls.filter((call) => call.to.address.includes(":")).length;
+		const ask = (server, cut) => watch(world.ask.one(world.call(), { name: "nas.lan.example.com.", type: types.A, server, cut }));
 		// The renewal's round is waiting for its reply.
 		await world.clock.run(2_700_000);
-		const ended = world.count.end;
+		// A reply of a top-level domain's server is on its way, and two signs hold IPv4 and start its check.
+		const held = world.exchange.hold(tld.address);
+		ask(tld, "com.");
+		for (const address of HINTED4.slice(0, 2)) ask(rootServer(address), ".");
+		await world.clock.run(0);
+		expect([sent(tld.address), world.root.family.shut(4)]).toEqual([1, false]);
 		world.root.stop();
 		world.root.start();
 		await world.clock.run(0);
-		// The new round is running: a sign from a top-level domain's server starts no second one beside it.
-		const from = world.exchange.calls.length;
-		const at = world.clock.now();
-		watch(world.ask.one(world.call(), { name: "nas.lan.example.com.", type: types.A, server: tld, cut: "com." }));
+		// The new check of IPv4 is running: the reply that now comes in starts no second one beside it, and the stopped check, whose
+		// exchanges have ended, changes nothing.
+		const before = checks4();
+		held.release();
 		await world.clock.run(0);
-		const beside = world.exchange.calls.slice(from).filter((call) => call.at === at && call.to.address !== tld.address);
-		expect(beside.length, "rule 12: no second round beside the running one").toBe(0);
-		// The stopped round and the new one have ended.
-		for (let i = 0; i < 100 && world.count.end < ended + 2; i++) await world.clock.run(100);
-		expect(world.count.end).toBe(ended + 2);
-		const sent = world.exchange.calls.length;
+		expect(checks4(), "rule 12: no second check beside the running one").toBe(before);
+		expect([world.root.family.shut(4), world.root.status().redirected]).toEqual([true, []]);
+		// The stopped round and check, and the new ones, have ended.
+		await world.clock.run(4_000);
+		expect(world.count.end).toBe(world.count.begin);
+		const rounds = six();
 		await world.clock.run(59_000);
-		expect(world.exchange.calls.length).toBe(sent);
+		expect(six()).toBe(rounds);
 		await world.clock.run(1_100);
-		expect(world.exchange.calls.length > sent, "rule 12: the next try a minute after the new round failed").toBe(true);
+		expect(six() > rounds, "rule 12: the next try a minute after the new round failed").toBe(true);
 	});
 
 	it("rule 12: ends the running round and the probe, and leaves no timer and nothing running", async () => {
