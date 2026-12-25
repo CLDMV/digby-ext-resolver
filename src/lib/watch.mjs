@@ -112,7 +112,7 @@ export function createWatch({ ask, clock, servers, own }) {
 
 	/**
 	 * Did a check pass, and what follows. It passed with any packet that counts. It was silent after its full wait, or when the server
-	 * can't be reached. Anything else wasn't a check, and there is another after `probe.every`.
+	 * can't be reached. Anything else wasn't a check and shows nothing.
 	 */
 	function judge({ entry, sent, heard, down, answered }, out) {
 		const { machine } = entry;
@@ -123,6 +123,8 @@ export function createWatch({ ask, clock, servers, own }) {
 		}
 		const silent = out?.next === "unreachable" || (out?.next === "timeout" && out.clipped !== true);
 		if (!silent) {
+			// A second check that wasn't sent ends the run, and what the first one asked is still open: both go again after `probe.every`,
+			// unless something comes from the server until then.
 			if (!watched.down(entry)) entry.silent = 0;
 			entry.doubt = machine.heard;
 			return;
