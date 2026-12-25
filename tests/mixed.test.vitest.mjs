@@ -13,9 +13,9 @@
  *
  */
 /**
- * @fileoverview Which servers of a route a client outside may be sent to when it has public and private ones, listed or looked up
- * (design 7.2, 8.3 rule 3); a zone below the route with name servers inside itself; and what the rows of privacy.test and routes.test
- * don't say: what the two sides keep of a mixed route, the origin `find` gives, and which running lookups are one.
+ * @fileoverview Which servers of a route a client outside may be sent to: the best of a route that Digby knows whole, else only
+ * public ones (design 7.2, 8.3 rule 3); a zone below the route with name servers inside itself; and what the rows of privacy.test and
+ * routes.test don't say: what the two sides keep of a mixed route, the origin `find` gives, and which running lookups are one.
  */
 
 import { describe, expect, it } from "vitest";
@@ -80,12 +80,43 @@ describe("the choice from the whole list, for a client outside", () => {
 		expect(starts(["203.0.113.80", PRIVATE], true)).toEqual([[PRIVATE], [PRIVATE]]);
 		expect(starts(["203.0.113.80"], false)).toEqual(["loop", "loop"]);
 	});
+
+	it("counts the addresses our own zones give for a name server, and takes everything else for a server nobody knows", () => {
+		const HOST = "ns2.example.com.";
+		const where = createWhere({ ranges: createRanges({ list: ["198.51.100.128/25"] }), question: () => () => null });
+		where.own.set({ listeners: [], outside: [], interfaces: [] });
+		/** The addresses of a delegation with one server at `listed`, and those `address` gives for the other one, or its name. */
+		const chosen = (listed, answer) => {
+			const servers = [
+				{ name: "ns1.example.org.", addresses: [listed] },
+				{ name: HOST, addresses: [] }
+			];
+			const address = (_, from) => (from.kind === "hidden" ? null : answer());
+			const route = { kind: "delegation", id: "d", zone: ZONE, servers };
+			const { start } = where.start(`app.${ZONE}`, { route, lan: false, isolated: false, address });
+			return [...start.list.map((server) => server.address), ...start.names.flatMap(({ host, given }) => given?.addresses ?? [host])];
+		};
+		const gives = (...addresses) => () => ({ addresses });
+		expect(chosen(PRIVATE, gives("10.0.20.60"))).toEqual([PRIVATE, "10.0.20.60"]);
+		expect(chosen(PRIVATE, gives("10.0.20.60", "2001:db8::60"))).toEqual(["2001:db8::60"]);
+		expect(chosen(PRIVATE, gives("198.51.100.200"))).toEqual(["198.51.100.200"]);
+		expect(chosen(PUBLIC, gives("10.0.20.60"))).toEqual([PUBLIC]);
+		const fails = () => {
+			throw new Error("not now");
+		};
+		const late = async () => ({ addresses: [PRIVATE] });
+		const nobody = [gives(), gives("nonsense"), () => null, () => undefined, () => ({}), () => ({ route: {} }), late, fails];
+		for (const answer of nobody) {
+			expect(chosen(PRIVATE, answer), String(answer)).toEqual([HOST]);
+			expect(chosen(PUBLIC, answer), String(answer)).toEqual([PUBLIC, HOST]);
+		}
+	});
 });
 
 describe("servers that have to be looked up, for a client outside", () => {
 	const APP = "app.k8s.example.com.";
 	/** A delegation with one server at `listed` and one, `second`, without an address in our zones. */
-	const site = ({ listed, second, org = "" }) =>
+	const site = ({ listed, second, org = "", host = "ns1 A 10.0.20.60" }) =>
 		createSite({
 			zones: [
 				{ name: "corp.example.net.", kind: "stub", to: [STUB] },
@@ -94,8 +125,8 @@ describe("servers that have to be looked up, for a client outside", () => {
 			tree: publicDns({
 				org,
 				more: {
-					"corp.example.net.": { at: STUB, zone: "ns1 A 10.0.20.60" },
-					"k8s.example.com.": { at: [PUBLIC, PRIVATE, "10.0.20.60", "203.0.113.58"], zone: "app A 203.0.113.90\nftp A 203.0.113.91" }
+					"corp.example.net.": { at: STUB, zone: host },
+					"k8s.example.com.": { at: [PUBLIC, PRIVATE, "10.0.20.60", "203.0.113.58", "2001:db8::60"], zone: "app A 203.0.113.90" }
 				}
 			})
 		});
@@ -131,27 +162,32 @@ describe("servers that have to be looked up, for a client outside", () => {
 		expect(asked(mixed)).toEqual([]);
 	});
 
-	it("asks the private ones when the route has no other: the other has no address, or was looked up as a private one", async () => {
+	it("asks no private one when a name server had to be looked up, also when it has no address or a private one", async () => {
 		const none = site({ listed: PRIVATE, second: "ns.example.org." });
-		expect(got(await none.question(APP, { client: "outside" }))).toEqual(["203.0.113.90"]);
-		expect(asked(none).at(-1)).toBe(`${PRIVATE} ${APP} A`);
+		expect(got(await none.question(APP, { client: "outside" }))).toBe("address");
+		expect(to(none, PRIVATE)).toEqual([]);
 		const found = site({ second: "ns1.corp.example.net." });
+		expect(got(await found.question(APP, { client: "outside" }))).toBe("address");
+		expect(asked(found)).toEqual([`${STUB} ns1.corp.example.net. A`, `${STUB} ns1.corp.example.net. AAAA`]);
+	});
+
+	it("asks the public IPv6 address of a name server whose IPv4 address is private", async () => {
+		const found = site({ second: "ns1.corp.example.net.", host: "ns1 A 10.0.20.60\nns1 AAAA 2001:db8::60" });
 		expect(got(await found.question(APP, { client: "outside" }))).toEqual(["203.0.113.90"]);
-		expect(asked(found)).toEqual([`${STUB} ns1.corp.example.net. A`, `10.0.20.60 ${APP} A`]);
+		expect(asked(found)).toEqual([`${STUB} ns1.corp.example.net. A`, `${STUB} ns1.corp.example.net. AAAA`, `2001:db8::60 ${APP} A`]);
 	});
 
-	it("asks the private one when the other's name lies in the zone and only it could know that name", async () => {
+	it("asks the private ones when our own zones know them all, and looks none of them up", async () => {
+		const known = site({ listed: PRIVATE, second: "ns.example.org." });
+		const address = (host, from) => (host === "ns.example.org." ? { addresses: ["10.0.20.60"] } : known.engine.address(false, host, from));
+		expect(got(await known.question(APP, { client: "outside", address }))).toEqual(["203.0.113.90"]);
+		expect([to(known, PRIVATE).length + to(known, "10.0.20.60").length, asked(known).length]).toEqual([1, 1]);
+	});
+
+	it("asks nobody when the other's name lies in the zone and has no address", async () => {
 		const own = site({ listed: PRIVATE, second: "ns2.k8s.example.com." });
-		serve(own, PRIVATE, (name) => (name === APP ? { answers: [a(name, "203.0.113.90")] } : { rcode: 5, aa: false }));
-		expect(got(await own.question(APP, { client: "outside" }))).toEqual(["203.0.113.90"]);
-		expect(asked(own).filter((line) => !line.startsWith(`${PRIVATE} `))).toEqual([]);
-	});
-
-	it("notes no failure of the zone when a configured server that waited stays silent", async () => {
-		const none = site({ listed: PRIVATE, second: "ns.example.org." });
-		none.exchange.silent(PRIVATE);
-		for (const name of [APP, "ftp.k8s.example.com."]) expect(got(await none.question(name, { client: "outside" })), name).toBe("timeout");
-		expect(kept(none).filter((line) => line.includes(" failed "))).toEqual([]);
+		expect(got(await own.question(APP, { client: "outside" }))).toBe("address");
+		expect(asked(own)).toEqual([]);
 	});
 });
 
@@ -173,6 +209,20 @@ describe("a zone below the route whose name server lies in that zone", () => {
 		expect(kept(site)).toEqual(["inside cut sub.corp.example.net. route#stub#corp.example.net.#10.0.20.53"]);
 		expect(got(await site.question("ftp.sub.corp.example.net."))).toEqual(["10.0.30.8"]);
 		expect(since(site, 2)).toEqual(["10.0.20.54 ftp.sub.corp.example.net. A"]);
+	});
+
+	it("is reached from outside too, below a route whose servers are all known and private", async () => {
+		const site = createSite({
+			zones: [{ name: "example.com.", kind: "hosted", records: ["k8s NS ns1.k8s.example.com.", `ns1.k8s A ${PRIVATE}`] }],
+			tree: publicDns({
+				more: {
+					"k8s.example.com.": { at: PRIVATE, zone: "dev NS ns1.dev.k8s.example.com.\nns1.dev A 10.0.20.62" },
+					"dev.k8s.example.com.": { at: "10.0.20.62", zone: "app A 203.0.113.90" }
+				}
+			})
+		});
+		expect(got(await site.question("app.dev.k8s.example.com.", { client: "outside" }))).toEqual(["203.0.113.90"]);
+		expect(asked(site)).toEqual([`${PRIVATE} dev.k8s.example.com. A`, "10.0.20.62 app.dev.k8s.example.com. A"]);
 	});
 
 	it("ends when no address came along, and asks nobody but the zone's server", async () => {

@@ -40,7 +40,37 @@ const VIS = "vis.hid.example.com.";
 const CORP = "corp.example.net.";
 const LAN = "lan.corp.example.net.";
 
+const MIX = "mix.example.com.";
+const FAR = "far.example.net.";
+
+/** The name servers of a delegation, by what Digby knows of each: `known` ones have an address in our zones, the others don't. */
+const NAMED = {
+	private: { host: `ns1.${MIX}`, known: "10.0.60.71" },
+	second: { host: "nsb.example.com.", known: "10.0.60.72" },
+	public: { host: `ns3.${MIX}`, known: "203.0.113.71" },
+	// These two are found over a stub zone.
+	far: { host: `ns4.${FAR}`, found: "10.0.60.73" },
+	farPublic: { host: `ns5.${FAR}`, found: "203.0.113.72" },
+	inside: { host: `ns6.${MIX}` },
+	none: { host: "nsc.example.com." }
+};
+/** Those that can be asked from outside whatever else the delegation has. */
+const OPEN = ["public", "farPublic"];
+
 const pick = (random, list) => list[random.int(list.length)];
+
+/** The servers of that delegation: a private one always, and with it what makes the route known or not. */
+const mixture = (random) => [
+	"private",
+	...pick(
+		random,
+		pick(random, [
+			[[], ["second"]],
+			[["far"], ["inside"], ["none"], ["second", "far", "inside"]],
+			[["public"], ["second", "public"], ["none", "public"], ["farPublic"], ["far", "farPublic"], ["inside", "farPublic"]]
+		])
+	)
+];
 
 function layout(random) {
 	const hiddenBelow = random.int(2) === 0;
@@ -70,6 +100,9 @@ function build(made, leaking = false) {
 		{ name: "example.com.", kind: "hosted", records: [`k8s NS ns1.${CORP}`] },
 		{ name: CORP, kind: made.corpKind, hidden: made.corpHidden, to: SERVERS[made.corpServers] }
 	];
+	const mix = made.mix.map((each) => NAMED[each]);
+	zones[1].records.push(...mix.flatMap(({ host, known }) => [`${MIX} NS ${host}`, ...(known ? [`${host} A ${known}`] : [])]));
+	zones.push({ name: FAR, kind: "stub", to: ["10.0.60.53"] });
 	if (made.hiddenBelow) zones.push({ name: LAN, kind: "hosted", hidden: true, records: ["z A 10.0.10.30"] });
 	if (made.visibleBelow) zones.push({ name: VIS, kind: "stub", to: ["203.0.113.61"] });
 	const orgNs = [];
@@ -90,6 +123,8 @@ function build(made, leaking = false) {
 				zone: `${made.corpTarget === null ? `x A ${PRIVATE_ONLY[0]}` : x}\nonly A ${PRIVATE_ONLY[1]}\nns1 A 203.0.113.60`
 			},
 			"k8s.example.com.": { at: "203.0.113.60", zone: "app A 203.0.113.85" },
+			[FAR]: { at: "10.0.60.53", zone: `ns4 A ${NAMED.far.found}\nns5 A ${NAMED.farPublic.found}` },
+			[MIX]: { at: Object.values(NAMED).flatMap(({ known, found }) => known ?? found ?? []), zone: "app A 203.0.113.86" },
 			[VIS]: { at: "203.0.113.61", zone: "www A 203.0.113.82" }
 		}
 	});
@@ -171,6 +206,16 @@ async function trial(made, questions, { faulty = false, leaking = false, seen = 
 		const same = await run(alone, outside, "outside");
 		if (outcome(out) !== outcome(same)) broken.push(`${outside}: ${outcome(out)} after the inside, ${outcome(same)} alone`);
 	}
+	// A private server is asked from outside only when the whole route was known at the start and has no public one.
+	const start = asked(site).length;
+	const out = await run(site, `app.${MIX}`, "outside");
+	const reached = since(site, start).some((line) => line.startsWith("10.0.60.7"));
+	const whole = made.mix.every((each) => NAMED[each].known !== undefined);
+	const open = made.mix.some((each) => OPEN.includes(each));
+	const what = open ? "routeOpen" : whole ? "routePrivate" : "routeUnknown";
+	seen[what] = (seen[what] ?? 0) + 1;
+	if (reached !== (whole && !open)) broken.push(`${made.mix}: a private server was ${reached ? "" : "not "}asked from outside`);
+	if (Array.isArray(got(out)) !== (whole || open)) broken.push(`${made.mix}: ${JSON.stringify(got(out))} from outside`);
 	for (const line of asked(site)) {
 		const [to, name] = line.split(" ");
 		if (PUBLIC_DNS.test(to) && ours(made, name)) broken.push(`a public server was asked for a name of ours: ${line}`);
@@ -182,8 +227,10 @@ async function trial(made, questions, { faulty = false, leaking = false, seen = 
 /** The layouts of a seed, each with its questions. */
 function* layouts(count) {
 	const random = createRandom({ seed: SEED });
+	// From numbers of its own, so that the rest of a layout doesn't depend on it.
+	const other = createRandom({ seed: SEED + 1 });
 	for (let i = 0; i < count; i++) {
-		const made = layout(random);
+		const made = { ...layout(random), mix: mixture(other) };
 		yield { made, questions: Array.from({ length: EACH }, () => [pick(random, NAMES), pick(random, NAMES)]) };
 	}
 }
@@ -194,7 +241,17 @@ describe.each(RUNS)("P15, %s", (_, wall) => {
 	beforeEach(() => takeDown(wall));
 
 	it(`holds over ${LAYOUTS} layouts`, async () => {
-		const seen = { ours: 0, privateInPublic: 0, mixed: 0, cnameHidden: 0, visibleBelow: 0, hiddenBelow: 0 };
+		const seen = {
+			ours: 0,
+			privateInPublic: 0,
+			mixed: 0,
+			cnameHidden: 0,
+			visibleBelow: 0,
+			hiddenBelow: 0,
+			routeOpen: 0,
+			routePrivate: 0,
+			routeUnknown: 0
+		};
 		const distinct = new Set();
 		const broken = [];
 		for (const { made, questions } of layouts(LAYOUTS)) {

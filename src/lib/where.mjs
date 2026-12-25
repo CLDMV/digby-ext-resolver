@@ -28,8 +28,6 @@ import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 
 const PORT = 53;
-/** The rank of a private address, the last one (`rank`). */
-const WORST = 2;
 /** An address without its zone (`%eth0`). */
 const unzoned = (text) => String(text).split("%")[0];
 
@@ -176,31 +174,14 @@ export function createWhere({ ranges, question }) {
 		return why === "private" ? 2 : 1;
 	}
 
-	/**
-	 * Which servers of a route's own zone a client's question may go to: those of the best rank the route has, whether they are listed
-	 * or were looked up. One sieve is for one visit to the zone, since what is known about its servers grows on the way.
-	 * @param {number} [least] the best rank that is known already. 0 is also for a route of which something can't be known
-	 */
-	function sieve(lan, least = WORST) {
-		let best = least;
-		let held = [];
-		const release = () => held.splice(0).map(({ server }) => server);
-		return Object.freeze({
-			best: () => best,
-			/** Servers as they become known. Gives those that can be asked now; one that a better one may still replace waits. */
-			take(servers) {
-				for (const server of servers) {
-					const at = rank(server, lan);
-					if (at === null) continue;
-					best = Math.min(best, at);
-					held.push({ server, at });
-				}
-				held = held.filter(({ at }) => at <= best);
-				return best === 0 ? release() : [];
-			},
-			/** No better one can come any more: those that waited. */
-			rest: release
-		});
+	/** The addresses our own zones give for a name server that the route lists by name only. []: Digby doesn't know them by itself. */
+	function known(host, route, address) {
+		try {
+			const addresses = quiet(address(host, route))?.addresses;
+			return Array.isArray(addresses) && addresses.every((each) => octetsOf(each) !== null) ? addresses : [];
+		} catch {
+			return [];
+		}
 	}
 
 	/**
@@ -236,30 +217,39 @@ export function createWhere({ ranges, question }) {
 	}
 
 	/**
-	 * The start of a walk at a route: the first `lookup.names` of the servers this client may be sent to. They are chosen from the whole
-	 * list, and Digby itself counts there too: a public server that can't be asked is still one the route has.
+	 * The start of a walk at a route: the first `lookup.names` of the servers this client may be sent to. For a client outside they are
+	 * chosen here, once, from what Digby knows by itself: the best rank the whole route has, with Digby's own addresses counted. When
+	 * anything about the route isn't known, that may be a public server, so only public ones are asked. `takes` says so of a server that
+	 * is found later.
 	 */
-	function begin(name, route, { lan, isolated }) {
+	function begin(name, route, { address, lan, isolated }) {
 		const origin = origins.route(route.id);
-		const { parts, bad, whole } = listed(route, (address, port) => ({ address, port, origin, route: route.kind, from: route }));
+		const entry = (address, port) => ({ address, port, origin, route: route.kind, from: route });
+		const { parts, bad, whole } = listed(route, entry);
 		if (!isolated) unread.route += bad;
+		const named = parts.filter((part) => part.host !== undefined);
+		if (lan !== true) for (const part of named) part.servers = known(part.host, route, address).map((each) => entry(each, PORT));
 		const servers = parts.flatMap((part) => part.servers);
-		// A server that isn't known may be a public one.
-		const known = whole && bad === 0 && (parts.length <= limits.lookup.names || parts.every((part) => part.host === undefined));
-		const sift = sieve(lan, known ? WORST : 0);
-		const best = new Set([...sift.take(servers), ...sift.rest()].filter((server) => !own.has(server)));
+		const all = whole && bad === 0 && parts.every((part) => part.servers.length > 0);
+		const best = all ? Math.min(...servers.map((server) => rank(server, lan) ?? Infinity)) : 0;
+		const takes = (server) => rank(server, lan) === best;
 		const chosen = parts
-			.map((part) => ({ ...part, servers: part.servers.filter((server) => best.has(server)) }))
-			.filter((part) => part.host !== undefined || part.servers.length > 0)
+			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server)) }))
+			.filter(({ host, servers: its, taken }) => taken.length > 0 || (host !== undefined && its.length === 0))
 			.slice(0, limits.lookup.names);
-		const list = chosen.flatMap((part) => part.servers);
-		const names = chosen.filter((part) => part.host !== undefined).map((part) => ({ host: part.host, from: route }));
-		if (list.length === 0 && names.length === 0) {
+		if (chosen.length === 0) {
 			const loop = servers.length > 0 && servers.every((server) => own.has(server));
 			count(loop ? "loop" : "route", isolated);
 			throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
 		}
-		return { zone: fold(route.zone), list, names, origin, from: route, sift: lan === true ? null : () => sieve(lan, sift.best()) };
+		const list = chosen.flatMap((part) => (part.host === undefined ? part.taken : []));
+		const names = chosen
+			.filter((part) => part.host !== undefined)
+			.map(({ host, taken }) => {
+				const addresses = taken.map((server) => server.address);
+				return { host, from: route, given: addresses.length > 0 ? { addresses } : undefined };
+			});
+		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes };
 	}
 
 	/**
