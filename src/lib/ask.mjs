@@ -323,6 +323,8 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			how.sent = true;
 			if (own === null) call.repeats.set(repeat, repeats + 1);
 			admitted = true;
+			// The trial of a server that has rested is this call's, whether it sends the question or joins it.
+			if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
 			return { release };
 		};
 		const entry = onInternet(server) ? "recursion" : server.port === 53 ? "forward" : "forward.any";
@@ -342,7 +344,6 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			time,
 			gate,
 			start(ending, release, heard) {
-				if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
 				const sent = { question, server, entry, transport, flags, edns, lower: how.lower, mix, bare: how.bare, time };
 				return launch(ending, release, heard, sent, call);
 			}

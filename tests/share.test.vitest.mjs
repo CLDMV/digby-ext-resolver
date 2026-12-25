@@ -552,6 +552,19 @@ describe("noted once (rule 7)", () => {
 		expect([held(world, S).srtt, held(world, S).spread]).toEqual([100, 50]);
 	});
 
+	it("a call that joins takes the trial of a rested server, when the one that began it could not", async () => {
+		const world = createWorld();
+		serve(world, S, () => null);
+		for (const name of ["a.example.com.", "b.example.com.", "c.example.com."]) world.servers.silent(world.call(), S, name);
+		world.clock.advance(limits.rest.server.first + 1);
+		// A shortened name's silence counts against nobody, so it claims nothing.
+		const short = put(world, S, { short: true });
+		expect(held(world, S).trial).toBe(false);
+		const full = put(world, S);
+		expect([sent(world), held(world, S).trial, held(world, S).until - world.clock.now()]).toEqual([1, true, limits.wait.first]);
+		await finish(world, short, full);
+	});
+
 	it("a server of a route is heard once, and each call is told to watch", async () => {
 		const { watch, heard } = watching();
 		const world = createWorld({ watch });
