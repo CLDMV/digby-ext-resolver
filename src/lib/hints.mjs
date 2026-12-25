@@ -56,9 +56,6 @@ export const HINTS = Object.freeze(
 	].map(([letter, ...addresses]) => Object.freeze({ host: `${letter}.root-servers.net.`, addresses: Object.freeze(addresses) }))
 );
 
-/** The key of a name with exactly one label: `domain.key` writes each label after its length. */
-const isTopCut = (key) => key !== "" && key.length === 1 + key.charCodeAt(0);
-
 /** DS and NSEC, and the signatures over them, are what the root says of its own about a name below it. */
 function isProof(record, types) {
 	if (record.type === types.DS || record.type === types.NSEC) return true;
@@ -204,12 +201,14 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	const handed = () => (refusal() === null ? held() : null);
 
 	const hinted = hints.flatMap((hint) => hint.addresses);
+	/** The set's addresses, undefined without a set. */
+	const known = () => held()?.glue.map((each) => each.address);
 	/** The addresses to ask: those of the set, else the hints'. */
-	const targets = () => held()?.glue.map((each) => each.address) ?? hinted;
+	const targets = () => known() ?? hinted;
 
 	/** Is this one of the root's addresses, of the hints or of the present set? */
 	function isRoot(address) {
-		const all = [...hinted, ...(held()?.glue ?? []).map((each) => each.address)];
+		const all = [...hinted, ...(known() ?? [])];
 		return all.some((each) => each.toLowerCase() === address.toLowerCase());
 	}
 
@@ -245,7 +244,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	/** A good set ends everything that went wrong before it, and goes to whoever waited. */
 	function took({ cut, ttl }) {
 		store.root.set({ ...store.root.get(), cut });
-		signs.clear();
+		// The end of the state forgets the signs; otherwise only its own clean reply takes an address out.
+		if (intercepted) signs.clear();
 		intercepted = false;
 		since = null;
 		pause = 0;
@@ -378,7 +378,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 				if (!call.isolated) sign(address);
 				return false;
 			}
-			if (verdict === "no" && isTopCut(key) && !call.isolated) extra();
+			if (verdict === "no" && wire().domain.count(cut) === 1 && !call.isolated) extra();
 			return true;
 		},
 

@@ -1,6 +1,6 @@
 # The root's servers
 
-To look a name up by itself, the resolver has to start at the root of the DNS. This page says where it gets the root's servers from, how old that knowledge may get, and what "this network redirects DNS questions" means. The walk down from the root and the settings page are not built yet.
+To look a name up by itself, a resolver has to start at the root of the DNS. This page says where the root's servers come from, how old that knowledge may get, and what "this network redirects DNS questions" means. **The resolver does not use this part yet:** nothing starts it, and looking names up from the root, forwarding and the settings page are still to be built.
 
 ## Where the list comes from
 
@@ -11,7 +11,7 @@ The package carries the 13 root server names with their 26 addresses, copied fro
 - The list is asked for again when three quarters of its time to live have passed. A time to live under an hour counts as an hour, one over a week as a week.
 - If that fails, the list in hand stays in use, for as long as it takes. The resolver tries again after a minute, then after two, four and so on up to an hour.
 - With no list yet (for instance when the machine starts before the router is up) it tries every 5 seconds.
-- While there is no list, a lookup waits for it up to its own time limit and then fails as not ready.
+- While there is no list, whoever asks for it waits up to its own time limit and is then told it is not ready.
 
 ## "This network redirects DNS questions"
 
@@ -19,10 +19,10 @@ Some networks send every DNS question to a resolver of their own, wherever it wa
 
 Signs from two different root addresses mean the network redirects. While that is so:
 
-- The resolver hands the root's list to nobody, so no lookup starts from the root. This protects the names in the house too, since whoever answers instead may know them.
+- The root's list is handed to nobody, so that no lookup can start from the root. This is meant to protect the names in the house too, since whoever answers instead may know them.
 - It asks again every minute. The first real reply from the root ends the state.
 
-The fix is on the network: turn off the router's or the provider's DNS redirection, or use a forwarder instead of looking names up from the root.
+The fix is on the network: turn off the router's or the provider's DNS redirection.
 
 A router that answers "no such name" in place of the root, without either sign, is not noticed this way.
 

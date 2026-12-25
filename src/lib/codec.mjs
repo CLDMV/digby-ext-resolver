@@ -29,6 +29,7 @@ const REQUIRED = [
 	"constants.opcode",
 	"constants.edns.option",
 	"domain.canonical",
+	"domain.count",
 	"domain.key",
 	"domain.within",
 	"rdata.encode",

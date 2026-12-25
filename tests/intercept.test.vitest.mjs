@@ -26,6 +26,7 @@ import {
 	HINTED4,
 	HOSTS,
 	addressesOf,
+	askedAddresses,
 	createRootWorld,
 	cutOf,
 	hijacked,
@@ -229,6 +230,19 @@ describe("when the network intercepts", () => {
 		await ask(made, ONE, { name: "nosuch." });
 		await ask(made, TWO);
 		expect(made.root.status().intercepted, "rule 7: the clean address is taken out").toBe(false);
+	});
+
+	it("rule 7: a good round leaves the sign of an address it didn't ask", async () => {
+		const made = await primed();
+		serveAll(made, [ONE, TWO, TLD.address], ra);
+		await ask(made, ONE);
+		// A round at once (rule 9), which asks the set's addresses and none of the hints'.
+		const from = made.exchange.calls.length;
+		await ask(made, TLD.address, { cut: "com.", server: TLD });
+		const asked = askedAddresses(made).slice(from);
+		expect([asked.length, asked.includes(ONE), made.root.cut() !== null]).toEqual([2, false, true]);
+		await ask(made, TWO);
+		expect(made.root.status().intercepted, "rule 7: a good round leaves another address's sign").toBe(true);
 	});
 
 	it("rule 7: takes `ns.arpa.` and `a.root-servers.net.` with AA as the root's own", async () => {
