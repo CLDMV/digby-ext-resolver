@@ -10,7 +10,7 @@ A server near the root doesn't need the whole name to say who is next. It is ask
 
 The first four such questions add one label each. Longer names add several at a time, so that no name takes more than ten. Labels that begin with an underscore, as in `_25._tcp.mail.example.net.`, are added together.
 
-Some servers answer these partial questions wrongly. If one says the name doesn't exist, fails, or stays silent, the full name is asked of the same servers at once. After a failure that the full name gets past, those servers are sent full names for as long as they are remembered. A forwarder is always sent the full name, and so is everybody when minimising is switched off.
+Some servers answer these partial questions wrongly. If one says the name doesn't exist, fails, or stays silent, the full name is asked of the same servers at once. After a failure that the full name gets past, those servers are sent full names for as long as they are remembered. The servers of the root and of top-level domains are the exception: they are made for short names, so they keep being asked for those. A forwarder is always sent the full name, and so is everybody when minimising is switched off.
 
 ## Which addresses a name server has
 
@@ -23,4 +23,4 @@ An address that came from the public DNS is never followed into a private networ
 - No server of a zone can be reached, all stay silent, or none gives a usable reply.
 - No name server of a zone has an address that may be asked. This includes two zones whose name servers can only be found through each other.
 - A limit is reached. One lookup has at most 80 exchanges and about 4 seconds. In one call there are at most 12 lookups of name servers, for at most 4 different name servers of one zone, and 4 deep.
-- Somebody else answers in place of the root servers. Then nothing below the root can be trusted to be what it says, and no further name is sent out, also where the way was already known. Names that go to servers of your own are still found.
+- Somebody else answers in place of the root servers ([The root's servers](root.md)). This is judged for IPv4 and IPv6 separately: a name whose servers only have addresses of the redirected kind can't be found. If neither is left, nothing below the root can be trusted to be what it says, and no further name is sent out, also where the way was already known. Names that go to servers of your own are still found.

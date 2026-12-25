@@ -34,7 +34,7 @@ const { choice, exchange, health, rest, wait, keep } = limits;
 /** One server: the port is part of it, two ports are two servers. */
 export const idOf = (server) => `${server.address.toLowerCase()} ${server.port}`;
 const keyOf = (server) => [server.address.toLowerCase(), server.port];
-const familyOf = (address) => (address.includes(":") ? 6 : 4);
+export const familyOf = (address) => (address.includes(":") ? 6 : 4);
 
 /**
  * A server of the internet, not one an administrator configured. Only what such a server does is noted against it, its cuts or
@@ -46,7 +46,7 @@ export const onInternet = (server) => server.route === null;
 export const isForwarder = (server) => server.route === "forward";
 
 /** The next pause after `pause` (0 or none: there was none): the first, then twice as long up to the most. */
-const doubled = (pause, { first, most }) => (pause ? Math.min(2 * pause, most) : first);
+export const doubled = (pause, { first, most }) => (pause ? Math.min(2 * pause, most) : first);
 /** Is EDNS switched off for the server whose entry this is, at `now`? */
 const ednsOff = (held, now) => held.edns > now;
 

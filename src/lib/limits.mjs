@@ -61,9 +61,24 @@ export const limits = freeze({
 	},
 	// How long something is kept. Seconds, like a TTL.
 	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
+	// Priming the root. Milliseconds: `empty` between rounds while there is no set, and between checks of a shut family while no
+	// family is seen to be redirected; `pause` after a failed round with a set, and `pause.first` is also the minute between checks of
+	// a shut family and between checks started by a reply of a top-level domain's server; `check` is the time of one check of a
+	// family. `renew` is a percentage of the NS TTL, which counts as at least `life.least` and at most `life.most` seconds. Counts:
+	// `probes` addresses of one family a probe asks; `signs` addresses with a sign that start the check of a family, also the number
+	// of addresses a check asks at once, and of foreign replies that shut a family or take it out of one question.
+	prime: {
+		empty: 5_000,
+		pause: { first: 60_000, most: 3_600_000 },
+		renew: 75,
+		life: { least: 3_600, most: 604_800 },
+		probes: 2,
+		signs: 2,
+		check: 2_000
+	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
-	// DNSSEC checking. Counts; `tolerance` is in seconds.
+	// DNSSEC checking. Counts; `tolerance` is in seconds. `covers`: NSEC records looked at that cover the same name.
 	check: {
 		signatures: 100,
 		failed: 16,
@@ -75,10 +90,13 @@ export const limits = freeze({
 		rounds: 2_000,
 		iterations: 50,
 		pause: 8,
-		tolerance: 300
+		tolerance: 300,
+		covers: 4
 	},
-	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets.
-	rsa: { bits: { least: 1024, most: 4096 }, exponent: 4 },
+	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets. 5, because BIND's old "large exponent"
+	// 4294967297 has 5 octets, and a zone whose DS records name only such a key would fail its check. A longer one is
+	// still refused: a large exponent makes every check with the key expensive.
+	rsa: { bits: { least: 1024, most: 4096 }, exponent: 5 },
 	// Entries in a lookup's trace.
 	trace: { steps: 200 },
 	// The memory. `outside` is the percentage of its size that the outside may hold, `top` the percentage of a side up to which the
@@ -102,5 +120,18 @@ export const limits = freeze({
 	// The most records of answer and authority a reply may have to be read. A count.
 	reply: { records: 2048 },
 	// A referral. The most DS, NSEC, NSEC3 and RRSIG records kept with a cut, together.
-	referral: { records: 32 }
+	referral: { records: 32 },
+	// The root's keys. `tries`: root addresses one question of a round goes to. `empty`: milliseconds between rounds while there is no
+	// set in date. `renew` after a good round and `retry` after a failed one with a set in hand are seconds, and `share` is what the TTL
+	// and the time left on the signature are divided by for each (RFC 5011 2.3).
+	anchors: {
+		tries: 4,
+		empty: { first: 5_000, most: 60_000 },
+		renew: { least: 3_600, most: 1_296_000 },
+		retry: { least: 3_600, most: 86_400 },
+		share: { good: 2, failed: 10 }
+	},
+	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
+	// written when it began that much later than the one stored.
+	time: { root: 3_600, store: 86_400 }
 });

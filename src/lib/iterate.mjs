@@ -30,13 +30,13 @@
  * null when it was anything else.
  */
 
-import { barred, redirects, rejection } from "./ask.mjs";
+import { redirects, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { negative } from "./life.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { sets } from "./sets.mjs";
-import { isForwarder, LAST } from "./servers.mjs";
+import { familyOf, isForwarder, LAST } from "./servers.mjs";
 
 /** The failures that say something about the servers asked, not about this call or this host. */
 const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
@@ -108,7 +108,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 	/**
 	 * Which addresses does a host of a cut have, as far as that is known without asking a server? `address` is asked first, then the
-	 * glue, then the memory. What is left to look up goes to `visit.pending`.
+	 * glue, then `seek` for the rest.
 	 */
 	function hostAddresses(state, half, cut, start, visit, { host, from }, self) {
 		const { call } = state;
@@ -132,39 +132,76 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			}
 			visit.said.push({ host, from });
 		}
-		const add = (address, found) => visit.servers.push(named(address, cut.origin, found, host, from));
-
-		/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
-		const familyOf = (address) => (address.includes(":") ? 6 : 4);
-		const counts = (address) => !barred(call, { address }) && call.ranks[familyOf(address)] < LAST;
-
 		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
-		for (const each of glue) add(each.address, each.origin);
-		let found = glue.some((each) => counts(each.address));
-		if (found) return;
+		for (const each of glue) visit.servers.push(named(each.address, cut.origin, each.origin, host, from));
+		const each = {
+			host,
+			from,
+			addresses: glue.map(({ address }) => address),
+			left: [4, 6]
+				.filter((family) => !glue.some(({ address }) => familyOf(address) === family))
+				.sort((a, b) => call.ranks[a] - call.ranks[b])
+		};
+		visit.hosts.push(each);
+		visit.servers.push(...seek(state, half, cut, start, visit, each));
+	}
+
+	/**
+	 * What does this call need of a host beside the addresses it has? Nothing while it can count on one of them, else the families
+	 * that are left: from the memory, or by a lookup, which goes to `visit.pending`. This is the one place that decides it. It is
+	 * asked when the visit begins, and again before the visit ends, since a family may have been shut in between.
+	 * @param {{ host: string, from: object | null, addresses: string[], left: number[] }} each `left` are the families that neither the
+	 *   glue, the memory nor a lookup was asked for
+	 * @returns {object[]} the servers that the memory gave
+	 */
+	function seek(state, half, cut, start, visit, each) {
+		const { call } = state;
+		const { domain } = wire();
+		const { host, from } = each;
+		/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
+		const counts = (address) => !ask.barred(call, { address, route: null }) && call.ranks[familyOf(address)] < LAST;
+		if (each.addresses.some(counts)) return [];
 
 		// For a name at or below a route's zone only what that route said counts.
 		let wanted = ["public"];
 		if (start !== null) wanted = domain.within(host, start.zone) ? [start.origin] : [start.origin, "public"];
-		const families = call.ipv6 === "off" ? [4] : [4, 6].sort((a, b) => call.ranks[a] - call.ranks[b]);
+		const servers = [];
 		const unknown = [];
-		for (const family of families) {
-			if (glue.some((each) => familyOf(each.address) === family)) continue;
+		const left = [];
+		for (const family of each.left) {
+			// No lookup for an address that can't be asked. A family that is shut may hide a server; one the setting leaves out doesn't.
+			if (ask.bars(call, family)) {
+				if (ask.shuts(call, family)) visit.missing = true;
+				left.push(family);
+				continue;
+			}
 			const kept = cuts.address.find(half, host, family, { address: state.question, origins: wanted });
 			if (kept === null) {
 				unknown.push(family);
 				continue;
 			}
-			for (const address of kept.addresses) add(address, kept.origin);
+			for (const address of kept.addresses) servers.push(named(address, cut.origin, kept.origin, host, from));
+			each.addresses.push(...kept.addresses);
 			visit.said.push(...kept.entry.said);
-			if (kept.addresses.some(counts)) found = true;
 		}
-		if (!found && unknown.length > 0) visit.pending.push({ host, from, families: unknown });
+		if (unknown.length > 0 && !each.addresses.some(counts)) visit.pending.push({ host, from, families: unknown, each });
+		else left.push(...unknown);
+		each.left = left;
+		return servers;
 	}
 
 	/** One cut as this walk sees it now: the servers that are known, the hosts still to look up and `more` for ask.cut. */
 	function open(state, half, cut, start, depth, self) {
-		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false };
+		const visit = {
+			servers: [],
+			hosts: [],
+			pending: [],
+			said: [...(cut.entry?.said ?? [])],
+			origin: cut.origin,
+			full: cut.whole,
+			failed: false,
+			missing: false
+		};
 		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
 		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name, self);
 		visit.more = further(state, half, cut, start, visit, depth, self);
@@ -210,7 +247,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		}
 
 		/** Take what a lookup gives, as this cut's servers. */
-		function wait(child, { host, from }) {
+		function wait(child, { host, from, families, each }) {
 			self.needs.add(child);
 			const learn = () => {
 				if (child.ours) claimed(visit, self);
@@ -220,7 +257,12 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					(out) => {
 						learn();
 						tally.stops.set(host, out.stop);
-						if (out.addresses.length > 0) visit.said.push(...out.said);
+						if (out.addresses.length > 0) {
+							visit.said.push(...out.said);
+							// A lookup ends at the first family that gives something: those after it are left.
+							each.addresses.push(...out.addresses);
+							each.left.push(...families.slice(families.indexOf(familyOf(out.addresses[0])) + 1));
+						}
 						for (const address of out.addresses) found.push(named(address, cut.origin, out.found, host, from));
 					},
 					// What ends the call: every other end is a result. That the public DNS can't be asked ends only a walk that goes there: a
@@ -245,6 +287,21 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		};
 
 		/**
+		 * May none of a host's addresses be asked any more, though it had some? Then a family was shut since, and what the host has
+		 * of the other one is needed now.
+		 * @returns {boolean} is there anything new to ask or to look up?
+		 */
+		function again() {
+			const before = visit.pending.length;
+			for (const each of visit.hosts) {
+				const gone = each.addresses.length > 0 && each.addresses.every((address) => ask.barred(state.call, { address, route: null }));
+				if (gone) found.push(...seek(state, half, cut, start, visit, each));
+			}
+			for (const { host } of visit.pending) wanted.add(host);
+			return found.length > 0 || visit.pending.length > before;
+		}
+
+		/**
 		 * Every lookup is over and there is no further server. May one be missing, and through whose fault? Decided here only.
 		 * @returns {null | false} null: the cut has no other server that could be found, or only through its own silent ones, so the
 		 *   question can count against it. false: one may be missing. Without any server to ask it throws what stopped the lookups:
@@ -254,11 +311,11 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			if (broken !== null) throw broken;
 			for (const { host } of visit.pending) if (!tally.stops.get(host)) tally.stops.set(host, UNASKED);
 			const stop = joined([...tally.stops].filter(([host, each]) => wanted.has(host) && each !== null).map(([, each]) => each));
-			if (stop !== null && stop.why !== null && visit.servers.every((server) => barred(state.call, server))) {
+			if (stop !== null && stop.why !== null && visit.servers.every((server) => ask.barred(state.call, server))) {
 				throw rejection(stop.why.code, `the name servers of ${cut.zone} could not be looked up`, { at: stop.at });
 			}
 			// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
-			return (stop !== null && stop.at !== key) || visit.origin === "none" ? false : null;
+			return (stop !== null && stop.at !== key) || visit.origin === "none" || visit.missing ? false : null;
 		}
 
 		return async function more() {
@@ -280,7 +337,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					else wait(other ?? begin(next), next);
 				}
 				if (running.size > 0) await Promise.race(running);
-				else if (found.length === 0) return ended();
+				else if (found.length === 0 && !again()) return ended();
 			}
 		};
 	}
