@@ -34,7 +34,10 @@ const KID = "kid.example.com.";
 const KID_AT = "203.0.113.8";
 
 const world = ({ sign, more = "", tree } = {}) => {
-	const zones = chain({ more: { [EXAMPLE_ZONE]: `${delegate("kid", "ns1.kid", KID_AT)}\nx.y.ent A 10.0.10.9${more}` }, sign: { [EXAMPLE_ZONE]: sign } });
+	const zones = chain({
+		more: { [EXAMPLE_ZONE]: `${delegate("kid", "ns1.kid", KID_AT)}\nx.y.ent A 10.0.10.9${more}` },
+		sign: { [EXAMPLE_ZONE]: sign }
+	});
 	zones[KID] = { at: KID_AT, zone: "www A 10.0.10.7\nback CNAME www.example.com." };
 	return signedWorld(zones, { tree });
 };
@@ -58,7 +61,8 @@ describe("a denial", () => {
 		const where = await world({ sign });
 		const out = await where.ask(name, { type: kind, wanted: true });
 		expect(came(out)).toEqual([rcode, true]);
-		expect([has(out.value, type.SOA), has(out.value, type.RRSIG), has(out.value, sign === undefined ? type.NSEC : type.NSEC3)]).toEqual([true, true, true]);
+		const proof = sign === undefined ? type.NSEC : type.NSEC3;
+		expect([has(out.value, type.SOA), has(out.value, type.RRSIG), has(out.value, proof)]).toEqual([true, true, true]);
 	});
 
 	it.each([
@@ -83,7 +87,8 @@ describe("a denial", () => {
 	});
 
 	it("hands out nothing it didn't look at", async () => {
-		const stray = { name: "stray.example.com.", type: type.NSEC, class: 1, ttl: 300, data: { next: "stray2.example.com.", types: [type.A] } };
+		const data = { next: "stray2.example.com.", types: [type.A] };
+		const stray = { name: "stray.example.com.", type: type.NSEC, class: 1, ttl: 300, data };
 		const where = await world({ tree: about(NONE, (message) => ({ ...message, authorities: [...message.authorities, stray] })) });
 		const out = await where.ask(NONE, { wanted: true });
 		expect(came(out)).toEqual([3, true]);
@@ -148,7 +153,8 @@ describe("a shortened name that gets NXDOMAIN", () => {
 		let where;
 		// NXDOMAIN, with the signed record of the whole name beside: it is there, and only the type isn't.
 		const forged = (message) => {
-			const record = where.tree.signed(EXAMPLE_ZONE).filter((each) => each.name === full && (each.type === type.NSEC || signs(each, type.NSEC, full)));
+			const signed = where.tree.signed(EXAMPLE_ZONE);
+			const record = signed.filter((each) => each.name === full && (each.type === type.NSEC || signs(each, type.NSEC, full)));
 			return { ...message, rcode: 3, authorities: [...message.authorities, ...record] };
 		};
 		where = await world({ tree: about("ent.example.com.", forged) });

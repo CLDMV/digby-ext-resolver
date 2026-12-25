@@ -61,7 +61,8 @@ const proven = (out) => out.state === "secure" && out.optout !== true;
 const UNCHECKED = Object.freeze({ state: "unchecked" });
 
 /** A part of a chain that goes on may not rest on a wildcard or a DNAME: their proofs are not sent with it. */
-const authenticated = (checks, next) => checks.length > 0 && checks.every(proven) && (next === null || !checks.some((check) => check.expanded));
+const authenticated = (checks, next) =>
+	checks.length > 0 && checks.every(proven) && (next === null || !checks.some((check) => check.expanded));
 
 /** The rcode of a negative reply. Nobody signs what a server wrote, so a proof decides where there is one. */
 function rcodeOf(denial, reply) {
@@ -150,7 +151,8 @@ function single(set) {
  * nothing exists `[RFC 6672 §2.4]`; the records asked for; the name's CNAME.
  * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], alias?: object, dname?: object, made?: object,
  *   long?: true } | null} `end`: the records that settle the name, with their signatures. `cname`: the link to the next name, with its
- *   signatures and the DNAMEs it came from. `alias` and `dname` are the sets that are checked for it, `made` the CNAME the DNAME gives.
+ *   signatures and the DNAMEs it came from. The set that is checked for it is `dname`, with `made` the CNAME that one gives, or
+ *   else `alias`.
  *   `long`: the DNAME, in `dname`, leads to a name that is too long. Nothing at all: the reply has nothing. null: what it has
  *   contradicts itself
  */
@@ -170,7 +172,7 @@ function step(index, name, type) {
 		if (sent !== undefined && !sent.records.every((record) => domain.equal(record.data.target, target))) return null;
 		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: above.ttl, data: { target } };
 		const cname = sent === undefined ? made : link();
-		return { cname, signatures: sent?.signatures ?? [], dnames: all(above), alias: sent, dname: above, made };
+		return { cname, signatures: sent?.signatures ?? [], dnames: all(above), dname: above, made };
 	}
 
 	// A signature that covers nothing here is a set of its own (sets.mjs), and under ANY it is no record of the name.
@@ -368,7 +370,9 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		function used(got, list) {
 			const sent = sets(spoken(got.at.reply.message.authorities, got.at.zone));
 			return list.flatMap(({ name, type: covered, ttl }) =>
-				sent.filter((set) => set.type === covered && domain.equal(set.name, name)).flatMap((set) => timed([...set.records, ...set.signatures], ttl))
+				sent
+					.filter((set) => set.type === covered && domain.equal(set.name, name))
+					.flatMap((set) => timed([...set.records, ...set.signatures], ttl))
 			);
 		}
 
@@ -383,38 +387,20 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			return { ttl: out.ttl, proofs: used(got, closer.sets), checks: [out, closer], expanded: true };
 		}
 
-		/** For something that can be done without: a check that couldn't be finished is none. The call's end and its limit are thrown on. */
-		function givenUp(error) {
-			if (error.code === "limit" || !unfinished(error)) throw error;
-			return null;
-		}
-
 		async function judgedLink(got, link) {
 			const marked = (checks) => checks.map((check) => ({ ...check, expanded: true }));
 			if (link.dname === undefined) {
 				const own = await judgedSet(got, link.alias);
 				if (own.bogus !== undefined) return own;
 				const checks = own.expanded ? marked(own.checks) : own.checks;
-				return { cname: { ...link.cname, ttl: own.ttl }, signatures: timed(link.signatures, own.ttl), dnames: [], proofs: own.proofs, checks };
+				const signatures = timed(link.signatures, own.ttl);
+				return { cname: { ...link.cname, ttl: own.ttl }, signatures, dnames: [], proofs: own.proofs, checks };
 			}
 			const above = await judgedSet(got, link.dname);
 			if (above.bogus !== undefined) return above;
-			const part = { cname: { ...link.made, ttl: above.ttl }, signatures: [], dnames: timed(link.dnames, above.ttl), proofs: above.proofs, checks: above.checks };
-			if (link.alias !== undefined) {
-				// A CNAME the server sent beside the DNAME. Unsigned it says the same as the made one. A signed one is taken when it is
-				// proven; whatever else its check comes to, the made one stands and nothing is lost.
-				const bare = link.alias.signatures.length === 0;
-				if (bare) part.cname = { ...link.cname, ttl: above.ttl };
-				const own = bare ? null : await judgedSet(got, link.alias).catch(givenUp);
-				if (own !== null && own.bogus === undefined && own.checks.every(proven)) {
-					part.cname = { ...link.cname, ttl: own.ttl };
-					part.signatures = timed(link.signatures, own.ttl);
-					part.checks = [...part.checks, ...own.checks];
-					part.proofs = [...part.proofs, ...own.proofs];
-				}
-			}
-			part.checks = marked(part.checks);
-			return part;
+			// The DNAME is what is checked (RFC 6672 5.3.1). A CNAME sent beside it is neither looked at nor handed out: the made one is.
+			const cname = { ...link.made, ttl: above.ttl };
+			return { cname, signatures: [], dnames: timed(link.dnames, above.ttl), proofs: above.proofs, checks: marked(above.checks) };
 		}
 
 		async function judgedEnd(got, records) {
@@ -445,7 +431,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			let soa = { ttl: 0, proofs: [], checks: [] };
 			let held = [];
 			if (denial.soa !== undefined) {
-				const set = sets(spoken(reply.message.authorities, zone)).find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
+				const authority = sets(spoken(reply.message.authorities, zone));
+				const set = authority.find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
 				soa = await judgedSet(got, set);
 				if (soa.bogus !== undefined) return soa;
 				held = timed([...set.records, ...set.signatures], soa.ttl);
@@ -505,7 +492,18 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			return { got, place, part };
 		}
 
-		const parts = { rcode: constants.rcode().NOERROR, cnames: [], signatures: [], dnames: [], end: [], at: null, authorities: [], proofs: [], checks: [], next: null };
+		const parts = {
+			rcode: constants.rcode().NOERROR,
+			cnames: [],
+			signatures: [],
+			dnames: [],
+			end: [],
+			at: null,
+			authorities: [],
+			proofs: [],
+			checks: [],
+			next: null
+		};
 		const done = () => {
 			const authorities = parts.next === null ? [...parts.authorities, ...parts.proofs] : [];
 			return shaped({ ...parts, authorities, authenticated: work !== null && authenticated(parts.checks, parts.next) }, asks);
@@ -528,7 +526,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 				}
 				const { reply, zone } = got.at;
 				// A target the reply says nothing about is asked for by itself.
-				if (place > 0 && got.last.end === undefined && !got.last.long && reply.kind !== "negative" && denialOf(reply.message, name, zone).soa === undefined) {
+				const said = reply.kind === "negative" || denialOf(reply.message, name, zone).soa !== undefined;
+				if (place > 0 && got.last.end === undefined && !got.last.long && !said) {
 					got = null;
 					continue;
 				}

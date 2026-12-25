@@ -36,6 +36,10 @@ A reply that doesn't hold is asked for once more, from another server or, where 
 
 With **permissive**, what would be refused is handed out as the first reply had it, not marked authenticated. So is a reply whose check couldn't be finished (a limit, or no reply to a question about keys). With **off**, nothing is checked. A client that sets "checking disabled" gets its answer unchecked in every mode.
 
+A CNAME a server sends beside its DNAME is neither checked nor handed out: the DNAME is what is checked, and the CNAME it gives is made here, without a signature of its own.
+
+With checking on, a question of type ANY for a name with more than 8 types ends with the error `limit`, also in a zone that isn't signed.
+
 The last 20 names that failed their check are listed, the newest first, with the zone, the reason and the time. Nothing reads the list to decide anything.
 
 A referral for a zone higher up that was forged and kept fails the zones below it. Before a zone is blamed, the kept referral its lookup rests on is dropped, with the referrals that came from its servers, and the zone is asked for once more from above it. This happens at most once in each time a zone rests as bad. Where the referrals of two zones above one another were forged, one lookup drops one of them and fails, and a later one gets through once the zone's rest is over: 5 seconds the first time. An isolated lookup changes nothing that is kept, so it doesn't ask again; the next ordinary lookup does.

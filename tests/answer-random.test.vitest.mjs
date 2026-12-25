@@ -140,7 +140,8 @@ async function run(seed, { validation = "on" } = {}) {
 			if (!questions.includes(key)) questions.push(key);
 			if (questions.indexOf(key) !== which) return message;
 			const out = CHANGES[change](message);
-			const count = (each) => JSON.stringify([each.answers, each.authorities], (_, value) => (typeof value === "bigint" ? String(value) : value));
+			const plain = (_, value) => (typeof value === "bigint" ? String(value) : value);
+			const count = (each) => JSON.stringify([each.answers, each.authorities], plain);
 			if (count(out) !== count(message)) touched = question.type;
 			return out;
 		}
