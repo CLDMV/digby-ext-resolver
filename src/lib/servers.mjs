@@ -23,13 +23,16 @@
  * What is known about a server or a cut lives in the store, under the side of the call and the origin of the server. An isolated call
  * reads it and changes nothing. Only the numbers of running exchanges, the state of the two address families and the time of the last
  * good exchange are shared by all. Lame, down, failed and the families count only for servers of the internet (`route: null`).
+ *
+ * Whether a configured server is down is said by Digby's own check alone (watch.mjs). Its state is held here, in memory and not in
+ * the store, whose notes end too soon for it, for each side, origin, address and port.
  */
 
 import { limits } from "./limits.mjs";
 import { global, near } from "./ranges.mjs";
 import { kinds } from "./store.mjs";
 
-const { choice, exchange, health, rest, wait, keep } = limits;
+const { choice, exchange, health, rest, wait, keep, probe: check } = limits;
 
 /** One server: the port is part of it, two ports are two servers. */
 export const idOf = (server) => `${server.address.toLowerCase()} ${server.port}`;
@@ -114,6 +117,51 @@ export function createServers({ clock, random, store, probe }) {
 
 	const side = (call) => store.for(call.lan, { isolated: call.isolated });
 
+	/** What the check of configured servers knows, for watch.mjs. A walk apart reads what the server's own route learnt. */
+	const checks = new Map();
+	const checkKey = (call, server) => `${call.lan === true} ${server.learnt ?? server.origin} ${idOf(server)}`;
+	/** Is a configured server down? A server of the internet never is, in this sense. */
+	const gone = (call, server) => !onInternet(server) && checks.get(checkKey(call, server))?.down === true;
+	const watched = Object.freeze({
+		find: (call, server) => checks.get(checkKey(call, server)),
+		/** The entry of a server, a new one when there is none. Entries that weren't used for `probe.forget` go then. */
+		add(call, server) {
+			const key = checkKey(call, server);
+			let entry = checks.get(key);
+			if (entry !== undefined) return entry;
+			const now = clock.now();
+			for (const [other, held] of checks) if (!held.running && now - held.used >= check.forget * 1000) checks.delete(other);
+			const { address, port, route, from } = server;
+			entry = {
+				lan: call.lan === true,
+				address,
+				port,
+				server: { address, port, route, from, origin: server.learnt ?? server.origin },
+				ipv6: call.ipv6,
+				passed: false,
+				down: false,
+				since: null,
+				/** Checks in a row that stayed silent. */
+				silent: 0,
+				/** How many packets have counted, and how many had when the last check ended. */
+				seq: 0,
+				before: 0,
+				/** Since when the checks fail while the server answers other questions. */
+				failing: null,
+				checked: null,
+				running: false,
+				due: null,
+				need: null,
+				used: now,
+				copied: null
+			};
+			checks.set(key, entry);
+			return entry;
+		},
+		all: () => checks.values(),
+		clear: () => checks.clear()
+	});
+
 	/** What is held about a server, or an empty object. */
 	const read = (call, server) => side(call).get("server", keyOf(server), { origins: [server.origin] })?.value ?? {};
 
@@ -151,6 +199,9 @@ export function createServers({ clock, random, store, probe }) {
 	});
 
 	return Object.freeze({
+		down: gone,
+		watched,
+
 		families: Object.freeze({
 			/** The machine's own addresses, at the start and whenever its interfaces change. */
 			addresses(list) {
@@ -227,9 +278,10 @@ export function createServers({ clock, random, store, probe }) {
 		/**
 		 * How long the next exchange with a server is waited for, in milliseconds. A forwarder gets the setting: its time depends on
 		 * the name. For any other, each silence of the server in this call, but one to a shortened name, doubles the wait, and over TCP it
-		 * is `wait.tcp` times as long.
+		 * is `wait.tcp` times as long. A configured server that is down is waited for `wait.least`.
 		 */
 		wait(call, server, transport = "udp") {
+			if (gone(call, server)) return Math.min(wait.least, call.timeout);
 			if (isForwarder(server)) return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);
@@ -363,8 +415,8 @@ export function createServers({ clock, random, store, probe }) {
 		},
 
 		/**
-		 * The next server of a cut. A forwarder: among those asked least often, the first of the list, which is the administrator's
-		 * order. Any other, in this order: asked less often in this round, the better family, not silent in this call, not down, not
+		 * The next server of a cut. A configured server that is down is passed over while another of the pool isn't.
+		 * A forwarder: among those asked least often, the first of the list, which is the administrator's order. Any other, in this order: asked less often in this round, the better family, not silent in this call, not down, not
 		 * lame for the cut, and for a signed zone with EDNS. Among equals: with `choice.other` percent one outside `choice.spread` of
 		 * the fastest, else one within it.
 		 * @param {object} call
@@ -373,7 +425,9 @@ export function createServers({ clock, random, store, probe }) {
 		 * @param {boolean} signed
 		 * @param {string} [cut] the key of the cut
 		 */
-		choose(call, pool, tries, signed, cut) {
+		choose(call, all, tries, signed, cut) {
+			const up = all.filter((server) => !gone(call, server));
+			const pool = up.length > 0 ? up : all;
 			if (isForwarder(pool[0])) {
 				const least = Math.min(...pool.map((server) => tries.get(server) ?? 0));
 				return pool.find((server) => (tries.get(server) ?? 0) === least);

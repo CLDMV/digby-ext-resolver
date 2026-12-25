@@ -87,6 +87,8 @@ export function createWhere({ ranges, question }) {
 	const stoppedNames = [];
 	/** For the `address` of one call: what it said about each name. */
 	const memos = new WeakMap();
+	/** The checks and test names of our own. */
+	const ourCalls = new WeakSet();
 
 	function count(rule, isolated) {
 		if (!isolated) rules[rule]++;
@@ -116,6 +118,14 @@ export function createWhere({ ranges, question }) {
 			}
 			unread.own = bad;
 			mine = next;
+		},
+
+		/**
+		 * This call is a check or a test name of ours: it holds nothing of a client's, so `may` doesn't ask who it is for. For
+		 * watch.mjs, right after `begin`, and nobody else.
+		 */
+		call(call) {
+			ourCalls.add(call);
 		},
 
 		/** @param {{ address: string, port?: number }} server */
@@ -298,11 +308,12 @@ export function createWhere({ ranges, question }) {
 			count(rule, call.isolated);
 			return rule === "loop" ? "loop" : "may";
 		};
-		if (outside) {
-			const address = question(call);
-			// A call that nobody knows. (`concealed` counts for itself.)
-			if (address === undefined || concealed(asked.name, address, call.isolated)) return "may";
-		}
+		const ours = ourCalls.has(call);
+		const address = ours ? undefined : question(call);
+		// A call that nobody knows. (`concealed` counts for itself.)
+		if (outside && !ours && (address === undefined || concealed(asked.name, address, call.isolated))) return "may";
+		// `start` has seen to this for every other call.
+		if (ours && mine === null) return no("unready");
 		if (own.has(server)) return no("loop");
 		if (server.route !== null && server.route !== undefined) {
 			const zone = server.from?.zone ?? (server.route === "forward" ? "." : null);
