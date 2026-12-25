@@ -44,16 +44,17 @@ export function createWatch({ ask, clock, servers, own }) {
 	/**
 	 * When is the next check of this server due? null: none is. The one place for it. The first goes with the first question, the second
 	 * right after a silent first. While the server is down, or a question to it is in doubt, there is one every `probe.every`, else
-	 * one with the first question after `probe.idle`.
+	 * one with the first question after `probe.idle`. As long as none has passed, a server that dies can't be told from one that answers
+	 * no check, so then it is one with the first question after `probe.again`.
 	 */
 	function due(entry) {
-		const { checked, doubt, machine, used } = entry;
+		const { checked, doubt, machine, passed, used } = entry;
 		if (entry.running) return null;
 		if (checked === null) return used;
 		const silent = watched.silences(entry);
 		if (silent > 0 && silent < probe.silent) return checked;
 		if (watched.down(entry) || doubt === machine.heard) return checked + probe.every;
-		return used - checked >= probe.idle ? used : null;
+		return used - checked >= (passed ? probe.idle : probe.again) ? used : null;
 	}
 
 	/** One timer, set to the next moment something is due. A check that waits for a free place is started by the check that ends. */

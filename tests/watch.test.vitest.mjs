@@ -231,6 +231,28 @@ describe("a dead server", () => {
 		expect([checks(rig).length, stateOf(rig, S).down, stateOf(rig, S).passed]).toEqual([2, true, false]);
 	});
 
+	it("is asked again a minute after a check that didn't pass, so that a server first heard by a question is still found dead", async () => {
+		const rig = createRig();
+		const server = serve(rig, S);
+		server.up = false;
+		const list = [route(S, { kind: "forward" })];
+		await ask(rig, list, "a");
+		await rig.clock.run(5_000);
+		const down = stateOf(rig, S).down;
+		// It returns, and a client's question is there before the next check.
+		server.up = true;
+		await ask(rig, list, "b");
+		const heard = [stateOf(rig, S).down, stateOf(rig, S).passed];
+		await rig.clock.run(60_000);
+		await ask(rig, list, "c");
+		await rig.clock.run(10);
+		server.up = false;
+		const start = rig.clock.now();
+		await ask(rig, list, "dead");
+		await until(rig, start + 8_000);
+		expect([down, heard, stateOf(rig, S).down]).toEqual([true, [false, false], true]);
+	});
+
 	it("H22: the only server of a stub zone restarts for three minutes and is answered within 5 s of its return", async () => {
 		const { rig, server, list } = await known();
 		server.up = false;

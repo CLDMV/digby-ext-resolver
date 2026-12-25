@@ -107,8 +107,8 @@ export const limits = freeze({
 	// Names that `hidden` stopped, listed in the status. A count.
 	hidden: { list: 20 },
 	// The check of a configured server. Milliseconds; `silent` counts checks in a row and `together` checks at once; `forget` is in
-	// seconds.
-	probe: { wait: 1_500, every: 5_000, silent: 2, idle: 3_600_000, forget: 86_400, copy: 60_000, together: 16 },
+	// seconds. `again` stands in for `idle` until a check has passed.
+	probe: { wait: 1_500, every: 5_000, silent: 2, idle: 3_600_000, again: 60_000, forget: 86_400, copy: 60_000, together: 16 },
 	// Servers that ask Digby back. Milliseconds; `names` counts test names that are out at once.
 	back: { keep: 7_200_000, every: 3_600_000, again: 60_000, names: 256 }
 });
