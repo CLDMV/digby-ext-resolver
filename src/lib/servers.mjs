@@ -143,10 +143,9 @@ export function createServers({ clock, random, store, probe }) {
 				since: null,
 				/** Checks in a row that stayed silent. */
 				silent: 0,
-				/** How many packets have counted, and how many had when the last check ended. */
+				/** How many packets have counted. */
 				seq: 0,
-				before: 0,
-				/** Since when the checks fail while the server answers other questions. */
+				/** The first check of those that have stayed silent since one passed. */
 				failing: null,
 				checked: null,
 				running: false,

@@ -45,10 +45,14 @@ export function createWatch({ ask, clock, servers, own }) {
 
 	/** The next check is due at `at`. With `need`, it is dropped if anything has come from the server since that count. */
 	function plan(entry, at, need = null) {
-		if (entry.due === null || at < entry.due) {
+		if (entry.due === null) {
 			entry.due = at;
 			entry.need = need;
-		} else if (need === null) entry.need = null;
+		} else {
+			entry.due = Math.min(entry.due, at);
+			// The later silence counts: what came before it says nothing about it. Without a count, the check is due whatever came.
+			entry.need = need === null || entry.need === null ? null : Math.max(entry.need, need);
+		}
 		run();
 	}
 
@@ -77,11 +81,12 @@ export function createWatch({ ask, clock, servers, own }) {
 		for (const entry of ready.sort((a, b) => a.due - b.due)) {
 			if (running.size >= probe.together) break;
 			if (entry.due === null || entry.running) continue;
-			// A down server that no client asked for during `probe.idle` isn't checked any more.
-			const unused = entry.down && now - entry.used >= probe.idle;
+			// A server that no client asked for during `probe.idle` isn't checked any more, and what its last check showed is old.
+			const unused = now - entry.used >= probe.idle;
 			const moot = entry.need !== null && entry.seq !== entry.need;
 			entry.due = null;
-			if (!unused && !moot) start(entry);
+			if (unused) entry.silent = 0;
+			else if (!moot) start(entry);
 		}
 		arm();
 	}
@@ -117,9 +122,6 @@ export function createWatch({ ask, clock, servers, own }) {
 	 */
 	function judge({ entry, sent, seq, answered }, out) {
 		const now = clock.now();
-		/** Something else came from the server since the check before this one. */
-		const busy = entry.seq !== entry.before;
-		entry.before = entry.seq;
 		const again = () => plan(entry, Math.max(now, entry.checked + probe.every));
 		if (answered) {
 			entry.passed = true;
@@ -131,13 +133,10 @@ export function createWatch({ ask, clock, servers, own }) {
 			if (entry.down || entry.silent > 0) again();
 			return;
 		}
-		// "Passed" is forgotten when every check for `probe.forget` stayed silent while the server answered other questions.
-		if (!busy) entry.failing = null;
-		else {
-			entry.failing ??= sent;
-			if (now - entry.failing >= probe.forget * 1000) entry.passed = false;
-		}
 		if (entry.down) return again();
+		// "Passed" is forgotten when every check for `probe.forget` stayed silent while the server answered other questions.
+		entry.failing ??= { at: sent, seq };
+		if (now - entry.failing.at >= probe.forget * 1000 && entry.seq !== entry.failing.seq) entry.passed = false;
 		// Something came from the server while this check ran: it shows nothing.
 		if (entry.seq !== seq) {
 			entry.silent = 0;
@@ -151,6 +150,7 @@ export function createWatch({ ask, clock, servers, own }) {
 		if (entry.passed || entry.seq === 0) {
 			entry.down = true;
 			entry.since = now;
+			entry.failing = null;
 			again();
 		}
 	}

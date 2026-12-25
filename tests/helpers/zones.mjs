@@ -33,8 +33,10 @@ import { settle } from "./asking.mjs";
 import { wellFormed } from "./shape.mjs";
 import { createResolve } from "../../src/lib/answer.mjs";
 import { createAsk } from "../../src/lib/ask.mjs";
+import { createBack } from "../../src/lib/back.mjs";
 import { createCuts } from "../../src/lib/cut.mjs";
 import { createWalk } from "../../src/lib/iterate.mjs";
+import { createWatch } from "../../src/lib/watch.mjs";
 import { createRanges } from "../../src/lib/ranges.mjs";
 import { createServers } from "../../src/lib/servers.mjs";
 import { createStore } from "../../src/lib/store.mjs";
@@ -167,9 +169,9 @@ export function publicDns({ root = "", net = "", org = "", com = "", more = {} }
 /**
  * The whole resolver in front of the stand-in engine.
  * @param {object} options `zones` of the engine, `tree` the servers (walking.mjs), `list` and `networks` for ranges, `own` for
- *   `where.own.set` (null: it is never called), `seed`, `servers` options of createTree
+ *   `where.own.set` (null: it is never called), `seed`, `servers` options of createTree, `watching` for watch.mjs and back.mjs
  */
-export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8"], networks = [], own, seed = 1, servers: treeOptions = {} } = {}) {
+export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8"], networks = [], own, seed = 1, servers: treeOptions = {}, watching = false } = {}) {
 	const clock = createClock();
 	const { exchange } = createTree(tree, { clock, ...treeOptions });
 	const random = createRandom({ seed });
@@ -179,9 +181,20 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 	const servers = createServers({ clock, random, store });
 	const ranges = createRanges({ list, own: networks });
 	let walk;
-	const where = createWhere({ ranges, question: (call) => walk.question(call) });
+	let watch;
+	let back;
+	const where = createWhere({ ranges, question: (call) => walk.question(call), marked: (address, port) => back?.has(address, port) === true });
 	if (own !== null) where.own.set(own ?? { listeners: [{ address: OURS, port: 53 }], outside: [], interfaces: [OURS] });
-	const ask = createAsk({ exchange, clock, random, servers, may: where.may });
+	const forward = (target, names) => Object.fromEntries(names.map((name) => [name, (...args) => target()[name](...args)]));
+	const hooks = watching && {
+		watch: forward(() => watch, ["asked", "silent", "spoke", "passed"]),
+		back: forward(() => back, ["sent"])
+	};
+	const ask = createAsk({ exchange, clock, random, servers, may: where.may, ...hooks });
+	if (watching) {
+		watch = createWatch({ ask, clock, servers, own: where.own });
+		back = createBack({ clock, random, ask, own: where.own });
+	}
 	const cuts = createCuts({ ranges, clock, random });
 	const addresses = [tree["."].at].flat();
 	const hosts = addresses.map((address, i) => `${String.fromCharCode(97 + i)}.root-servers.net.`);
@@ -200,7 +213,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 	const questions = [];
 
 	/** The options of a question, as the engine gives them to a client inside or outside. */
-	function optionsFor(client, name, { type = "A", route, isolated = false, wanted = false, stop, address } = {}) {
+	function optionsFor(client, name, { type = "A", route, isolated = false, wanted = false, stop, address, asker } = {}) {
 		const lan = client === "inside";
 		const way = route !== undefined ? route : engine.route(lan, name);
 		const code = types[type];
@@ -209,6 +222,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 			view: lan ? "home" : "stranger",
 			route: way,
 			isolated,
+			...(asker !== undefined && { asker }),
 			dnssec: { wanted, unchecked: false },
 			stop: stop ?? ((each) => engine.stops(each, { lan, route: way, type: code })),
 			address:
@@ -228,7 +242,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 		return out;
 	}
 
-	const site = { clock, exchange, store: real, servers, ranges, where, ask, cuts, walk, engine, resolve, optionsFor, question, questions };
+	const site = { clock, exchange, store: real, servers, ranges, where, ask, watch, back, cuts, walk, engine, resolve, optionsFor, question, questions };
 	return site;
 }
 

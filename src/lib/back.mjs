@@ -165,7 +165,8 @@ export function createBack({ clock, random, ask, own }) {
 		sent(packet, server, end, call) {
 			const asked = stopped ? null : read(packet);
 			if (asked === null) return NOTHING;
-			const quiet = call.isolated && !call.ours;
+			// A walk apart notes nothing about the servers it asks, so no test name goes to them.
+			const quiet = (call.isolated && !call.ours) || server.origin === "none";
 			const entry = { id: asked.id, octets: asked.octets, server, end, quiet, lan: call.lan };
 			let held = running.get(asked.key);
 			if (held === undefined) running.set(asked.key, (held = new Set()));
