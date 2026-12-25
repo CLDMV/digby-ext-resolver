@@ -36,7 +36,7 @@ import { negative } from "./life.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { sets } from "./sets.mjs";
-import { isForwarder, LAST } from "./servers.mjs";
+import { familyOf, isForwarder, LAST } from "./servers.mjs";
 
 /** The failures that say something about the servers asked, not about this call or this host. */
 const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
@@ -135,7 +135,6 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		const add = (address, found) => visit.servers.push(named(address, cut.origin, found, host, from));
 
 		/** Can this call count on the address? Not where it may not ask it, or its family is absent or rests: then the other one is needed. */
-		const familyOf = (address) => (address.includes(":") ? 6 : 4);
 		const counts = (address) => !barred(call, { address }) && call.ranks[familyOf(address)] < LAST;
 
 		const glue = cut.glue.filter((each) => domain.equal(each.host, host));
