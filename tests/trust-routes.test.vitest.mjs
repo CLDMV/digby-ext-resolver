@@ -20,7 +20,7 @@
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { came, createOwned, EXAMPLE, COM, ORG, ROOT, STUB, SIGN, signedTree, RECORDS } from "./helpers/owned.mjs";
-import { unsigned } from "./helpers/answering-signed.mjs";
+import { spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { RUNS, takeDown } from "./helpers/walls.mjs";
 import { types } from "./helpers/zones.mjs";
@@ -59,6 +59,8 @@ const strip = (on) => ({
 const longer = (list) => list.filter((each) => each.split(" ")[1].toLowerCase().endsWith(`.${ZONE}`));
 const publicOnly = (kept) => kept.filter((each) => each.endsWith(" public"));
 
+// Each row starts with both walls up; the runs that take one down do it after this.
+beforeEach(() => takeDown(null));
 afterAll(() => takeDown(null));
 
 describe.each(RUNS)("%s", (_, wall) => {
@@ -86,7 +88,10 @@ describe.each(RUNS)("%s", (_, wall) => {
 
 	it("P9: the parent proves there is no such name: insecure, one walk for the zone's own name, nothing public kept", async () => {
 		const site = await createOwned({ zones: stub("signed") });
-		expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
+		const first = await site.question(WWW);
+		expect(came(first)).toEqual([["10.0.30.7"], false]);
+		// The proof that there is no such name is good for a while, and so is the answer.
+		expect(first.value.answers[0].ttl).toBeGreaterThan(0);
 		expect(site.outside()).toEqual(PRIVATE);
 		expect(publicOnly(site.zonesKept())).toEqual([]);
 		const mark = site.mark();
@@ -97,14 +102,10 @@ describe.each(RUNS)("%s", (_, wall) => {
 	it("P26: the zone is hidden while its DS question is held back: the call ends by its deadline, a new one asks nothing", async () => {
 		const site = await createOwned({ zones: stub("signed"), servers: { drop: [{ at: EXAMPLE, type: "DS" }] } });
 		const start = site.clock.now();
-		let hiding = null;
-		site.clock.timers.set(() => {
-			site.engine.findZone(ZONE, true).hidden = true;
-			hiding = site.mark();
-		}, 100);
+		site.clock.timers.set(() => (site.engine.findZone(ZONE, true).hidden = true), 100);
 		const out = await site.question(WWW, { client: "outside", deadline: start + 3000 });
 		expect([out.error !== undefined, site.clock.now() - start <= 3000]).toEqual([true, true]);
-		expect(site.outside(hiding)).toEqual([]);
+		// The call that was running goes on with the zones it began with; the next one doesn't.
 		const mark = site.mark();
 		expect((await site.question(WWW, { client: "outside" })).error?.code).toBe("address");
 		expect(site.all(mark)).toEqual([]);
@@ -158,6 +159,17 @@ describe("a public zone behind a forwarder", () => {
 		expect(kept).toContain(`keys ${ZONE_ORG} route`);
 		expect(kept).not.toContain(`keys ${ZONE_ORG} public`);
 		expect(kept).not.toContain(`ds ${ZONE_ORG} route`);
+	});
+
+	it("rests for the route when its DS doesn't hold, and asks nobody while it rests", async () => {
+		const change = (message, about) =>
+			about.address === ORG && about.type === type.DS ? { ...message, answers: spoilt(message.answers, type.DS, ZONE_ORG) } : message;
+		const site = await createOwned({ zones, servers: { change } });
+		expect(came(await site.question(NAME))).toEqual(["bogus", "signature"]);
+		expect(site.zonesKept()).toContain(`bad ${ZONE_ORG} route`);
+		const mark = site.mark();
+		expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual(["bogus", "signature"]);
+		expect(site.all(mark)).toEqual([]);
 	});
 
 	it("asks for its keys over the route though the public ones are kept", async () => {

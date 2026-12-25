@@ -108,7 +108,7 @@ const signedFrom = (reply, zone) =>
  * `gate`: "all", every reply is checked; "signed", only one the zone signed, since asking the public parent gives the name away;
  * "none", nothing is. For `ds` (what the parent says at the name) and `own` (what the zone says itself): `ask`, the options of
  * `walk.find`; `from`, the origins read; `drop`, the origins dropped from; `aside`, the origin the DS verdict is kept under when the
- * replies it rests on may not be.
+ * replies it rests on may not be. `verdict`, only for the zone of the route: the origin that what is said of the zone is kept under.
  * `how` is what goes on with the zone: a zone above the route's is one of the public tree. `outer` marks one that is looked at only
  * for a private zone: nothing is written for it, and what was asked for it is noted with the verdict.
  */
@@ -117,7 +117,7 @@ function way(how, name) {
 	const side = (ask, from, more) => ({ ask, from, drop: from, aside: null, ...more });
 	if (!start) {
 		const open = side({ start: null, apart: how.apart }, ["public"]);
-		return { gate: "all", how, ds: open, own: open };
+		return { gate: "all", how, ds: open, own: open, verdict: null };
 	}
 	const gate = start.above === "public" || start.above === "signed" ? start.above : "none";
 	const shown = gate === "public" ? "all" : gate;
@@ -127,12 +127,12 @@ function way(how, name) {
 		return way(quietly ? { start: null, apart: true, outer: true } : { start: null, apart: false }, name);
 	}
 	const routed = side({ start, apart: false }, [start.origin]);
-	if (!same(name, start.zone)) return { gate: shown, how, ds: routed, own: routed };
+	if (!same(name, start.zone)) return { gate: shown, how, ds: routed, own: routed, verdict: null };
 	const parent = side({ start: null, apart: quietly }, ["public", start.origin], {
 		drop: quietly ? [start.origin] : ["public", start.origin],
 		aside: quietly ? start.origin : null
 	});
-	return { gate: shown, how, ds: parent, own: routed };
+	return { gate: shown, how, ds: parent, own: routed, verdict: start.origin };
 }
 
 /**
@@ -150,9 +150,12 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	};
 	const read = (work, how, kind, name) => {
 		const at = way(how, name);
-		const { from } = kind === "ds" || kind === "whole" ? at.ds : at.own;
+		const parents = kind === "ds" || kind === "whole";
+		const { from } = parents ? at.ds : at.own;
 		const entry = usable(handle(work, at.how), kind, name, { address: walk.question(work.call), origins: from });
-		if (at.how.outer && entry !== null) work.rests.push(...entry.said);
+		// Also what a private zone's verdict is read from in public.
+		const outward = at.how.outer || (parents && at.ds.aside !== null && entry?.origin === "public");
+		if (outward && entry !== null) work.rests.push(...entry.said);
 		return entry;
 	};
 	/** What a call remembers of a zone is remembered for the way it was had. */
@@ -434,21 +437,26 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	 */
 	async function chain(work, how, name) {
 		const said = await parentOf(work, how, name);
-		// Is this the zone of a route? The administrator made it, so it exists, and its verdict is kept for the route.
-		const ours = how.start && same(name, how.start.zone) ? how.start : null;
+		// `verdict` is there for the zone of a route. The administrator made it, so it exists, and its verdict is kept for the route.
+		const {
+			verdict,
+			ds: { aside }
+		} = way(how, name);
+		// What a private zone's verdict depended on: what is kept for the route depends on it too.
+		const rested = aside === null ? [] : [...(said.filing?.said ?? []), ...work.rests];
 		const none = said.v === "nocut" || said.v === "nxdomain";
-		if (ours !== null && !said.kept && said.v !== "bogus" && (none || way(how, name).ds.aside !== null)) {
+		if (verdict !== null && !said.kept && said.v !== "bogus" && (none || aside !== null)) {
 			const state = said.v === "ds" ? "secure" : "insecure";
 			const value = { state, records: said.records, at: clock.now() };
-			const filed = { said: said.filing?.said, under: said.filing?.under };
-			note(work, how, "ds", name, { origin: ours.origin, above: ours.origin, value, ttl: said.ttl, ...filed });
+			const filed = aside === null ? { said: said.filing?.said, under: said.filing?.under } : { said: rested };
+			note(work, how, "ds", name, { origin: verdict, above: verdict, value, ttl: said.ttl, ...filed });
 		}
 		const unsigned = (origin) => insecure(name, { origin, until: clock.now() + said.ttl * 1000, rest: said.mem });
 		if (said.v === "insecure") return unsigned(said.origin);
 		if (said.filing !== undefined) work.filing.set(name, said.filing);
 		if (said.v === "bogus") return ofZone(name, said.failed, said.mem);
 		// We were sent to a zone, or a signature named one, that its parent says isn't there.
-		if (said.v !== "ds") return ours !== null ? unsigned(ours.origin) : bogus(name, "denial", "absent", { rest: said.mem });
+		if (said.v !== "ds") return verdict !== null ? unsigned(verdict) : bogus(name, "denial", "absent", { rest: said.mem });
 
 		const found = await dnskey(work, how, name);
 		live(work);
@@ -461,8 +469,6 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		if (out.failed !== undefined) return ofZone(name, out.failed, mem);
 
 		const ttl = Math.min(out.ttl, said.ttl);
-		// Kept keys stand for the verdict too, so they depend on what a private zone's verdict depended on.
-		const rested = way(how, name).ds.aside === null ? [] : (said.filing?.said ?? []);
 		note(work, how, "keys", name, {
 			origin: found.origin,
 			above: said.origin,
@@ -586,10 +592,17 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 				if (out.v === "ds" || out.v === "insecure") return { ...out, mem: cut.old };
 			}
 		}
-		// The DS verdict of a private zone rests on public replies that aren't kept. It is kept for the route, with what they depended on.
-		const { aside } = way(how, name).ds;
-		const settled = (out, said = []) =>
-			aside === null ? out : { ...out, origin: aside, filing: { origin: aside, above: aside, said: [...said, ...work.rests] } };
+		// What is said of a route's zone, a rest too, is kept for the route. The DS verdict of a private one rests on public replies that
+		// aren't kept: it is the route's as a whole, with what they depended on.
+		const {
+			verdict,
+			ds: { aside }
+		} = way(how, name);
+		const settled = (out, said = []) => {
+			if (aside !== null) return { ...out, origin: aside, filing: { origin: aside, above: aside, said: [...said, ...work.rests] } };
+			if (verdict === null || out.filing === undefined) return out;
+			return { ...out, filing: { ...out.filing, origin: verdict } };
+		};
 		// Below an unsigned zone nobody is asked for a DS: its servers needn't know the type, and their silence would fail the name.
 		// Only "insecure" counts. Anything else, also no answer, changes nothing: the "zone" above may be one forged referral.
 		const up = await stateOf(work, how, nearest(work, how, name)).catch((error) => {
@@ -669,7 +682,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 			const out = await deny(work, how, { name, type: DS, found: { zone: from.limit, origin: from.origin, reply }, raw: from.raw });
 			if (out.state === "bogus") return handOn(out);
 			if (out.state === "insecure") return out.shown ? unsigned(out) : handOn(out);
-			if (out.verdict === "nxdomain") return says("nxdomain", out);
+			if (out.verdict === "nxdomain") return says("nxdomain", out, { ttl: out.ttl });
 			return out.cut === true ? unsigned(out) : noCut(out);
 		}
 		return handOn(from.raw ? bogus(from.limit, "missing", "reply") : await missing(work, how, name, from.limit, true));

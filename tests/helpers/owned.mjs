@@ -168,7 +168,7 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 	site.zonesKept = () =>
 		real
 			.entries()
-			.filter((entry) => ["ds", "keys", "whole", "cut"].includes(entry.kind))
+			.filter((entry) => ["ds", "keys", "whole", "cut", "bad"].includes(entry.kind))
 			.map((entry) => `${entry.kind} ${entry.key} ${entry.origin === "public" ? "public" : entry.origin === "none" ? "none" : "route"}`)
 			.sort();
 	return site;
