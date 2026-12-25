@@ -208,7 +208,7 @@ describe("what resolve hands the walk", () => {
 		const where = world();
 		const walk = counting(where.walk);
 		const resolve = createResolve({ walk, clock: where.clock });
-		const out = await settle(where, resolve({ name: WWW, type: types.A, class: 3 }, undefined));
+		const out = await settle(where, resolve({ name: WWW, type: types.A, class: 3 }, optionsFor()));
 		expect([out.error?.code, walk.runs.length, where.exchange.calls.length]).toEqual(["failed", 0, 0]);
 	});
 });
