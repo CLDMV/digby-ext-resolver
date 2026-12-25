@@ -28,7 +28,7 @@
  *
  * `servers`, `ask` and the root need one another: `createServers({ probe: (family) => root.probe(family) })` and
  * `createAsk({ notice: (info, call) => root.notice(info, call), gate: { shut: (family) => root.family.shut(family),
- * settled: (family, options) => root.family.settled(family, options) } })`.
+ * held: (family) => root.family.held(family), settled: (family, options) => root.family.settled(family, options) } })`.
  */
 
 import { lastsUntil, rejection } from "./ask.mjs";
@@ -322,6 +322,9 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		return family !== undefined && isShut(family);
 	}
 
+	/** Does a check hold the family with this number? */
+	const checking = (number) => families.get(number)?.state === "held";
+
 	function clearCheckTimer(family) {
 		if (family.timer === null) return;
 		clock.timers.clear(family.timer);
@@ -563,6 +566,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		family: Object.freeze({
 			/** @param {4|6} number is the family asked nothing on the internet but `. NS`? */
 			shut,
+			/** @param {4|6} number does a check hold the family? */
+			held: checking,
 			/**
 			 * Resolves when no check holds the family, or at the deadline, or at the signal. It never rejects.
 			 * @param {4|6} number
@@ -570,11 +575,10 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 			 * @returns {Promise<void>}
 			 */
 			async settled(number, options) {
-				const family = families.get(number);
 				// It may be held again by the time a waiter wakes up.
-				while (family?.state === "held") {
+				while (checking(number)) {
 					try {
-						await family.waiting.wait(options);
+						await families.get(number).waiting.wait(options);
 					} catch {
 						return;
 					}

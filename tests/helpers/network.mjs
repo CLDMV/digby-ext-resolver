@@ -39,10 +39,17 @@ export const EXAMPLE_NET = "2001:db8:1::20";
 export const EXAMPLE_ORG = ["203.0.113.30", "2001:db8:1::30"];
 export const HOUSE = "10.0.10.53";
 
+/** The root's set: four hosts, each with an address of both families, as the real root's have. */
+const ROOT_HOSTS = ROOT4.map((address, i) => {
+	const host = `${"abcd"[i]}.root-servers.net.`;
+	return `. NS ${host}\n${host} A ${address}\n${host} AAAA ${ROOT6[i]}`;
+}).join("\n");
+
 export const ZONES = {
 	".": {
 		at: [...ROOT4, ...ROOT6],
-		zone: `com. 86400 NS ns.nic.com.
+		zone: `${ROOT_HOSTS}
+			com. 86400 NS ns.nic.com.
 			ns.nic.com. A ${COM[0]}
 			ns.nic.com. AAAA ${COM[1]}
 			net. 86400 NS ns.nic.net.
@@ -124,15 +131,14 @@ export function createNetwork({ seed = 1, zones = ZONES, present = [4], ipv6, ga
 	const store = createStore({ clock, size: 8_000_000 });
 	let root;
 	const servers = createServers({ clock, random, store, probe: (family) => root.probe(family) });
-	/** How often a lookup was held up: something happened between asking the gate and its answer. */
+	/** How often a lookup was held up by a check. */
 	const count = { waited: 0 };
 	const own = {
 		shut: (family) => root.family.shut(family),
+		held: (family) => root.family.held(family),
 		settled: (family, options) => {
-			const before = [clock.now(), calls.length];
-			return root.family.settled(family, options).then(() => {
-				if (clock.now() !== before[0] || calls.length !== before[1]) count.waited++;
-			});
+			count.waited++;
+			return root.family.settled(family, options);
 		}
 	};
 	const ask = createAsk({

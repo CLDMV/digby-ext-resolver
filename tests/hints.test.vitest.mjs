@@ -475,8 +475,9 @@ describe("stopping", () => {
 		// The stopped round and check, and the new ones, have ended.
 		await world.clock.run(4_000);
 		expect(world.count.end).toBe(world.count.begin);
+		// The new round had no address to ask, since the set has IPv4 only: it failed as soon as it began.
 		const rounds = six();
-		await world.clock.run(59_000);
+		await world.clock.run(55_000);
 		expect(six()).toBe(rounds);
 		await world.clock.run(1_100);
 		expect(six() > rounds, "rule 12: the next try a minute after the new round failed").toBe(true);

@@ -142,8 +142,8 @@ function classify(message, question, zone, server) {
  *   server: only `true` is yes. None of the three may be left out. `notice(info, call)`, optional, hears every reply of a server of
  *   the internet before anything is noted from what it says: `false` or a throw drops the reply.
  *
- * `gate`, optional, is `{ shut(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the internet of a shut
- * family, and `settled` resolves when no check holds the family any more. Without it no family is ever shut. The root's own question
+ * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the
+ * internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any more. Without it no family is ever shut. The root's own question
  * (a call begun with `through`) is neither held nor barred by it.
  */
 export function createAsk({ exchange, clock, random, servers, may, notice, gate }) {
@@ -323,12 +323,15 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 		let nxdomain = false;
 
 		for (;;) {
-			// Before every packet. While the family is checked, the packet waits. From the look at the gate to the packet there is no
-			// await, so that nothing changes in between.
-			if (gate !== undefined && internet && !call.through) {
-				await gate.settled(familyOf(server.address), { deadline: call.deadline, signal: call.signal });
-				// The time or the signal ended the wait: nothing was sent and nothing is noted.
-				timeLeft(call);
+			// Before every packet. While the family is checked, the packet waits, and again if the family is held once more by the time
+			// this wakes up. From the last look at the gate to the packet there is no await, so that nothing changes in between.
+			if (internet && !call.through) {
+				const family = familyOf(server.address);
+				while (gate?.held(family) === true) {
+					await gate.settled(family, { deadline: call.deadline, signal: call.signal });
+					// The time or the signal ended the wait: nothing was sent and nothing is noted.
+					timeLeft(call);
+				}
 			}
 			const refused = why(call, server);
 			if (refused !== null) return refused === "shut" ? { next: "off", shut: true } : { next: "off" };
@@ -590,7 +593,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 					if (call.signal?.aborted) throw aborted();
 					if (found === null || found === false) {
 						further = null;
-						left = found === false;
+						if (found === false) left = true;
 					} else for (const server of found) join(server);
 					continue;
 				}

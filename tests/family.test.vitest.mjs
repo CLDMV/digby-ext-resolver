@@ -12,10 +12,13 @@ import {
 	EXAMPLE_COM,
 	EXAMPLE_ORG,
 	HOUSE,
+	ORG,
 	ROOT4,
 	ROOT6,
 	ZONES,
+	answered,
 	createNetwork,
+	done,
 	lines,
 	listed,
 	look,
@@ -122,6 +125,33 @@ describe("a check holds the family", () => {
 		expect([world.clock.pending(), getEventListeners(controller.signal, "abort").length]).toEqual([before, 0]);
 		expect(lines(world)).toEqual([`R4 ${NAME} A`, `R4 ${NAME} A`, "R4 . NS", "R4 . NS"]);
 		check.release();
+	});
+
+	it("rule 10: held once more when it wakes up: it waits again, and sends nothing meanwhile", async () => {
+		let holds = 2;
+		const waits = [];
+		let world = null;
+		const gate = { shut: () => false, held: () => holds-- > 0, settled: async () => void waits.push(world.exchange.calls.length) };
+		world = await network({ gate });
+		const out = ask(world, EXAMPLE_COM, { name: "www.example.com.", cut: "example.com." });
+		await world.clock.run(0);
+		expect(waits, "rule 10: it waits again, with nothing sent").toEqual([0, 0]);
+		expect([out.value?.reply !== undefined, world.exchange.calls.length]).toEqual([true, 1]);
+	});
+
+	it("rule 2: redirection begins between two questions of a lookup: after the second sign only `. NS` goes to the family", async () => {
+		const world = await network();
+		const slow = world.real.hold(ORG[0]);
+		const lookup = world.find(WWW);
+		await world.clock.run(0);
+		expect(lines(world)).toEqual(["R4 org. A", `${ORG[0]} example.org. A`]);
+		world.redirect(4, "ra");
+		const from = world.exchange.calls.length;
+		await signs(world);
+		slow.release();
+		await done(world, lookup);
+		expect(of(world, 4, from), "rule 2: nothing but the root's own question").toEqual([...times(2, `R4 ${NAME} A`), ...times(2, "R4 . NS")]);
+		expect(answered(lookup)).toEqual(["203.0.113.85"]);
 	});
 
 	it("rule 3: a check without a reply ends after 2 s, and a lookup with a server over IPv6 left is answered", async () => {
@@ -295,7 +325,7 @@ describe("a top-level domain's server", () => {
 		const from = world.exchange.calls.length;
 		const out = ask(world, COM[0], { name: "www.example.com.", cut: "com." });
 		await world.clock.run(0);
-		expect(out.value?.next).toBe("foreign");
+		expect(out.value?.next).toBe("lame");
 		expect(status(world), "rule 8: IPv4 is checked, and IPv6 isn't held").toMatchObject({ intercepted: false, redirected: [4] });
 		expect(lines(world, from)).toEqual([`${COM[0]} www.example.com. A`, "R4 . NS", "R4 . NS"]);
 	});
@@ -306,7 +336,7 @@ describe("a top-level domain's server", () => {
 		for (let i = 0; i <= 18; i++) {
 			const out = ask(world, COM[0], { name: "www.example.com.", cut: "com." });
 			await world.clock.run(0);
-			expect(out.value?.next, "rule 8: nobody waits").toBe("foreign");
+			expect(out.value?.next, "rule 8: nobody waits").toBe("lame");
 			expect(status(world).redirected, "rule 8: nothing is shut").toEqual([]);
 			await world.clock.run(10_000);
 		}

@@ -169,7 +169,8 @@ describe("when the network intercepts", () => {
 	});
 
 	it("P23: finds it at a client's question, and hands no reply over", async () => {
-		const made = world(HINTED.map((address) => [address, answering]));
+		// The root's own question gets no authority: a reply to it with authority is taken, and notes the server's time.
+		const made = world(HINTED.map((address) => [address, (query) => (decode(query).questions[0].name === "." ? ra(query) : answering(query))]));
 		const out = watch(made.ask.cut(made.call(), { name: NAME, type: types.A, list: [rootServer(ONE), rootServer(TWO)], cut: "." }));
 		await made.clock.run(100);
 		expect([out.value, out.error?.code], "P23: no reply is handed over").toEqual([undefined, "failed"]);

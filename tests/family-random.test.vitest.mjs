@@ -139,7 +139,7 @@ describe("seeded runs", () => {
 		async () => {
 			let faults = 0;
 			for (let seed = 1; seed <= 100; seed++) {
-				const { world, model } = await play(seed, { gate: { shut: () => false, settled: async () => {} } });
+				const { world, model } = await play(seed, { gate: { shut: () => false, held: () => false, settled: async () => {} } });
 				faults += model.faults.length;
 				world.root.stop();
 			}

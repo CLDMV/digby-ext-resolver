@@ -91,7 +91,11 @@ export function createRootWorld({ seed = 1, hints = HINTS, ipv6, notice } = {}) 
 		servers,
 		may: () => true,
 		notice: notice ?? ((info, call) => root.notice(info, call)),
-		gate: { shut: (family) => root.family.shut(family), settled: (family, options) => root.family.settled(family, options) }
+		gate: {
+			shut: (family) => root.family.shut(family),
+			held: (family) => root.family.held(family),
+			settled: (family, options) => root.family.settled(family, options)
+		}
 	});
 	/** How often each was called, so that a row can see a call that was never ended. */
 	const count = { begin: 0, end: 0 };
