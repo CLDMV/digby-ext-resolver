@@ -223,6 +223,51 @@ describe.each(RUNS)("%s", (_, wall) => {
 			expect(site.outside(last)).toEqual([]);
 		});
 
+		/** The keys, no longer young, meet a forged reply and keys that don't hold either: the zone rests. Then its A replies go unsigned. */
+		const shaken = async () => {
+			const stripped = { on: false };
+			const forged = { on: false };
+			const wrong = { [type.A]: `www2.${ZONE}`, [type.DNSKEY]: ZONE };
+			const change = (message, about) =>
+				forged.on && about.address === STUB && wrong[about.type] !== undefined
+					? { ...message, answers: spoilt(message.answers, about.type, wrong[about.type]) }
+					: message;
+			const site = await warm({ stripped, servers: { change } });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			site.clock.advance(11_000);
+			forged.on = true;
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual(["bogus", "signature"]);
+			forged.on = false;
+			stripped.on = true;
+			return site;
+		};
+		// With the origin rule off no rest is kept for the route: as cold.
+		const resting = (cold) => (wall === "origin" ? cold : ["bogus", "signature"]);
+
+		it("has an unsigned reply bogus while it rests, and asks nothing outside", async () => {
+			const site = await shaken();
+			const mark = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(resting([["10.0.30.9"], false]));
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("is as cold again when the rest has ended with nothing known", async () => {
+			const site = await shaken();
+			site.clock.advance(6_000);
+			const mark = site.mark();
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], false]);
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("holds the unsigned zone below it no longer than the rest itself", async () => {
+			const site = await shaken();
+			const mark = site.mark();
+			expect(came(await site.question(NAME))).toEqual(resting([["10.0.30.7"], false]));
+			site.clock.advance(6_000);
+			expect(came(await site.question(`www2.${CHILD}`))).toEqual([["10.0.30.8"], false]);
+			expect(site.outside(mark)).toEqual([]);
+		});
+
 		it("has the unsigned zone below it insecure, cold and warm the same", async () => {
 			const cold = await warm();
 			expect(came(await cold.question(NAME))).toEqual([["10.0.30.7"], false]);

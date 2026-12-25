@@ -857,9 +857,13 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		return hidden(above, { lan: work.call.lan, address: walk.question(work.call), isolated: work.call.isolated });
 	}
 
+	/** Do we know the zone of a route to be signed? Its keys are kept, or it rests as bad and the pause still runs. */
+	const knownSigned = (work, how) =>
+		read(work, how, "keys", how.start.zone) !== null || resting(read(work, how, "bad", how.start.zone));
+
 	/**
 	 * Is a reply to be checked, and how? null: it is taken as unsigned, and nothing is asked. For a private zone only a reply it
-	 * signed is, unless its keys are kept: then every one is, `quiet` where that may not ask outside.
+	 * signed is, unless we know that it signs: then every one is, `quiet` where that may not ask outside.
 	 * @param {object} [reply] the reply being judged
 	 */
 	function judged(work, how, reply) {
@@ -867,7 +871,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const { gate } = way(how);
 		if (gate === "none" || shielded(work, how.start.zone)) return null;
 		if (gate === "all" || (reply !== undefined && signedFrom(reply, how.start.zone))) return how;
-		return read(work, how, "keys", how.start.zone) === null ? null : { ...how, quiet: true };
+		return knownSigned(work, how) ? { ...how, quiet: true } : null;
 	}
 
 	return Object.freeze({
