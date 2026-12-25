@@ -22,5 +22,5 @@ An address that came from the public DNS is never followed into a private networ
 
 - No server of a zone can be reached, all stay silent, or none gives a usable reply.
 - No name server of a zone has an address that may be asked. This includes two zones whose name servers can only be found through each other.
-- A limit is reached. One lookup has at most 80 exchanges and about 4 seconds. Name servers are looked up at most 12 times, 4 for one zone and 4 deep.
+- A limit is reached. One lookup has at most 80 exchanges and about 4 seconds. In one call there are at most 12 lookups of name servers, for at most 4 different name servers of one zone, and 4 deep.
 - Somebody else answers in place of the root servers. Then nothing below the root can be trusted to be what it says.
