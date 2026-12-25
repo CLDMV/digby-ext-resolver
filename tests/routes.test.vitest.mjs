@@ -125,7 +125,7 @@ describe("a name server at or below the route's zone (rule 8)", () => {
 		]);
 	});
 
-	it("shares no lookup between a call with the route and one without it", async () => {
+	it("answers a call with the route and one without it at once, each on its own way", async () => {
 		const site = createSite({
 			zones: [
 				{ name: "corp.example.net.", kind: "stub", to: [STUB] },
@@ -211,6 +211,24 @@ describe("a walk that leaves the route (rules 3 and 10)", () => {
 		expect(got(await site.question("x.corp.example.net."))).toBe("timeout");
 		expect(holding(site, ORG)).toEqual([]);
 		expect(kept(site)).toEqual([]);
+	});
+
+	it("notes nothing against a public server whose address had to be looked up", async () => {
+		const site = createSite({
+			zones: zones(),
+			tree: publicDns({
+				org: "other.org. NS ns.example.net.",
+				net: "ns.example.net. A 203.0.113.66",
+				more: {
+					"corp.example.net.": { at: STUB, zone: "x CNAME www.other.org." },
+					"other.org.": { at: "203.0.113.66", zone: "www A 203.0.113.80" }
+				}
+			}),
+			servers: { lame: ["203.0.113.66"] }
+		});
+		expect(got(await site.question("x.corp.example.net."))).toBe("failed");
+		expect(asked(site)).toContain("203.0.113.66 www.other.org. A");
+		expect(holding(site, "203.0.113.66")).toEqual([]);
 	});
 
 	it("keeps under the route the address of a host that the route's server named, and nothing else", async () => {

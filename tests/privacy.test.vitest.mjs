@@ -112,11 +112,11 @@ describe.each(RUNS)("%s", (_, wall) => {
 		const ORIGIN = "route#cut#k8s.example.com.#ns1.k8s.example.com.=10.0.20.60";
 		expect(await sends(site, "app.dev.k8s.example.com.")).toMatchObject({ out: ["10.0.30.8"], sent: WAY });
 		if (built) expect(kept(site)).toEqual([`inside cut dev.k8s.example.com. ${ORIGIN}`]);
-		// The same route outside: it asks the route's own server again and takes nothing from the inside.
-		expect(await sends(site, "app.dev.k8s.example.com.", { client: "outside" })).toMatchObject({
-			out: ["10.0.30.8"],
-			sent: joined ? [WAY[1]] : WAY
-		});
+		// The same route outside: it asks the route's own server again and takes nothing from the inside. With the origin rule off the
+		// glue counts as named by a public server, and such a server names no private address: stricter than as built.
+		expect(await sends(site, "app.dev.k8s.example.com.", { client: "outside" })).toMatchObject(
+			wall === "origin" ? { out: "address", sent: [WAY[0]] } : { out: ["10.0.30.8"], sent: joined ? [WAY[1]] : WAY }
+		);
 		if (built) expect(kept(site)).toEqual([`inside cut dev.k8s.example.com. ${ORIGIN}`, `outside cut dev.k8s.example.com. ${ORIGIN}`]);
 	});
 
@@ -259,10 +259,15 @@ describe.each(RUNS)("%s", (_, wall) => {
 			`${ORG} example.org. A`,
 			`${ORG} ns.example.org. AAAA`
 		];
-		for (const client of ["inside", "outside"]) {
-			expect(await sends(site, "app.pub.example.com.", { client }), client).toMatchObject({ out: "address", sent: WAY });
-		}
-		expect([kept(site), site.ranges.status().refused]).toEqual([[], 2]);
+		expect(await sends(site, "app.pub.example.com.")).toMatchObject({ out: "address", sent: WAY });
+		// "No AAAA" is what stays of the lookup, under the route; with the sides joined the outside reads it and doesn't ask again.
+		expect(await sends(site, "app.pub.example.com.", { client: "outside" })).toMatchObject({
+			out: "address",
+			sent: joined ? WAY.slice(0, 3) : WAY
+		});
+		const none = (side) => `${side} address ns.example.org. 6 route#cut#pub.example.com.#ns.example.org.=`;
+		expect(kept(site)).toEqual(joined ? [none("inside")] : [none("inside"), none("outside")]);
+		expect(site.ranges.status().refused).toBe(2);
 	});
 
 	it("P11d: a route's public server can't name a private address, whatever the list says", async () => {
@@ -473,7 +478,11 @@ describe.each(RUNS)("%s", (_, wall) => {
 			"203.0.113.55 sub.k8s.example.com. A",
 			"203.0.113.58 www.sub.k8s.example.com. A"
 		]);
-		expect((await sends(site, "ftp.sub.k8s.example.com.")).sent).toEqual(["203.0.113.58 ftp.sub.k8s.example.com. A"]);
+		// With the origin rule off the route's referral isn't kept, so it is asked for again.
+		expect((await sends(site, "ftp.sub.k8s.example.com.")).sent).toEqual([
+			...(wall === "origin" ? ["203.0.113.55 sub.k8s.example.com. A"] : []),
+			"203.0.113.58 ftp.sub.k8s.example.com. A"
+		]);
 		const route = {
 			kind: "delegation",
 			id: "cut#k8s.example.com.#ns1.k8s.example.com.=203.0.113.59",
@@ -546,6 +555,30 @@ describe.each(RUNS)("%s", (_, wall) => {
 			(await site.question("zzz.corp.example.com.", { client, wanted: true })).value?.authorities.map((entry) => entry.name.toLowerCase());
 		expect(await owners("inside")).toEqual(["corp.example.com.", "a.lan.corp.example.com."]);
 		expect(await owners("outside")).toEqual(["corp.example.com."]);
+	});
+
+	it("P31: a record of a hidden owner among the answers ends the call", async () => {
+		// The `address` of this row hides one name and not the names below it, so that such a record comes with an allowed question.
+		const make = () =>
+			createSite({
+				zones: [{ name: "d.example.net.", kind: "stub", to: ["203.0.113.56"] }],
+				tree: publicDns({
+					org: "www.example.org. A 203.0.113.80",
+					more: { "d.example.net.": { at: "203.0.113.56", zone: "sub DNAME example.org." } }
+				})
+			});
+		const hiding = (site, name) => (host, from) => {
+			if (from?.kind !== "hidden") return site.engine.address(false, host, from);
+			return host === name ? { addresses: [] } : null;
+		};
+		for (const [name, out] of [
+			["elsewhere.example.net.", ["203.0.113.80"]],
+			["sub.d.example.net.", "address"]
+		]) {
+			const site = make();
+			const answer = await sends(site, "www.sub.d.example.net.", { client: "outside", address: hiding(site, name) });
+			expect(answer.out, name).toEqual(out);
+		}
 	});
 
 	it("P33: address is asked about hidden names for a client outside only", async () => {
