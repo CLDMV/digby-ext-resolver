@@ -9,7 +9,7 @@ The package carries the 13 root server names with their 26 addresses, copied fro
 ## How old it may get
 
 - The list is asked for again when three quarters of its time to live have passed. A time to live under an hour counts as an hour, one over a week as a week.
-- If that fails, the list in hand stays in use, for as long as it takes. The resolver tries again after a minute, then after two, four and so on up to an hour.
+- If that fails, the list in hand stays in use, for as long as it takes. The resolver tries again after a minute, then after two, four and so on up to an hour. From the second try on it asks the built-in addresses as well, so a list whose servers are all gone is replaced.
 - With no list yet (for instance when the machine starts before the router is up) it tries every 5 seconds.
 - While there is no list, whoever asks for it waits up to its own time limit and is then told it is not ready.
 
@@ -20,7 +20,8 @@ Some networks send every DNS question to a resolver of their own, wherever it wa
 Signs from two different root addresses mean the network redirects. While that is so:
 
 - The root's list is handed to nobody, so that no lookup can start from the root. This is meant to protect the names in the house too, since whoever answers instead may know them.
-- It asks again every minute. The first real reply from the root ends the state.
+- It asks for the root's own name servers at once, and then every minute. The first real reply from the root ends the state. So a router that answers only for a few names of its own interrupts lookups for a moment, not for a minute.
+- A network that redirects IPv4 but not IPv6 doesn't stay in this state, because the root's reply over IPv6 ends it.
 
 The fix is on the network: turn off the router's or the provider's DNS redirection.
 

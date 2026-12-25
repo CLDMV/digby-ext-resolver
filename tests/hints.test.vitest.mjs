@@ -230,6 +230,22 @@ describe("by the clock", () => {
 		expect(ready.value).toEqual(cutOf(HOSTS));
 	});
 
+	it("rule 5: asks the hints as well after a failed round, so that a set whose servers are gone is replaced", async () => {
+		const gone = HOSTS.slice(0, 1);
+		let hosts = gone;
+		const world = createRootWorld();
+		serveAll(world, HINTED, (query) => primingReply(query, { hosts, ttl: 3_600 }));
+		refuseAll(world, addressesOf(gone));
+		world.root.start();
+		await world.clock.run(0);
+		hosts = HOSTS.slice(1);
+		await world.clock.run(2_700_000);
+		expect([world.exchange.calls.length, askedAddresses(world).at(-1)], "rule 4: the renewal asks the set alone").toEqual([2, "203.0.113.1"]);
+		expect(world.root.cut()).toEqual(cutOf(gone));
+		await world.clock.run(60_000);
+		expect(world.root.cut(), "rule 5: a set whose servers are gone is replaced").toEqual(cutOf(HOSTS.slice(1)));
+	});
+
 	it("rule 5: starts the pause again after a good round", async () => {
 		const world = await primed({}, (query) => primingReply(query, { ttl: 3_600 }));
 		const everyone = [...HINTED, ...addressesOf(HOSTS)];

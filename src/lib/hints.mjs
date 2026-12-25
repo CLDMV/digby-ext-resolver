@@ -23,7 +23,7 @@
  * `createAsk({ notice: (info, call) => root.notice(info, call) })`.
  */
 
-import { rejection } from "./ask.mjs";
+import { lastsUntil, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import { doubled, familyOf } from "./servers.mjs";
@@ -129,7 +129,7 @@ export function createWaiting({ clock }) {
 	const unready = (message) => rejection("unready", message);
 	return Object.freeze({
 		/** @returns {Promise<unknown>} rejects with code "unready" */
-		wait({ deadline = clock.now() + limits.call.time, signal } = {}) {
+		wait({ deadline = lastsUntil(clock), signal } = {}) {
 			return new Promise((resolve, reject) => {
 				if (signal?.aborted) return reject(unready("the wait was aborted"));
 				const left = deadline - clock.now();
@@ -187,6 +187,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	let timer = null;
 	/** The pause after the last failed round with a set in hand, 0 after a good one. */
 	let pause = 0;
+	/** Did the last round fail? */
+	let failed = false;
 	let lastExtra = -Infinity;
 	/** The root addresses that last answered with a sign of an intercepting network. */
 	const signs = new Set();
@@ -203,14 +205,13 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	const hinted = hints.flatMap((hint) => hint.addresses);
 	/** The set's addresses, undefined without a set. */
 	const known = () => held()?.glue.map((each) => each.address);
-	/** The addresses to ask: those of the set, else the hints'. */
-	const targets = () => known() ?? hinted;
+	/** Every address of the root that is known: the hints' and the present set's. */
+	const everyone = () => [...new Set([...hinted, ...(known() ?? [])])];
+	/** The addresses to ask: those of the set, else the hints'. After a failed round both: the set's servers may be gone for good. */
+	const targets = () => (failed ? everyone() : (known() ?? hinted));
 
 	/** Is this one of the root's addresses, of the hints or of the present set? */
-	function isRoot(address) {
-		const all = [...hinted, ...(known() ?? [])];
-		return all.some((each) => each.toLowerCase() === address.toLowerCase());
-	}
+	const isRoot = (address) => everyone().some((each) => each.toLowerCase() === address.toLowerCase());
 
 	function clearTimer() {
 		if (timer === null) return;
@@ -251,6 +252,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		if (intercepted) signs.clear();
 		intercepted = false;
 		since = null;
+		failed = false;
 		pause = 0;
 		const lasts = Math.min(Math.max(ttl, prime.life.least), prime.life.most);
 		// Seconds of TTL, a percentage of them, in milliseconds.
@@ -259,6 +261,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	}
 
 	function missed() {
+		failed = true;
 		if (intercepted) return schedule(prime.pause.first);
 		if (held() === null) return schedule(prime.empty);
 		pause = doubled(pause, prime.pause);
@@ -294,8 +297,9 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		intercepted = true;
 		since = clock.wall();
 		waiting.refuse(REDIRECTED);
-		// A round that is running sets the next one itself.
-		if (running !== life) schedule(prime.pause.first);
+		// A round at once: a router that answers only for names of its own, or that redirects IPv4 alone, leaves the root within reach,
+		// and then the state is over with it. A round that is running sets the next one itself.
+		if (running !== life) schedule(0);
 	}
 
 	/** A round at once, at most one a minute: the network may have begun to intercept since the last. */

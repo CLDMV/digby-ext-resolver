@@ -42,6 +42,9 @@ const unproven = (notes) => !notes.mixed;
 /** A rejection: `code` is one of the design's section 3.4. */
 export const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
+/** When a call ends that names no deadline. */
+export const lastsUntil = (clock) => clock.now() + limits.call.time;
+
 /**
  * Does a packet answer the question in `sent`? Never throws.
  * @param {unknown} data the packet that came
@@ -517,7 +520,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 				lan: lan === true,
 				isolated: alone,
 				checking: checking === true,
-				deadline: deadline ?? clock.now() + limits.call.time,
+				deadline: deadline ?? lastsUntil(clock),
 				signal: signal ?? null,
 				timeout: timeout ?? limits.wait.most,
 				ipv6,
