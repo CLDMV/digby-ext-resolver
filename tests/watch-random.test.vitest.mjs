@@ -132,7 +132,7 @@ async function life(seed, options) {
 			if (alive && server.state.checks && down && now - server.since > UP) fail(`${server.address} alive ${now - server.since} ms is down`);
 			if (!alive && server.passed && !down) {
 				// The first question it was sent since it died, with the full wait behind it.
-				const unanswered = server.sent.find((call) => call.ended === "timeout");
+				const unanswered = server.sent.find((call) => call.ended === "timeout" && (kind === "stub" || call.timeout === 1_500));
 				if (unanswered !== undefined && now - unanswered.at > DOWN) fail(`${server.address} dead since ${unanswered.at} is not down`);
 			}
 			read();

@@ -224,7 +224,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 		how.sent = true;
 		if (own === null) call.repeats.set(repeat, repeats + 1);
 		/** A configured server that is down: asked once, and its silence sets off nothing. */
-		const down = servers.down(call, server);
+		const down = servers.down(server);
 		const full = own !== null ? limits.probe.wait : (call.wait ?? servers.wait(call, server, transport));
 		const time = own !== null ? full : Math.min(full, left);
 		// Less than the server would have had: if nothing comes, that says nothing about it.
@@ -439,7 +439,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 	}
 
 	/**
-	 * A client's question once more, to a configured server that is passed over. Its reply is used by nobody and kept by nobody: all it
+	 * A client's question once more, to a configured server that is down. Its reply is used by nobody and kept by nobody: all it
 	 * can show is that the server is there. It counts in the call's exchanges, and ends with `signal`, not with the call.
 	 */
 	async function copy(call, { name, type, server }, signal) {
@@ -521,7 +521,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
-			const down = servers.down(call, server);
+			const down = servers.down(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
 			if (out.reply !== undefined) {
 				if (accept === undefined || accept(out.reply, server, zone) !== false) return out.reply;
@@ -533,7 +533,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
 			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
 			// A server that is down, before or after this, is asked once.
-			const single = short || out.next !== "timeout" || down || servers.down(call, server);
+			const single = short || out.next !== "timeout" || down || servers.down(server);
 			if (single && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
@@ -572,7 +572,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 
 		let lowered = false;
 		/** Nothing further is due to a server: it was asked, or it is down and passed over. */
-		const done = (server) => tries.has(server) || servers.down(call, server);
+		const done = (server) => tries.has(server) || servers.down(server);
 		try {
 			for (;;) {
 				if (further !== null && pool.every(done)) {
@@ -584,8 +584,8 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 					} else for (const server of found) join(server);
 					continue;
 				}
-				// A shortened name gets no second round.
-				if (!lowered && !short && pool.every(done)) {
+				// A shortened name gets no second round. When all are down, none has been asked yet.
+				if (!lowered && !short && tries.size > 0 && pool.every(done)) {
 					lowered = true;
 					const found = await lowercase();
 					if (found !== null) return found;
@@ -593,8 +593,8 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 				if (pool.length === 0) break;
 				const server = servers.choose(call, pool, tries, signed, cutKey);
 				tries.set(server, (tries.get(server) ?? 0) + 1);
-				if (watch !== undefined && !servers.down(call, server)) {
-					for (const other of pool) if (other !== server && servers.down(call, other)) watch.passed(call, other, { name, type });
+				if (watch !== undefined) {
+					for (const other of pool) if (servers.down(other)) watch.passed(call, other, { name, type });
 				}
 				const reply = await put(server, false);
 				if (reply !== null) return { reply, server };

@@ -18,13 +18,14 @@
  *
  * A query with the id and the question of a running exchange is ours: that exchange ends. Whether the address it went to is Digby
  * itself is then asked with a test name of 128 random bits. A server of a route that asks Digby for names is found with such a name
- * too, and marked: its own questions for what Digby is asking it get an answer at once. `arrived` runs for every query of everybody,
- * so it reads the question's octets and nothing else.
+ * too, and marked: its own questions for what Digby is asking it get an answer at once. A machine may ask over IPv4 and IPv6 at
+ * once, so a test name is known until its time is over, and what it shows doesn't depend on which copy comes first. `arrived` runs
+ * for every query of everybody, so it reads the question's octets and nothing else.
  */
 
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
-import { idOf, onInternet } from "./servers.mjs";
+import { idOf, onInternet, teaches } from "./servers.mjs";
 import { addressKey } from "./where.mjs";
 
 const HEADER = 12;
@@ -57,6 +58,8 @@ function read(bytes) {
 }
 
 const sameOctets = (a, b) => a.length === b.length && a.every((octet, i) => octet === b[i]);
+/** Is this the very packet that went out? */
+const same = (sent, query) => sent.id === query.id && sameOctets(sent.octets, query.octets);
 
 /**
  * @param {object} options `clock` with `now`, `random` whose `int` can't be guessed (in use `crypto.randomInt`), `ask` from ask.mjs,
@@ -84,13 +87,8 @@ export function createBack({ clock, random, ask, own }) {
 	/** Does a query from `address` come from this server, which is known to ask us? For `arrived` here and for where.mjs. */
 	const asks = (server, address) => at(server, address) && marked(server);
 
-	function marked(server) {
-		const held = marks.get(idOf(server));
-		if (held === undefined) return false;
-		if (held.until > clock.now()) return true;
-		marks.delete(idOf(server));
-		return false;
-	}
+	const live = (mark) => mark !== undefined && mark.until > clock.now();
+	const marked = (server) => live(marks.get(idOf(server)));
 
 	function expire() {
 		const now = clock.now();
@@ -119,17 +117,17 @@ export function createBack({ clock, random, ask, own }) {
 		const digits = Array.from({ length: DIGITS }, () => random.int(16).toString(16)).join("");
 		const name = `${digits}.${zone === null || zone === "." ? "invalid." : zone}`;
 		const type = wire().constants.type().A;
-		let key;
+		let sent;
 		try {
 			const packet = wire().encode({ id: 0, flags: {}, questions: [{ name, type, class: wire().constants.class().IN }], edns: null });
-			key = read(packet).key;
+			sent = read(packet);
 		} catch {
 			// A zone so long that the name doesn't fit.
 			return;
 		}
 		expire();
 		if (tests.size >= back.names) tests.delete(tests.keys().next().value);
-		tests.set(key, { until: now + probe.wait + LATE, server, kind });
+		tests.set(sent.key, { until: now + probe.wait + LATE, server, kind, sent, asks: false });
 		send(server, name, type, zone ?? ".", lan);
 	}
 
@@ -149,17 +147,22 @@ export function createBack({ clock, random, ask, own }) {
 		}
 	}
 
-	/** A test name has arrived. From the asked address: that server asks us. From another one, after a match: it is Digby itself. */
-	function found({ server, kind }, from) {
+	/**
+	 * A test name has arrived. From the asked address: that server asks us, and it isn't Digby itself, whatever came before. From
+	 * another one, after a match, and still the packet that went out: it is Digby itself. With an id of its own it is a server that
+	 * asks us from another of its addresses.
+	 */
+	function found(test, query, from) {
+		const { server } = test;
 		const sender = addressKey(from?.address);
 		if (sender === null) return;
-		if (!at(server, from.address)) {
-			if (kind === "own") own.add(server);
-			return;
-		}
-		if (onInternet(server)) return;
-		marks.delete(idOf(server));
-		marks.set(idOf(server), { address: sender, until: clock.now() + back.keep });
+		if (at(server, from.address)) {
+			test.asks = true;
+			own.drop(server);
+			if (onInternet(server)) return;
+			for (const [id, mark] of marks) if (!live(mark)) marks.delete(id);
+			marks.set(idOf(server), { address: sender, until: clock.now() + back.keep });
+		} else if (test.kind === "own" && same(test.sent, query) && !test.asks && !marked(server)) own.add(server);
 	}
 
 	return Object.freeze({
@@ -174,8 +177,10 @@ export function createBack({ clock, random, ask, own }) {
 		sent(packet, server, end, call) {
 			const asked = stopped ? null : read(packet);
 			if (asked === null) return NOTHING;
-			// A walk apart notes nothing about the servers it asks, so no test name goes to them.
-			const quiet = (call.isolated && !call.ours) || server.origin === "none";
+			const ours = tests.get(asked.key);
+			if (ours !== undefined) ours.sent = asked;
+			// What notes nothing about a server sends it no test name.
+			const quiet = !teaches(call, server);
 			const entry = { id: asked.id, octets: asked.octets, server, end, quiet, lan: call.lan };
 			let held = running.get(asked.key);
 			if (held === undefined) running.set(asked.key, (held = new Set()));
@@ -202,14 +207,13 @@ export function createBack({ clock, random, ask, own }) {
 			if (query === null) return false;
 			const ours = tests.get(query.key);
 			if (ours !== undefined) {
-				tests.delete(query.key);
-				found(ours, from);
+				found(ours, query, from);
 				return "back";
 			}
 			const held = running.get(query.key);
 			if (held === undefined) return false;
 			for (const entry of held) {
-				if (entry.id !== query.id || !sameOctets(entry.octets, query.octets)) continue;
+				if (!same(entry, query)) continue;
 				held.delete(entry);
 				entry.end();
 				if (!entry.quiet) test(entry.server, "own", entry.lan, back.again);
@@ -228,8 +232,7 @@ export function createBack({ clock, random, ask, own }) {
 		has(address, port) {
 			if (port !== undefined) return marked({ address, port });
 			const sought = addressKey(address);
-			const now = clock.now();
-			return sought !== null && [...marks.values()].some((held) => held.address === sought && held.until > now);
+			return sought !== null && [...marks.values()].some((mark) => mark.address === sought && live(mark));
 		},
 
 		/** The end: nothing running, nothing marked, and nothing further is taken up. */

@@ -85,14 +85,11 @@ async function stub(lan) {
 		await rig.clock.run(10_000);
 	}
 	const round = { took: 1400, code: "timeout", before: false, after: true, back: false, again: undefined };
-	const later = [
-		["timeout", 200, [200]],
-		["timeout", 200, [200]],
-		["timeout", 200, [200]]
-	];
+	const later = (first) => [first, [200], [200]].map((waits) => ["timeout", 200, waits]);
 	expect(rounds).toEqual([
-		{ ...round, later },
-		{ ...round, later }
+		// The first one goes a second time as well, with the wait of a check. That happens once a minute.
+		{ ...round, later: later([1500, 200]) },
+		{ ...round, later: later([200]) }
 	]);
 	return rig;
 }
@@ -103,14 +100,14 @@ describe("a dead server", () => {
 		expect(wire.decode(checks(rig)[0].data).questions[0]).toMatchObject({ name: ZONE, type: types.SOA });
 	});
 
-	it("H18: the same for a client outside, with a state of its own", async () => {
+	it("H18: the same for a client outside, and what is known counts for both sides", async () => {
 		const rig = await stub(false);
 		expect(stateOf(rig, S)).toMatchObject({ passed: true, down: false });
-		// Inside, nothing is known about it yet, so it is asked and waited for as a stranger.
+		// Inside, it hasn't been asked yet, and it is up: its silence is waited for.
 		const server = serve(rig, S);
 		server.up = false;
 		const out = await ask(rig, [route(S)], "inside", { lan: true });
-		expect([out.took > 1000, rig.watch.status().length]).toEqual([true, 2]);
+		expect([out.took > 1000, rig.watch.status().length]).toEqual([true, 1]);
 	});
 
 	it("H18: a forwarder is down 4.5 s after the first question", async () => {
@@ -214,6 +211,18 @@ describe("a dead server", () => {
 		expect([down, out.error?.code, asked(rig, from).map((call) => call.timeout)]).toEqual([false, undefined, [1500]]);
 	});
 
+	it("H20: the same when it is known only by another route and another side", async () => {
+		const rig = createRig();
+		const server = serve(rig, S);
+		server.checks = false;
+		server.dead.add(name("dead"));
+		await ask(rig, [route(S, { kind: "forward" })], "living");
+		await rig.clock.run(10_000);
+		await ask(rig, [route(S, { kind: "forward", id: "b" })], "dead", { lan: false });
+		await rig.clock.run(20_000);
+		expect(rig.watch.status().map((each) => each.down)).toEqual([false, false]);
+	});
+
 	it("is down after two checks when it has never answered anything", async () => {
 		const rig = createRig();
 		serve(rig, S).up = false;
@@ -267,6 +276,23 @@ describe("when a server is checked", () => {
 		await settled(rig, pending);
 		// The second silence of the same question has nothing beside it.
 		expect([first, checks(rig).length]).toEqual([1, 2]);
+	});
+
+	it("is checked for a silence that comes while another check runs, when that one shows nothing", async () => {
+		const { rig, server, list } = await known();
+		server.dead.add(name("x"));
+		server.checks = false;
+		const start = rig.clock.now();
+		// Silent at 200, 600 and 1,400. The first silence has a check from 200 to 1,700.
+		const pending = question(rig, list, name("x"));
+		await until(rig, start + 300);
+		await ask(rig, list, "beside");
+		server.up = false;
+		await settled(rig, pending);
+		await until(rig, start + 8199);
+		const before = stateOf(rig, S).down;
+		await until(rig, start + 8200);
+		expect([before, stateOf(rig, S).down, checks(rig).map((call) => call.at - start).slice(1)]).toEqual([false, true, [200, 5200, 6700]]);
 	});
 
 	it("is checked no more often than every 5 s", async () => {
@@ -335,6 +361,21 @@ describe("when a server is checked", () => {
 			seen.push(stateOf(rig, S)?.passed);
 		}
 		expect([seen[0], seen[20], seen[25], stateOf(rig, S).down]).toEqual([true, true, false, false]);
+	});
+
+	it("forgets it after a day as well when the silent checks have taken the server for down each time", async () => {
+		const { rig, server, list } = await known({ kind: "forward" });
+		server.checks = false;
+		server.dead.add(name("gone"));
+		const seen = [];
+		for (let i = 0; i < 26; i++) {
+			await rig.clock.run(HOUR);
+			await ask(rig, list, "gone");
+			await rig.clock.run(16_000);
+			seen.push(stateOf(rig, S).down);
+			await ask(rig, list, `living${i}`);
+		}
+		expect([seen.slice(0, 24).every(Boolean), seen.slice(24), stateOf(rig, S).passed]).toEqual([true, [false, false], false]);
 	});
 
 	it("does not forget that a server passed for two lost checks with no check for a day between them", async () => {
@@ -433,17 +474,54 @@ describe("passing over a server", () => {
 		const from = rig.exchange.calls.length;
 		const out = await ask(rig, list, "b");
 		const each = [S, T].map((address) => asked(rig, from, address).map((call) => call.timeout));
-		expect([out.took, out.error?.code, each]).toEqual([400, "timeout", [[200], [200]]]);
+		// Beside that each gets the question once a minute with the wait of a check.
+		const twice = [1500, 200];
+		expect([out.took, out.error?.code, each]).toEqual([400, "timeout", [twice, twice]]);
 	});
 
-	it("is down for one side only: a server down inside is asked as ever for a client outside", async () => {
+	it("sends the question at once when all are down", async () => {
+		const { rig, server, list } = await known();
+		server.up = false;
+		await ask(rig, list, "a");
+		await rig.clock.run(5_000);
+		const from = rig.exchange.calls.length;
+		const pending = question(rig, list, name("b"));
+		const sentAtOnce = asked(rig, from).map((call) => call.timeout);
+		await settled(rig, pending);
+		expect(sentAtOnce).toEqual([1500, 200]);
+	});
+
+	it("finds a server that is down, answers no check and takes 300 ms, when it is the only one", async () => {
+		const { rig, server, list } = await known({ kind: "forward" });
+		server.up = false;
+		await ask(rig, list, "a");
+		await rig.clock.run(5_000);
+		const before = stateOf(rig, S).down;
+		server.up = true;
+		server.checks = false;
+		rig.exchange.delay(S, 300);
+		const first = await ask(rig, list, "b");
+		await rig.clock.run(200);
+		const after = stateOf(rig, S).down;
+		const second = await ask(rig, list, "c");
+		expect([before, first.took, first.error?.code, after, second.took, second.error?.code]).toEqual([
+			true,
+			200,
+			"timeout",
+			false,
+			300,
+			undefined
+		]);
+	});
+
+	it("is down for both sides: what a check showed about a machine doesn't depend on who asked", async () => {
 		const { rig, server, list } = await known();
 		server.up = false;
 		await ask(rig, list, "a");
 		await rig.clock.run(5_000);
 		expect(stateOf(rig, S).down).toBe(true);
 		const out = await ask(rig, list, "b", { lan: false });
-		expect(out.took).toBeGreaterThan(1000);
+		expect(out.took).toBe(200);
 	});
 
 	it("brings a server up with any packet that counts, to whomever", async () => {
@@ -458,14 +536,14 @@ describe("passing over a server", () => {
 });
 
 describe("limits and letting go", () => {
-	it("stops checking after an hour without a question, with no timer left, and begins again with the next one", async () => {
+	it("stops checking after an hour without a question, with no timer and nothing down, and begins again with the next one", async () => {
 		const { rig, server, list } = await known();
 		server.up = false;
 		await ask(rig, list, "a");
 		await rig.clock.run(HOUR + 100_000);
 		const stopped = checks(rig).length;
 		await rig.clock.run(HOUR);
-		expect([checks(rig).length - stopped, rig.clock.pending(), stateOf(rig, S).down]).toEqual([0, 0, true]);
+		expect([checks(rig).length - stopped, rig.clock.pending(), stateOf(rig, S).down]).toEqual([0, 0, false]);
 		await ask(rig, list, "b");
 		await rig.clock.run(20_000);
 		expect(checks(rig).length).toBeGreaterThan(stopped);

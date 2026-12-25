@@ -24,8 +24,10 @@
  * reads it and changes nothing. Only the numbers of running exchanges, the state of the two address families and the time of the last
  * good exchange are shared by all. Lame, down, failed and the families count only for servers of the internet (`route: null`).
  *
- * Whether a configured server is down is said by Digby's own check alone (watch.mjs). Its state is held here, in memory and not in
- * the store, whose notes end too soon for it, for each side, origin, address and port.
+ * Whether a configured server is down is said by Digby's own check alone (watch.mjs). What the checks showed is held here, in memory
+ * and not in the store, whose notes end too soon for it, for each origin, address and port and for both sides together: it says
+ * whether a machine is there, and what is asked is Digby's own. That it was heard counts for its address and port, whatever it
+ * was asked for.
  */
 
 import { limits } from "./limits.mjs";
@@ -47,6 +49,12 @@ export const onInternet = (server) => server.route === null;
 
 /** A server of a forwarder route: it has no zone, its time depends on the name, and the administrator gave the order. */
 export const isForwarder = (server) => server.route === "forward";
+
+/**
+ * May what becomes of this call's questions to this server be noted? Not for an isolated call and not for a walk apart. A test name of
+ * ours goes in an isolated call, since what a made-up name does says nothing, but that a packet came does.
+ */
+export const teaches = (call, server) => server.origin !== "none" && (!call.isolated || call.ours === true);
 
 /** The next pause after `pause` (0 or none: there was none): the first, then twice as long up to the most. */
 const doubled = (pause, { first, most }) => (pause ? Math.min(2 * pause, most) : first);
@@ -119,14 +127,23 @@ export function createServers({ clock, random, store, probe }) {
 
 	/** What the check of configured servers knows, for watch.mjs. A walk apart reads what the server's own route learnt. */
 	const checks = new Map();
-	const checkKey = (call, server) => `${call.lan === true} ${server.learnt ?? server.origin} ${idOf(server)}`;
+	const checkKey = (server) => `${server.learnt ?? server.origin} ${idOf(server)}`;
+	/** How many checks in a row stayed silent. Anything heard from the machine since ends them. */
+	const silences = (entry) => (entry.mark === entry.machine.heard ? entry.silent : 0);
+	/** Is it down? This follows from what is held and is noted nowhere. */
+	const isGone = (entry) => silences(entry) >= check.silent;
 	/** Is a configured server down? A server of the internet never is, in this sense. */
-	const gone = (call, server) => !onInternet(server) && checks.get(checkKey(call, server))?.down === true;
+	function gone(server) {
+		const entry = onInternet(server) ? undefined : checks.get(checkKey(server));
+		return entry !== undefined && isGone(entry);
+	}
 	const watched = Object.freeze({
-		find: (call, server) => checks.get(checkKey(call, server)),
+		silences,
+		down: isGone,
+		find: (server) => checks.get(checkKey(server)),
 		/** The entry of a server, a new one when there is none. Entries that weren't used for `probe.forget` go then. */
 		add(call, server) {
-			const key = checkKey(call, server);
+			const key = checkKey(server);
 			let entry = checks.get(key);
 			const { address, port, route, from } = server;
 			// What a check asks follows the route as a client's question has it now.
@@ -137,27 +154,31 @@ export function createServers({ clock, random, store, probe }) {
 			}
 			const now = clock.now();
 			for (const [other, held] of checks) if (!held.running && now - held.used >= check.forget * 1000) checks.delete(other);
+			const id = idOf(server);
 			entry = {
-				lan: call.lan === true,
+				id,
 				address,
 				port,
+				/** How many packets that count have come from this address and port, shared by every route that has it. */
+				machine: [...checks.values()].find((each) => each.id === id)?.machine ?? { heard: 0 },
+				/** What a check asks, and as whom: as the last client did. */
 				server: asked,
+				lan: call.lan,
 				ipv6: call.ipv6,
+				/** Has a check been answered, and since then: when the first and the last silent one went, and what was heard then. */
 				passed: false,
-				down: false,
-				since: null,
-				/** Checks in a row that stayed silent. */
-				silent: 0,
-				/** How many packets have counted. */
-				seq: 0,
-				/** The checks that have stayed silent since one passed: when the first and the last of them went. */
 				failing: null,
+				/** The silent checks in a row, what was heard when the last of them went, and when they were enough. */
+				silent: 0,
+				mark: 0,
+				since: null,
+				/** What was heard when a client's question stayed silent, null after a check. */
+				doubt: null,
+				/** When the last check, the last client's question and the last copy went. */
 				checked: null,
-				running: false,
-				due: null,
-				need: null,
 				used: now,
-				copied: null
+				copied: null,
+				running: false
 			};
 			checks.set(key, entry);
 			return entry;
@@ -285,7 +306,7 @@ export function createServers({ clock, random, store, probe }) {
 		 * is `wait.tcp` times as long. A configured server that is down is waited for `wait.least`.
 		 */
 		wait(call, server, transport = "udp") {
-			if (gone(call, server)) return Math.min(wait.least, call.timeout);
+			if (gone(server)) return Math.min(wait.least, call.timeout);
 			if (isForwarder(server)) return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);
@@ -430,7 +451,7 @@ export function createServers({ clock, random, store, probe }) {
 		 * @param {string} [cut] the key of the cut
 		 */
 		choose(call, all, tries, signed, cut) {
-			const up = all.filter((server) => !gone(call, server));
+			const up = all.filter((server) => !gone(server));
 			const pool = up.length > 0 ? up : all;
 			if (isForwarder(pool[0])) {
 				const least = Math.min(...pool.map((server) => tries.get(server) ?? 0));

@@ -110,6 +110,12 @@ export function createWhere({ ranges, question, asks = () => false }) {
 		if (!isolated) rules[rule]++;
 	}
 
+	/** An address and port as `exact` holds them, or null. */
+	function exactly({ address, port = PORT }) {
+		const octets = octetsOf(address);
+		return mine === null || octets === null || !isPort(port) ? null : `${octets.join(".")} ${port}`;
+	}
+
 	const own = Object.freeze({
 		/** Whole, each time. An entry that can't be read is left out and counted. */
 		set({ listeners, outside, interfaces }) {
@@ -138,11 +144,9 @@ export function createWhere({ ranges, question, asks = () => false }) {
 		},
 
 		/** One more address of our own, kept until the next `set`. */
-		add({ address, port = PORT }) {
-			const octets = octetsOf(address);
-			if (mine === null || octets === null || !isPort(port)) return;
-			const key = `${octets.join(".")} ${port}`;
-			if (mine.exact.has(key)) return;
+		add(server) {
+			const key = exactly(server);
+			if (key === null || mine.exact.has(key)) return;
 			if (added.size >= limits.back.names) {
 				const [oldest] = added;
 				added.delete(oldest);
@@ -150,6 +154,12 @@ export function createWhere({ ranges, question, asks = () => false }) {
 			}
 			added.add(key);
 			mine.exact.add(key);
+		},
+
+		/** It wasn't ours after all. What `set` gave stays. */
+		drop(server) {
+			const key = exactly(server);
+			if (added.delete(key)) mine.exact.delete(key);
 		},
 
 		/**

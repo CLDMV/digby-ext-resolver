@@ -44,6 +44,8 @@ const R = "10.0.10.1";
 const P = "203.0.113.80";
 const OUTBOUND = "10.0.10.200";
 const STRANGER = "198.51.100.66";
+/** The router's other address. */
+const V6 = "2001:db8::53";
 
 const ask = (rig, list, name, options) => settled(rig, question(rig, list, name, options));
 const forward = (address, options) => route(address, { kind: "forward", zone: HOME, ...options });
@@ -71,6 +73,18 @@ async function router({ lan = true } = {}) {
 	const list = [forward(R)];
 	const tv = await ask(rig, list, `tv.${HOME}`, { lan });
 	return { rig, state, log, list, tv, lan };
+}
+
+/** A router whose running question a stranger has hit, and the test name that went to it then. It keeps silent about test names. */
+async function hit() {
+	const rig = createRig();
+	serve(rig, R).back = (name) => (HEX.test(name) ? null : undefined);
+	rig.exchange.delay(R, 100);
+	const pending = question(rig, [forward(R)], `nas.${HOME}`);
+	await rig.clock.run(0);
+	const result = rig.back.arrived(questions(rig, R)[0].data, { address: STRANGER });
+	await settled(rig, pending);
+	return { rig, result, test: tests(rig, R).at(-1), ours: () => rig.where.own.has({ address: R, port: 53 }) };
 }
 
 describe("a query that is ours", () => {
@@ -135,6 +149,24 @@ describe("a query that is ours", () => {
 		hits = false;
 		const out = await ask(rig, [internet(P)], "last.example.com.", { zone: "." });
 		expect([tests(rig).length, out.error?.code, rig.where.own.has({ address: P, port: 53 })]).toEqual([2, undefined, false]);
+	});
+
+	it("P20: a router that asks for the test name from another of its addresses, with an id of its own, isn't Digby", async () => {
+		const { rig, result, test, ours } = await hit();
+		expect([result, rig.back.arrived(reasked(test.data), { address: V6 }), ours()]).toEqual([true, "back", false]);
+	});
+
+	it("P20: a test name that also comes from the asked address makes no address ours, whichever copy comes first", async () => {
+		for (const [order, between] of [
+			[[V6, R], true],
+			[[R, V6], false]
+		]) {
+			const { rig, test, ours } = await hit();
+			rig.back.arrived(test.data, { address: order[0] });
+			const first = ours();
+			rig.back.arrived(test.data, { address: order[1] });
+			expect([first, ours(), rig.back.has(R, 53)]).toEqual([between, false, true]);
+		}
 	});
 
 	it("P20f: a resolver that never asks back is answered, at its address and on another port of loopback", async () => {
@@ -216,7 +248,16 @@ describe("a server that asks Digby", () => {
 		expect([result, rig.back.has(R, 53), rig.back.has(STRANGER), rig.exchange.calls.length - before]).toEqual(["back", false, false, 0]);
 	});
 
-	it("rule 13: a test name arrives once and lives 6.5 s", async () => {
+	it("rule 13: a router that asks over IPv6 and IPv4 is marked when the copy from the other address comes first", async () => {
+		const rig = createRig();
+		serve(rig, R).back = (name) => (HEX.test(name) ? null : undefined);
+		await ask(rig, [forward(R)], `nas.${HOME}`);
+		const [test] = tests(rig, R);
+		const results = [V6, R].map((address, i) => rig.back.arrived(reasked(test.data, i + 1), { address }));
+		expect([results, rig.back.has(R, 53)]).toEqual([["back", "back"], true]);
+	});
+
+	it("rule 13: a test name lives 6.5 s, however often it arrives", async () => {
 		const rig = createRig();
 		const state = serve(rig, R);
 		state.back = (name) => (HEX.test(name) ? null : undefined);
@@ -228,7 +269,7 @@ describe("a server that asks Digby", () => {
 		await ask(rig, [forward(R)], `nas.${HOME}`);
 		const later = tests(rig, R)[1];
 		await rig.clock.run(6_501);
-		expect([first, second, rig.back.arrived(reasked(later.data), { address: R })]).toEqual(["back", false, false]);
+		expect([first, second, rig.back.arrived(reasked(later.data), { address: R })]).toEqual(["back", "back", false]);
 	});
 
 	it("rule 13: a server of a route is sent test names of its zone only, and of no zone when it has the root", async () => {
