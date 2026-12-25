@@ -411,16 +411,46 @@ describe("when a server is checked", () => {
 		expect([checks(rig).length, stateOf(rig, S).passed]).toEqual([3, true]);
 	});
 
-	it("checks again with a later question when the first check could not be sent", async () => {
+	it("checks again a minute later when the first check could not be sent and the question beside it was answered", async () => {
 		let refuse = true;
 		const rig = createRig({ may: (asked, server, call, real) => (refuse && asked.type === types.SOA ? "may" : real(asked, server, call)) });
 		serve(rig, S);
-		await ask(rig, [route(S)], "a");
-		const first = checks(rig).length;
+		const seen = [];
+		for (const [label, wait] of [
+			["a", 0],
+			["b", 59_000],
+			["c", 1_000]
+		]) {
+			await rig.clock.run(wait);
+			await ask(rig, [route(S)], label);
+			refuse = false;
+			seen.push([checks(rig).length, stateOf(rig, S).passed]);
+		}
+		expect(seen).toEqual([
+			[0, false],
+			[0, false],
+			[1, true]
+		]);
+	});
+
+	it("checks twice again after 5 s when the second check could not be sent", async () => {
+		let refuse = false;
+		const { rig, server, list } = await known({
+			kind: "forward",
+			may: (asked, to, call, real) => (refuse && asked.type === types.SOA ? "may" : real(asked, to, call))
+		});
+		server.up = false;
+		const start = rig.clock.now();
+		// One full wait and no second one, so that no other silence asks for a check.
+		await ask(rig, list, "dead", { deadline: 1_700 });
+		refuse = true;
+		await until(rig, start + 4_000);
 		refuse = false;
-		await rig.clock.run(10_000);
-		await ask(rig, [route(S)], "b");
-		expect([first, checks(rig).length, stateOf(rig, S).passed]).toEqual([0, 1, true]);
+		await until(rig, start + 10_999);
+		const before = stateOf(rig, S).down;
+		await until(rig, start + 11_000);
+		const at = checks(rig).map((call) => call.at - start);
+		expect([before, stateOf(rig, S).down, at.slice(1)]).toEqual([false, true, [1_500, 8_000, 9_500]]);
 	});
 
 	it("asks for the zone the route has now", async () => {
