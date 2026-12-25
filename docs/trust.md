@@ -18,7 +18,7 @@ A question that gets no usable answer ends with the lookup's own error. That is 
 
 - A zone's keys: as long as the lowest of the set's lifetime, its signature's, and the DS set they rest on.
 - A parent's DS set, or its proof that there is none: its own lifetime.
-- A zone that failed its check rests as **bad** for 5 seconds, doubling up to 150 seconds each time it fails again. While it rests, nothing is asked or checked for it and the reason is always `signature`, whatever was wrong the first time. So `signature` on a resting zone means "it failed a moment ago".
+- A zone that failed its check rests as **bad** for 5 seconds, doubling up to 150 seconds each time it fails again. While it rests, nothing is asked or checked for it and the reason is always `signature`, whatever was wrong the first time. So `signature` on a resting zone means "it failed a moment ago". A zone rests only for its own fault, not for one above it, and a name that turns out to be no zone doesn't rest.
 
 Something remembered is never enough to call anything bogus. If kept keys or a kept DS don't fit, and they are older than 10 seconds, they are asked for once more first.
 

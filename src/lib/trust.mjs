@@ -20,6 +20,9 @@
  * Three things hold everywhere. A zone is "insecure" only when a zone above it has proven it, never because something is missing,
  * late or unreadable. What is taken from the memory is not enough to call anything "bogus": it is asked for once more. And every
  * question waits only for zones above its own name, so nothing waits for itself.
+ *
+ * Whose fault a "bogus" is, is decided where it is found and goes along with it (`FAULTS`). Whoever gets one from another zone hands
+ * it on as it is.
  */
 
 import { rejection } from "./ask.mjs";
@@ -36,6 +39,25 @@ import { usable } from "./store.mjs";
 const MOST = { checks: limits.check.signatures, records: limits.check.prepared, failed: limits.check.failed, rounds: limits.check.rounds };
 /** Of several reasons, the most telling one has the highest rank. */
 const TELLS = { key: 1, signature: 2, early: 3, expired: 3 };
+
+/**
+ * Whose fault is it that something is bogus, and what follows? The only place that says so.
+ * - `reply`: these records don't hold. In a zone's own DS or DNSKEY reply that makes it `zone` (`ofZone`).
+ * - `zone`: the zone's own DS or keys fail.
+ * - `absent`: its parent proves that there is no zone of this name. Another server's reply may not name it.
+ * - `limit`: the call has used up what it may. The zones that used most of it rest, which `heavy` sees to.
+ * - `resting`: it failed a moment ago.
+ *
+ * `final`: another server can't help. `own`: said about the zone itself, so what it rests on in the memory is asked for once more,
+ * and its cut goes. `bad`: it rests.
+ */
+const FAULTS = Object.freeze({
+	reply: { final: false, own: false, bad: false },
+	zone: { final: true, own: true, bad: true },
+	absent: { final: false, own: true, bad: false },
+	limit: { final: true, own: false, bad: false },
+	resting: { final: true, own: false, bad: false }
+});
 
 const same = (a, b) => wire().domain.equal(a, b);
 const within = (name, zone) => wire().domain.within(name, zone);
@@ -109,12 +131,15 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		handle(work, how).put(kind, fold(name), { origin, value, ttl, said, under });
 	}
 
+	/** Is the pause of this `bad` entry still running? */
+	const resting = (entry) => entry !== null && clock.now() < entry.value.until;
+
 	/** A zone rests as bad: 5 s, doubling each time it fails again, while the entry outlives its pause. */
 	function noteBad(work, how, zone, checked) {
 		const filing = work.filing.get(fold(zone));
 		if (filing === undefined || same(zone, ".")) return;
 		const prior = read(work, how, "bad", fold(zone));
-		if (prior !== null && clock.now() < prior.value.until) return;
+		if (resting(prior)) return;
 		const pause = doubled(prior?.value.pause, { first: limits.rest.keys.first, most: limits.rest.keys.most / 2 });
 		note(work, how, "bad", zone, { ...filing, checked, value: { until: clock.now() + pause, pause }, ttl: limits.rest.keys.most / 1000 });
 	}
@@ -157,7 +182,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	/**
 	 * Which signatures and keys are tried, and in which order: the signatures of an algorithm we have and a key for, in the order
 	 * they came, for each a few keys, one check after the other. The first good one ends it.
-	 * @returns {Promise<{ ok: boolean, reason?: string, limited?: boolean, signature?: object, wildcard?: boolean, until?: number }>}
+	 * @returns {Promise<{ ok: boolean, reason?: string, fault?: string, signature?: object, wildcard?: boolean, until?: number }>}
 	 */
 	async function tries(work, how, zone, { name, type, records, signatures, origin }, zoneKeys) {
 		const fits = (signature) => zoneKeys.filter((key) => key.tag === signature.data.keyTag && key.algorithm === signature.data.algorithm);
@@ -175,19 +200,28 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 					if (!found.ok) spend(work, how, zone, { origin, failed: 1 });
 					return found;
 				});
-				if (out === null) return { ok: false, reason: "signature", limited: true };
+				if (out === null) return { ok: false, reason: "signature", fault: "limit" };
 				if (out.ok) return { ok: true, signature, wildcard: out.wildcard, until: out.until };
 				if (TELLS[out.reason] > TELLS[reason]) reason = out.reason;
 			}
 		}
-		return { ok: false, reason };
+		return { ok: false, reason, fault: "reply" };
 	}
 
 	/* The state of a zone. */
 
-	const secure = (zone, more) => ({ state: "secure", reason: null, zone, final: false, ...more });
-	const insecure = (zone, more) => ({ state: "insecure", reason: null, zone, keys: null, final: false, ...more });
-	const bogus = (zone, reason, more) => ({ state: "bogus", reason, zone, keys: null, final: true, ...more });
+	const secure = (zone, more) => ({ state: "secure", reason: null, zone, fault: null, final: false, ...more });
+	const insecure = (zone, more) => ({ state: "insecure", reason: null, zone, keys: null, fault: null, final: false, ...more });
+	/** Every "bogus" is made here. `zone` is the one that failed, `fault` a line of FAULTS: without one this throws. */
+	const bogus = (zone, reason, fault, more) => ({ state: "bogus", reason, zone, keys: null, fault, final: FAULTS[fault].final, ...more });
+
+	/** What fails in a zone's own chain: records that don't hold are its own fault there, anything else is handed on. */
+	const ofZone = (name, failed, rest) => (failed.fault === "reply" ? bogus(name, failed.reason, "zone", { rest }) : failed);
+	/** Is this about the zone itself, and not about one above it or the call? */
+	const isOwn = (state, name) => state.state === "bogus" && FAULTS[state.fault].own && same(state.zone, name);
+
+	/** A zone's state as the verdict on what was asked about: as it is, with the time it has left. */
+	const handed = (state, most = limits.keep.most) => ({ ...state, ttl: state.until === undefined ? most : Math.min(most, leftOf(state.until)) });
 
 	async function root(work) {
 		live(work);
@@ -246,10 +280,13 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		work.dnskeys.delete(id);
 	}
 
+	/** The verdict on a zone that rests, or null. */
+	const atRest = (work, how, name) => (resting(read(work, how, "bad", name)) ? bogus(name, "signature", "resting", { rest: false }) : null);
+
 	/** What the memory says of a zone, or null. */
 	function remembered(work, how, name) {
-		const bad = read(work, how, "bad", name);
-		if (bad !== null && clock.now() < bad.value.until) return bogus(name, "signature", { rest: false });
+		const bad = atRest(work, how, name);
+		if (bad !== null) return bad;
 		const kept = read(work, how, "keys", name);
 		if (kept !== null) {
 			const cut = keptCut(work, how, name);
@@ -274,30 +311,27 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			if (kept !== null) return kept;
 		}
 		let state = await chain(work, how, name);
-		if (state.own && state.rest && !work.renewed.has(id)) {
+		if (isOwn(state, name) && state.rest && !work.renewed.has(id)) {
 			forget(work, how, name);
 			state = await chain(work, how, name);
 		}
-		if (state.own) {
+		if (isOwn(state, name)) {
 			dropCut(work, how, name);
-			noteBad(work, how, name);
+			if (FAULTS[state.fault].bad) noteBad(work, how, name);
 		}
 		return state;
 	}
 
 	/**
-	 * A zone from what its parent says about its DS, then its own keys. `own`: bogus by the zone's own records, not because a zone
-	 * above is, and not because of a limit. `rest`: it rests on something that was kept.
+	 * A zone from what its parent says about its DS, then its own keys. `rest`: it rests on something that was kept.
 	 */
 	async function chain(work, how, name) {
 		const said = await parentOf(work, how, name);
 		if (said.v === "insecure") return insecure(name, { origin: said.origin, until: clock.now() + said.ttl * 1000, rest: said.mem });
 		if (said.filing !== undefined) work.filing.set(name, said.filing);
-		const failed = (reason, own, mem) => bogus(name, reason, { own, rest: mem });
-		if (said.v === "bogus") return failed(said.reason, !said.inherited && !said.limited, said.mem);
+		if (said.v === "bogus") return ofZone(name, said.failed, said.mem);
 		// We were sent to a zone, or a signature named one, that its parent says isn't there.
-		// Not final: a signature of one reply named it, and another server's reply needn't.
-		if (said.v !== "ds") return { ...failed("denial", true, said.mem), final: false };
+		if (said.v !== "ds") return bogus(name, "denial", "absent", { rest: said.mem });
 
 		const found = await dnskey(work, how, name);
 		live(work);
@@ -307,7 +341,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const origin = origins.below(found.origin, said.origin) ? found.origin : "none";
 		work.filing.set(name, { origin: found.origin, above: said.origin, said: found.said, under: found.entry });
 		const out = await keysOf(work, how, name, found, said.records);
-		if (!out.ok) return failed(out.reason, !out.limited, mem);
+		if (out.failed !== undefined) return ofZone(name, out.failed, mem);
 
 		const ttl = Math.min(out.ttl, said.ttl);
 		note(work, how, "keys", name, {
@@ -354,7 +388,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 
 	/** A DNSKEY reply: the set has to be signed by a key that a DS names. */
 	async function keysOf(work, how, name, found, ds) {
-		const fail = (reason, limited) => ({ ok: false, reason, limited });
+		const fail = (reason, fault = "reply") => ({ failed: bogus(name, reason, fault) });
 		const answers = inClass(found.reply.message.answers);
 		if (answers.filter((record) => record.type === types().DNSKEY).length > limits.check.keys) return fail("key");
 		const set = sets(answers.filter((record) => same(record.name, name))).find((each) => each.type === types().DNSKEY);
@@ -365,15 +399,16 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const signatures = signedBy(set, name);
 		if (signatures.length === 0) return fail("missing");
 		const out = await tries(work, how, name, { ...set, signatures, origin: found.origin }, named);
-		if (!out.ok) return fail(out.reason, out.limited);
+		if (!out.ok) return fail(out.reason, out.fault);
 		if (out.wildcard) return fail("signature");
-		return { ok: true, keys: loaded, ttl: signed({ ttl: set.ttl, signature: out.signature, until: out.until }, clock.wall()) };
+		return { keys: loaded, ttl: signed({ ttl: set.ttl, signature: out.signature, until: out.until }, clock.wall()) };
 	}
 
 	/* What the parent says about the DS at a name. */
 
 	/**
-	 * `v` is "ds" (a signed zone, `records` its DS), "insecure", "nocut" (no zone begins here), "nxdomain" or "bogus".
+	 * `v` is "ds" (a signed zone, `records` its DS), "insecure", "nocut" (no zone begins here), "nxdomain" or "bogus" (`failed` is the
+	 * verdict). `mem`: it comes from the memory, and not from a moment ago.
 	 */
 	function parentOf(work, how, name) {
 		const id = idOf(name, how);
@@ -396,13 +431,16 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 
 	async function askParent(work, how, name) {
 		if (!work.renewed.has(idOf(name, how))) {
+			const bad = atRest(work, how, name);
+			if (bad !== null) return { v: "bogus", failed: bad, mem: false };
 			const kept = read(work, how, "ds", name);
 			if (kept !== null) {
 				const { state, records, at } = kept.value;
 				const v = state === "secure" ? "ds" : "insecure";
 				return { v, records, ttl: leftOf(kept.end), origin: kept.origin, mem: !young(at), filing: undefined };
 			}
-			if (read(work, how, "whole", name) !== null) return { v: "nocut", mem: true };
+			const whole = read(work, how, "whole", name);
+			if (whole !== null) return { v: "nocut", origin: whole.origin, mem: !young(whole.value.at) };
 			const cut = work.cuts.get(name) ?? fromEntry(work, keptCut(work, how, name));
 			if (cut?.ds && clock.now() < cut.ds.until) {
 				const { DS } = types();
@@ -453,7 +491,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const filing = (above) => ({ origin: from.origin, above, said: from.said, under: from.under });
 		/** What was shown, with the note about it. */
 		const says = (v, out, { ttl = 0, records, value } = {}) => {
-			const above = out.origin ?? "public";
+			const above = out.origin ?? "none";
 			const origin = origins.below(from.origin, above) ? from.origin : "none";
 			const lasts = Math.min(ttl, from.most);
 			if (value !== undefined) {
@@ -463,66 +501,87 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			return { v, records, ttl: lasts, origin, mem: false, filing: filing(above) };
 		};
 		const unsigned = (out) => says("insecure", out, { ttl: out.ttl, value: ["ds", { state: "insecure", at: clock.now() }] });
-		/** A zone above decided: nothing is noted here. */
-		const inherited = (out) =>
+		/** Not this zone's DS: a zone above decided, or the records don't hold. Nothing is noted here. */
+		const handOn = (out) =>
 			out.state === "insecure"
 				? { v: "insecure", ttl: out.ttl, origin: out.origin ?? "none", mem: false }
-				: { v: "bogus", reason: out.reason, inherited: out.inherited, limited: out.limited, mem: false, filing: filing(out.origin ?? "public") };
+				: { v: "bogus", failed: out, mem: false, filing: filing(out.origin ?? "none") };
 
 		const ds = own.find((set) => set.type === DS);
 		if (ds !== undefined) {
 			// One wait less for a cold zone: its keys are asked for while its parent is looked at.
 			if (keys.sift(ds.records).length > 0) dnskey(work, how, name);
 			const out = await check(work, how, ds, from.limit, { origin: from.origin, raw: from.raw });
-			if (out.state !== "secure") return inherited(out);
+			if (out.state !== "secure") return handOn(out);
 			// Only algorithms or digests we don't have: as if unsigned (RFC 4035 5.2).
 			if (keys.sift(ds.records).length === 0) return unsigned(out);
 			return says("ds", out, { ttl: out.ttl, records: ds.records, value: ["ds", { state: "secure", records: ds.records, at: clock.now() }] });
 		}
 		// No cut here, as far as a signed CNAME says so.
-		const noCut = (out) => says("nocut", out, { ttl: out.ttl, value: from.raw ? undefined : ["whole", {}] });
+		const noCut = (out) => says("nocut", out, { ttl: out.ttl, value: from.raw ? undefined : ["whole", { at: clock.now() }] });
+		const reply = { kind: from.raw || from.referral ? "referral" : "negative", message: { authorities: from.authorities } };
 		const alias = own.find((set) => set.type === CNAME);
 		if (alias !== undefined) {
 			const out = await check(work, how, alias, from.limit, { origin: from.origin, raw: from.raw, above: true });
-			return out.state === "secure" ? noCut(out) : inherited(out);
+			if (out.state !== "secure") return handOn(out);
+			if (!out.wildcard) return noCut(out);
+			// Made from a wildcard it says nothing about this name, until it is proven that the name isn't there itself.
+			const closer = await expansion(work, how, { name, labels: out.labels, zone: out.zone, found: { origin: from.origin, reply } });
+			if (closer.state === "bogus" || (closer.state === "insecure" && !closer.shown)) return handOn(closer);
+			const both = { ttl: Math.min(out.ttl, closer.ttl), origin: origins.strictest(out.origin, closer.origin) };
+			// Opt-out passes over delegations that aren't signed: one may be here.
+			return closer.state === "insecure" || closer.optout ? unsigned(both) : noCut(both);
 		}
-		const reply = { kind: from.raw || from.referral ? "referral" : "negative", message: { authorities: from.authorities } };
-		if (proofSets({ message: { authorities: from.authorities } }).length > 0) {
+		if (proofSets(reply).length > 0) {
 			const out = await deny(work, how, { name, type: DS, found: { zone: from.limit, origin: from.origin, reply }, raw: from.raw });
-			if (out.state === "bogus") return inherited(out);
-			if (out.state === "insecure") return out.inherited ? inherited(out) : unsigned(out);
+			if (out.state === "bogus") return handOn(out);
+			if (out.state === "insecure") return out.shown ? unsigned(out) : handOn(out);
 			if (out.verdict === "nxdomain") return says("nxdomain", out);
 			return out.cut === true ? unsigned(out) : noCut(out);
 		}
-		if (from.raw) return { v: "bogus", reason: "missing", mem: false };
-		const out = await missing(work, how, name, from.limit, true);
-		return out.state === "insecure"
-			? inherited(out)
-			: { v: "bogus", reason: out.reason, inherited: out.inherited, limited: out.limited, mem: false, filing: filing("public") };
+		return handOn(from.raw ? bogus(from.limit, "missing", "reply") : await missing(work, how, name, from.limit, true));
 	}
 
 	/**
 	 * Something isn't signed that a signed zone's server sent. Is there an unsigned zone on the way down to `name`? Asked one label
-	 * at a time from `from`. With `above` the name itself isn't looked at: its own state is what is being worked out.
+	 * at a time from `from`. With `above` the name itself isn't looked at: its own state is what is being worked out. When there is
+	 * none, but the memory had a part in that, it is looked at once more without it.
 	 * @returns {Promise<object>} the state "insecure", or "bogus"
 	 */
 	async function missing(work, how, name, from, above) {
-		const done = (state) => (state.state === "bogus" ? { ...state, inherited: true } : state);
 		// A record from outside the zone of the server that sent it: nothing that zone says, or doesn't sign, is about it.
-		if (!within(name, from)) return bogus(from, "missing", { final: false });
-		const zone = await stateOf(work, how, from);
-		if (zone.state !== "secure") return done({ ...zone, ttl: zone.until === undefined ? 0 : leftOf(zone.until) });
-		for (let labels = count(from) + 1; within(name, from) && labels <= count(name) - (above ? 1 : 0); labels++) {
-			const next = fold(last(name, labels));
-			const said = await parentOf(work, how, next);
-			if (said.v === "insecure") return insecure(next, { ttl: said.ttl, origin: said.origin });
-			if (said.v === "bogus") return bogus(next, said.reason, { inherited: true, limited: said.limited });
-			if (said.v === "nxdomain") break;
-			if (said.v === "nocut") continue;
-			const below = await stateOf(work, how, next);
-			if (below.state !== "secure") return done({ ...below, ttl: below.until === undefined ? 0 : leftOf(below.until) });
+		if (!within(name, from)) return bogus(from, "missing", "reply");
+		for (;;) {
+			const rests = [];
+			/** For each thing the memory said: forgets it, and says whether there is something newer to look at. */
+			const again = [];
+			const look = async (zone) => {
+				const used = stateOf(work, how, zone);
+				const state = await used;
+				if (state.state === "secure") {
+					rests.push(state.origin);
+					again.push(() => renew(work, how, zone, used, state) !== null);
+				}
+				return state;
+			};
+			const zone = await look(from);
+			if (zone.state !== "secure") return handed(zone);
+			for (let labels = count(from) + 1; within(name, from) && labels <= count(name) - (above ? 1 : 0); labels++) {
+				const next = fold(last(name, labels));
+				const said = await parentOf(work, how, next);
+				if (said.v === "insecure") return insecure(next, { ttl: said.ttl, origin: said.origin });
+				if (said.v === "nocut" || said.v === "nxdomain") {
+					rests.push(said.origin);
+					if (said.v === "nxdomain") break;
+					if (said.mem) again.push(() => (work.renewed.has(idOf(next, how)) || forget(work, how, next), true));
+					continue;
+				}
+				const below = await look(next);
+				if (below.state !== "secure") return handed(below);
+			}
+			// Every one of them, not only the first.
+			if (!again.map((each) => each()).includes(true)) return bogus(from, "missing", "reply", { origin: origins.strictest(...rests) });
 		}
-		return bogus(from, "missing", { final: false });
 	}
 
 	/* One record set, and denials. */
@@ -531,48 +590,40 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	 * Is this set signed by its zone? `floor` is the zone whose server sent it. `raw`: it came along with a referral, so nothing is
 	 * asked about a missing signature. `above`: the signer lies strictly above the owner, as it always does for DS.
 	 * `origin` is that of the reply the set came in.
-	 * @returns {Promise<object>} with `origin` (the zone's), `inherited` and `limited` beside what `set` gives
+	 * @returns {Promise<object>} with `origin` (the zone's) and `fault` beside what `set` gives
 	 */
 	async function check(work, how, set, floor, { origin, raw = false, above = false }) {
 		const { name, type } = set;
-		const none = { ttl: set.ttl, signature: null, labels: null, wildcard: false, final: false };
-		if (set.records.length > limits.check.records) return { ...none, state: "bogus", reason: "signature", zone: floor };
+		const none = { ttl: set.ttl, signature: null, labels: null, wildcard: false };
+		const failed = (zone, reason, fault, from) => ({ ...none, ...bogus(zone, reason, fault, { origin: from }) });
+		if (set.records.length > limits.check.records) return failed(floor, "signature", "reply", "public");
 		const { DS, DNSKEY } = types();
 		const strictly = above || type === DS;
 		const zone = signer(set.signatures, name, floor, strictly);
 		if (zone === null) {
-			if (raw) return { ...none, state: "bogus", reason: "missing", zone: floor };
+			if (raw) return failed(floor, "missing", "reply");
 			const out = await missing(work, how, name, floor, strictly);
-			return { ...none, ...pick(out), ttl: Math.min(set.ttl, out.ttl ?? set.ttl) };
+			return { ...none, ...out, ttl: Math.min(set.ttl, out.ttl ?? set.ttl) };
 		}
 		let used = stateOf(work, how, zone);
 		let state = await used;
 		for (;;) {
-			if (state.state !== "secure") {
-				const ttl = state.until === undefined ? set.ttl : Math.min(set.ttl, leftOf(state.until));
-				return { ...none, ...pick(state), ttl, inherited: true };
-			}
+			if (state.state !== "secure") return { ...none, ...handed(state, set.ttl) };
 			const out = await tries(work, how, zone, { ...set, signatures: signedBy(set, zone), origin }, state.keys);
 			// Nothing that says who is who may come from a wildcard.
 			const expanded = out.ok && out.wildcard && (type === DS || type === DNSKEY);
-			const known = { zone, origin: state.origin };
 			if (out.ok && !expanded) {
 				const ttl = signed({ ttl: set.ttl, signature: out.signature, until: out.until }, clock.wall());
-				return { ...none, ...known, state: "secure", reason: null, ttl, signature: out.signature, labels: out.signature.data.labels, wildcard: out.wildcard };
+				const { signature, wildcard } = out;
+				return { ...none, ...secure(zone, { origin: state.origin }), ttl, signature, labels: signature.data.labels, wildcard };
 			}
-			if (out.limited) return { ...none, ...known, state: "bogus", reason: out.reason, final: true, limited: true };
+			if (out.fault === "limit") return failed(zone, out.reason, out.fault, state.origin);
 			const next = expanded ? null : renew(work, how, zone, used, state);
-			if (next === null) return { ...none, ...known, state: "bogus", reason: expanded ? "signature" : out.reason };
+			if (next === null) return failed(zone, expanded ? "signature" : out.reason, "reply", state.origin);
 			used = next;
 			state = await used;
 		}
 	}
-
-	/** What a state says to whatever asked about it. */
-	const pick = ({ state, reason, zone, final, origin, inherited, limited, ttl }) => {
-		const said = { state, reason, zone, final, origin, inherited, limited };
-		return ttl === undefined ? said : { ...said, ttl };
-	};
 
 	/** A set of a denial: checked once in a call. */
 	function proof(work, how, set, zone, origin) {
@@ -583,18 +634,27 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		return out;
 	}
 
-	/** The sets of a denial that `zone` signed, checked, in the form denial.mjs takes. */
+	/** The sets of a denial that `zone` signed, checked, in the form denial.mjs takes. `origin`: of the keys they were good with. */
 	async function proven(work, how, list, zone, origin) {
 		const chosen = list.filter((set) => within(set.name, zone) && signedBy(set, zone).length > 0).slice(0, limits.check.proofs);
 		const good = [];
 		// A set left unchecked by a limit says nothing about the zone that signed it.
 		let limited = false;
+		const rests = [];
 		for (const set of chosen) {
 			const out = await proof(work, how, set, zone, origin);
-			limited ||= out.limited === true;
-			if (out.state === "secure") good.push({ name: set.name, type: set.type, records: set.records, labels: out.labels, ttl: out.ttl, signature: out.signature });
+			limited ||= out.fault === "limit";
+			if (out.state !== "secure") continue;
+			rests.push(out.origin);
+			good.push({ name: set.name, type: set.type, records: set.records, labels: out.labels, ttl: out.ttl, signature: out.signature });
 		}
-		return { any: chosen.length > 0, good, limited };
+		return { any: chosen.length > 0, good, limited, origin: rests.length > 0 ? origins.strictest(...rests) : null };
+	}
+
+	/** A proof doesn't hold. The zone is looked at again: checking the sets may have fetched its keys anew, and then it decides. */
+	async function unproven(work, how, zone, limited) {
+		const now = await stateOf(work, how, zone);
+		return now.state === "secure" ? bogus(zone, "denial", limited ? "limit" : "reply", { origin: now.origin }) : handed(now);
 	}
 
 	/** One question to denial.mjs, its rounds of hashing counted on the zone that denied. */
@@ -615,43 +675,38 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 
 	const lowest = (list) => list.reduce((least, set) => Math.min(least, set.ttl), limits.keep.most);
 
-	/** Is it proven that `name` has no `type`? */
+	/** Is it proven that `name` has no `type`? `shown` with "insecure": these records show it, and no zone above does. */
 	async function deny(work, how, { name, type, found, raw = false }) {
-		const none = { verdict: null, optout: false, cut: null, sets: [], final: false };
+		const none = { verdict: null, optout: false, cut: null, sets: [] };
 		const strictly = type === types().DS;
 		const list = proofSets(found.reply);
 		// First by signer, before anything is counted or checked: a proof of a zone that isn't above the name says nothing.
 		const zone = signer(list.flatMap((set) => set.signatures), name, found.zone, strictly);
 		if (zone === null) {
-			if (raw) return { ...none, state: "bogus", reason: "missing", zone: found.zone };
-			return { ...none, ...pick(await missing(work, how, name, found.zone, strictly)) };
+			return { ...none, ...(raw ? bogus(found.zone, "missing", "reply") : await missing(work, how, name, found.zone, strictly)) };
 		}
 		const state = await stateOf(work, how, zone);
-		if (state.state !== "secure") {
-			const ttl = state.until === undefined ? 0 : leftOf(state.until);
-			return { ...none, ...pick(state), ttl, inherited: true };
-		}
-		const known = { zone, origin: state.origin };
-		const { good, limited } = await proven(work, how, list, zone, found.origin);
+		if (state.state !== "secure") return { ...none, ...handed(state) };
+		const { good, limited, origin } = await proven(work, how, list, zone, found.origin);
 		const referral = found.reply.kind === "referral";
 		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
-		if (out.verdict === "bogus") return { ...none, ...known, state: "bogus", reason: "denial", ...(limited && { limited, final: true }) };
-		const rest = { ...known, reason: null, optout: out.optout, sets: out.used, ttl: lowest(out.used), final: false };
-		if (out.verdict === "insecure") return { ...none, ...rest, state: "insecure" };
-		return { ...rest, state: "secure", verdict: out.verdict, cut: out.cut };
+		if (out.verdict === "bogus") return { ...none, ...(await unproven(work, how, zone, limited)) };
+		const rest = { optout: out.optout, sets: out.used, ttl: lowest(out.used), origin };
+		if (out.verdict === "insecure") return { ...none, ...insecure(zone, rest), shown: true };
+		return { ...secure(zone, rest), verdict: out.verdict, cut: out.cut };
 	}
 
 	/** Is it proven that nothing closer to `name` exists than the wildcard an answer was made from? */
 	async function expansion(work, how, { name, labels, zone, found }) {
-		const none = { optout: false, sets: [], final: false };
+		const none = { optout: false, sets: [] };
 		const state = await stateOf(work, how, zone);
-		if (state.state !== "secure") return { ...none, state: state.state, reason: state.reason, final: state.final };
-		const { any, good, limited } = await proven(work, how, proofSets(found.reply), zone, found.origin);
-		const failed = { ...none, state: "bogus", reason: "denial", final: limited };
-		if (!any) return failed;
+		if (state.state !== "secure") return { ...none, ...handed(state) };
+		const { any, good, limited, origin } = await proven(work, how, proofSets(found.reply), zone, found.origin);
+		if (!any) return { ...none, ...(await unproven(work, how, zone, limited)) };
 		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
-		if (out.verdict === "bogus") return failed;
-		return { ...none, state: out.verdict === "proven" ? "secure" : "insecure", reason: null, optout: out.optout, sets: out.used };
+		if (out.verdict === "bogus") return { ...none, ...(await unproven(work, how, zone, limited)) };
+		const rest = { optout: out.optout, sets: out.used, ttl: lowest(out.used), origin };
+		return out.verdict === "proven" ? secure(zone, rest) : { ...insecure(zone, rest), shown: true };
 	}
 
 	/* The interface. */
@@ -695,6 +750,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		},
 
 		/**
+		 * In all four: with "bogus", `zone` is the one that failed, which may lie above the one asked about.
 		 * @returns {Promise<{ state: "secure"|"insecure"|"bogus", reason: string|null, zone: string, keys: object[]|null,
 		 *   origin: string, left: number, final: boolean }>} `left` in seconds
 		 */
@@ -730,12 +786,13 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			return { state, reason, zone, verdict, optout, cut, sets: used, final };
 		},
 
-		/** @returns {Promise<{ state: string, reason: string|null, optout: boolean, sets: object[], final: boolean }>} */
+		/** @returns {Promise<{ state: string, reason: string|null, zone: string, optout: boolean, sets: object[], final: boolean }>} */
 		async wildcard(work, { name, labels, zone, found, how = {} }) {
 			live(work);
-			if (routed(how)) return { ...off, optout: false, sets: [] };
+			if (routed(how)) return { ...off, zone, optout: false, sets: [] };
 			absorb(work, found);
-			return expansion(work, how, { name, labels, zone, found });
+			const { state, reason, zone: whose, optout, sets: used, final } = await expansion(work, how, { name, labels, zone, found });
+			return { state, reason, zone: whose, optout, sets: used, final };
 		}
 	});
 }
