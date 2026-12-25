@@ -88,8 +88,8 @@ async function play(seed, options = {}) {
 	const sample = () => {
 		const { intercepted, redirected } = world.root.status();
 		if (intercepted) reached.intercepted = true;
-		if (redirected.length > 0) reached.foreign = true;
-		if ([4, 6].some((family) => world.root.family.shut(family) && !redirected.includes(family))) reached.silent = true;
+		if (redirected?.length > 0) reached.foreign = true;
+		if ([4, 6].some((family) => world.root.family?.shut(family) && !redirected?.includes(family))) reached.silent = true;
 	};
 	for (const event of events) {
 		await world.clock.run(Math.max(0, start + event.at - world.clock.now()));

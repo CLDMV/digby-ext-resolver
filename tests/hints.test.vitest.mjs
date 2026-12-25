@@ -458,9 +458,10 @@ describe("stopping", () => {
 		// A reply of a top-level domain's server is on its way, and two signs hold IPv4 and start its check.
 		const held = world.exchange.hold(tld.address);
 		ask(tld, "com.");
+		const asked = checks4();
 		for (const address of HINTED4.slice(0, 2)) ask(rootServer(address), ".");
 		await world.clock.run(0);
-		expect([sent(tld.address), world.root.family.shut(4)]).toEqual([1, false]);
+		expect([sent(tld.address), checks4() - asked], "rule 12: the check is running, two asked").toEqual([1, 2]);
 		world.root.stop();
 		world.root.start();
 		await world.clock.run(0);

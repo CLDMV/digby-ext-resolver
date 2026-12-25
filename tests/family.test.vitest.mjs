@@ -135,6 +135,7 @@ describe("a check holds the family", () => {
 		world.router(NAME);
 		world.redirect(4, "silent");
 		await signs(world);
+		expect(lines(world).filter((line) => line === "R4 . NS").length, "rule 2: the check asks two at once").toBe(2);
 		const list = EXAMPLE_ORG.map((address) => rootServer(address));
 		const lookup = watch(world.ask.cut(world.call(), { name: WWW, type: types.A, list, cut: "example.org." }));
 		await world.clock.run(1_999);
@@ -198,7 +199,8 @@ describe("what ends a check", () => {
 		expect(probe.value).toBe(true);
 		check.release();
 		await world.clock.run(0);
-		expect([world.root.family.shut(4), status(world).redirected], "rule 5: the old check is not believed").toEqual([false, []]);
+		expect(status(world).redirected, "rule 5: the old check is not believed").toEqual([]);
+		expect(world.root.family.shut(4)).toBe(false);
 	});
 
 	it("rule 9: `stop` while held: the family is silent, whoever waits goes on, and a later sign changes nothing", async () => {
@@ -230,6 +232,7 @@ describe("what ends a check", () => {
 		check.release();
 		world.root.start();
 		await world.clock.run(0);
+		expect(status(world).redirected).toEqual([]);
 		expect(world.root.family.shut(4), "rule 9: `start` checked it at once").toBe(false);
 	});
 
@@ -303,7 +306,7 @@ describe("a top-level domain's server", () => {
 			const out = ask(world, COM[0], { name: "www.example.com.", cut: "com." });
 			await world.clock.run(0);
 			expect(out.value?.next, "rule 8: nobody waits").toBe("foreign");
-			expect(world.root.family.shut(4)).toBe(false);
+			expect(status(world).redirected, "rule 8: nothing is shut").toEqual([]);
 			await world.clock.run(10_000);
 		}
 		expect(of(world, 4).filter((line) => line === "R4 . NS"), "rule 8: at 0, 60, 120 and 180 s").toEqual(times(8, "R4 . NS"));

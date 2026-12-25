@@ -102,8 +102,8 @@ describe("one family is redirected", () => {
 		const lookup = await look(world, "www.example.org.");
 		expect(answered(lookup)).toEqual(["203.0.113.85"]);
 		await world.clock.run(3_000);
-		expect(world.root.family.shut(4), "rule 5: IPv6's good reply doesn't open a family with signs of its own").toBe(true);
 		expect(status(world)).toMatchObject({ intercepted: false, redirected: [] });
+		expect(world.root.family.shut(4), "rule 5: IPv6's good reply doesn't open a family with signs of its own").toBe(true);
 		expect(of(world, 4)).toEqual([...times(2, "R4 org. A"), ...times(4, "R4 . NS")]);
 		expect(of(world, 6).sort()).toEqual(
 			[...times(2, "R6 . NS"), "R6 org. A", `${ORG[1]} example.org. A`, `${EXAMPLE_ORG[1]} www.example.org. A`].sort()
