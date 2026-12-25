@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	COM,
+	EXAMPLE_NET,
 	EXAMPLE_ORG,
 	ZONES,
 	answered,
@@ -19,7 +20,7 @@ import {
 	times
 } from "./helpers/network.mjs";
 import { basic } from "./helpers/walking.mjs";
-import { watch } from "./helpers/root.mjs";
+import { packet, watch } from "./helpers/root.mjs";
 
 const ORG = ["198.51.100.12", "2001:db8::12"];
 const other = (family) => (family === 4 ? 6 : 4);
@@ -86,14 +87,16 @@ describe("one family is redirected", () => {
 		const world = await network();
 		world.redirect(4, "ra");
 		await look(world, "www.example.org.");
+		// Its one known server refuses, so the walk asks for more servers: only an A record could give one.
+		const refused = (query) => packet(query, { rcode: 5, aa: false });
+		world.real.udp.answer(EXAMPLE_NET, refused);
 		const from = world.exchange.calls.length;
 		const lookup = await look(world, "www.example.net.");
-		expect(answered(lookup)).toEqual(["203.0.113.82"]);
-		expect(lines(world, from), "rule 13: no lookup for an address that can't be asked").toEqual([
-			"R6 net. A",
-			"2001:db8::11 example.net. A",
-			"2001:db8:1::20 www.example.net. A"
-		]);
+		expect([lookup.value, lookup.error !== undefined]).toEqual([undefined, true]);
+		expect(
+			lines(world, from).filter((line) => line.includes("servers.net.")),
+			"rule 13: no lookup for an address that can't be asked"
+		).toEqual([]);
 	});
 
 	it("rule 5: `. NS` dropped over IPv4 and names answered there: IPv4 is silent and stays shut", async () => {

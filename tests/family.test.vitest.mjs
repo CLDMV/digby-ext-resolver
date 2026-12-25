@@ -247,7 +247,7 @@ describe("what ends a check", () => {
 		expect(world.root.family.shut(4), "rule 9: shut during the check").toBe(true);
 		await world.clock.run(0);
 		expect(status(world).redirected).toEqual([4]);
-		expect(listed(world, from)).toEqual([...times(2, "R4 . NS"), "R6 . NS"].sort());
+		expect(listed(world, from), "rule 9: `start` checks it at once").toEqual([...times(2, "R4 . NS"), "R6 . NS"].sort());
 		world.redirect(4, null);
 		world.root.stop();
 		from = world.exchange.calls.length;
