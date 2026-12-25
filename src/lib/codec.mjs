@@ -38,6 +38,7 @@ const REQUIRED = [
 	"domain.within",
 	"domain.last",
 	"domain.count",
+	"domain.rebase",
 	"address.octets",
 	"address.standard",
 	"address.private",

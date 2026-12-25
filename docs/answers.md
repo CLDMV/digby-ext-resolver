@@ -1,0 +1,42 @@
+# What the resolver answers
+
+The DNS engine is meant to hand the resolver a question it has no answer of its own for, and to get back one finished answer. This page says what is in that answer, how a chain of aliases is followed and where it ends, and what each failure means.
+
+So far this is the answering itself (`src/lib/answer.mjs`). The engine doesn't call it yet, no setting reaches it, and nothing is checked with DNSSEC, so no answer is marked as checked.
+
+## What an answer holds
+
+- A response code: the name exists (`NOERROR`), or it doesn't (`NXDOMAIN`).
+- The records: the aliases in order from the name that was asked, then the records at the name where the chain ends. Each record appears once, and all records of one set have the lowest TTL among them.
+- For a name that has no such records, the zone's SOA, which says how long that may be remembered.
+- DNSSEC records only for a client that asked for them, or when they are the type that was asked for.
+
+## How a chain is followed
+
+A name can be an alias of another (`CNAME`), and a whole branch of the tree can be moved elsewhere (`DNAME`). The resolver follows these until it reaches a name that has what was asked, or doesn't.
+
+A name server is believed only about its own zone. A reply may carry records for other names; those outside the zone of the server that sent it are dropped, and the name is asked about where it belongs. Where a server sends a `CNAME` that doesn't agree with the `DNAME` it sends, its whole reply is set aside and another server is asked.
+
+A question for the `CNAME` itself, or for all records of a name (`ANY`), is answered from that name alone. Nothing is followed.
+
+## Where a chain ends
+
+- At a name that has records of the type asked, or that has none, or that doesn't exist.
+- At a name the DNS engine answers itself, such as one of your own zones or a blocked name. The resolver asks about each name before it goes there, hands back the chain up to that name, and leaves the rest to the engine.
+- At a name that may not be asked about at all. The question then fails.
+- After 16 links, or when the chain leads back to a name it has had. The question then fails.
+
+## When a question fails
+
+| Failure | What it means |
+|---|---|
+| `timeout` | No answer came in the time there was, or the question was given up. The servers of the name may be down, or the connection to them slow. |
+| `unreachable` | The servers couldn't be reached. Look at the network connection and at any firewall on the way out. |
+| `bogus` | The DNSSEC check failed: the answer may have been tampered with, or the zone is set up wrongly. The check isn't built yet. |
+| `read-only` | This installation may not send anything out at the moment. |
+| `limit` | The question needed more work than one question gets: a chain that is too long or goes in a circle, too many steps or too many exchanges. |
+| `busy` | Too many questions are being worked on at once. It is worth trying again. |
+| `unready` | The resolver can't ask the public DNS yet, or something else answers in place of the root servers. |
+| `address` | The answer led to an address or a name that may not be asked. |
+| `loop` | The question came back to the resolver by way of another server. |
+| `failed` | Anything else: the servers gave no reply that could be used, or something went wrong in Digby itself. |
