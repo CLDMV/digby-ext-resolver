@@ -118,5 +118,17 @@ export const limits = freeze({
 		key: 2048
 	},
 	// A referral. The most DS, NSEC, NSEC3 and RRSIG records kept with a cut, together.
-	referral: { records: 32 }
+	referral: { records: 32 },
+	// The root's keys. `tries`: root addresses one question of a round goes to. `empty`: milliseconds between rounds while there is no
+	// set in date. `renew` after a good round and `retry` after a failed one with a set in hand are seconds, and `share` is what the TTL
+	// and the time left on the signature are divided by for each (RFC 5011 2.3).
+	anchors: {
+		tries: 4,
+		empty: { first: 5_000, most: 60_000 },
+		renew: { least: 3_600, most: 1_296_000 },
+		retry: { least: 3_600, most: 86_400 },
+		share: { good: 2, failed: 10 }
+	},
+	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: between two writes of the newest one.
+	time: { root: 3_600, store: 86_400 }
 });

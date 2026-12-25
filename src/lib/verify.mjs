@@ -46,6 +46,19 @@ function counted(owner) {
  */
 export const expanded = (owner, labels) => labels < counted(owner);
 
+/**
+ * Is a signature in date at a given moment? Both ends take `check.tolerance`. Serial number arithmetic (RFC 4034 3.1.5): "| 0" is the
+ * signed distance modulo 2^32.
+ * @param {{ inception: number, expiration: number }} rrsig - RRSIG rdata
+ * @param {number} now - Unix seconds
+ * @returns {null|"expired"|"early"}
+ */
+export function dated(rrsig, now) {
+	if (((rrsig.expiration - now) | 0) < -limits.check.tolerance) return "expired";
+	if (((rrsig.inception - now) | 0) > limits.check.tolerance) return "early";
+	return null;
+}
+
 /** The labels of a name in wire form, each with its length octet, without the root. */
 function labelsOf(name) {
 	const labels = [];
@@ -90,12 +103,12 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 	if (rrsig.labels > count || rrsig.labels < top.length) return bad;
 	const wildcard = expanded(owner, rrsig.labels);
 
-	// Serial number arithmetic (RFC 4034 3.1.5): "| 0" is the signed distance modulo 2^32.
 	const now = clock.wall();
+	// The signed distance, as dated() takes it.
 	const left = (rrsig.expiration - now) | 0;
 	if (dates !== false) {
-		if (left < -limits.check.tolerance) return { reason: "expired" };
-		if (((rrsig.inception - now) | 0) > limits.check.tolerance) return { reason: "early" };
+		const out = dated(rrsig, now);
+		if (out !== null) return { reason: out };
 	}
 
 	const signed = wildcard ? Buffer.concat([Buffer.from([1, 0x2a]), ...labels.slice(labels.length - rrsig.labels), Buffer.from([0])]) : name;

@@ -153,7 +153,15 @@ function shuffled(list, random) {
 }
 
 /** A root server as `ask.one` takes it. */
-const rootServer = (address) => ({ address, port: 53, origin: "public", route: null });
+export const rootServer = (address) => ({ address, port: 53, origin: "public", route: null });
+
+/**
+ * The order in which the root's addresses are asked: random, the better family of the call first.
+ * @param {string[]} addresses
+ * @param {{ ranks: Record<4|6, number> }} call - from `ask.begin`
+ * @param {{ int: (max: number) => number }} random
+ */
+export const inOrder = (addresses, call, random) => shuffled(addresses, random).sort((a, b) => call.ranks[familyOf(a)] - call.ranks[familyOf(b)]);
 
 /** Is the family in this state asked nothing but `. NS`? */
 const isShut = ({ state }) => state === "foreign" || state === "silent";
@@ -306,7 +314,7 @@ export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv
 
 	/** Ask the root's addresses one after another until one answers with a good set, or null. Those of a shut family are left out. */
 	async function priming(call) {
-		const order = shuffled(targets(), random).sort((a, b) => call.ranks[familyOf(a)] - call.ranks[familyOf(b)]);
+		const order = inOrder(targets(), call, random);
 		for (const address of order) {
 			if (shut(familyOf(address))) continue;
 			const out = await askRoot(call, address);
