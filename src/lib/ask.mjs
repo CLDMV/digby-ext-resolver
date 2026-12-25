@@ -21,6 +21,9 @@
  *
  * `watch` (watch.mjs) hears what becomes of the questions to configured servers, and `back` (back.mjs) every exchange that starts, so
  * that one which comes back to us ends.
+ *
+ * Calls that want the same exchange at the same moment share it (share.mjs). What belongs to a call is done for each by itself; what
+ * a reply says about its server is noted by one of them.
  */
 
 import { wire } from "./codec.mjs";
@@ -28,6 +31,7 @@ import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { delegation, referral } from "./referral.mjs";
 import { idOf, isForwarder, onInternet } from "./servers.mjs";
+import { createShare, shareKey } from "./share.mjs";
 
 const HEADER = 12;
 const isLetter = (octet) => (octet | 0x20) >= 0x61 && (octet | 0x20) <= 0x7a;
@@ -43,6 +47,28 @@ export const barred = (call, server) => call.ipv6 === "off" && server.address.in
 const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mix;
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
 const unproven = (notes) => !notes.mixed;
+/** A decoded message that several calls read: nobody can change it. A byte array can't be frozen, and nothing writes into one. */
+function sealed(value) {
+	if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
+	Object.values(value).forEach(sealed);
+	return Object.freeze(value);
+}
+
+/** The reply's message, decoded and frozen once for all who read it; null when it can't be read. */
+function reader(data) {
+	let message;
+	return () => {
+		if (message === undefined) {
+			try {
+				message = sealed(wire().decode(data));
+			} catch {
+				message = null;
+			}
+		}
+		return message;
+	};
+}
+
 /** A rejection: `code` is one of the design's section 3.4. */
 export const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
@@ -148,25 +174,27 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
 
+	const share = createShare({ clock });
+
 	/** One exchange with the place it holds, both let go in the same tick as its abort. */
 	function send(signal, transport, options, release) {
 		return new Promise((resolve, reject) => {
 			const done = () => {
 				release();
-				signal?.removeEventListener("abort", onAbort);
+				signal.removeEventListener("abort", onAbort);
 			};
 			const onAbort = () => {
 				done();
 				reject(Object.assign(new Error("resolver: aborted"), { code: "aborted" }));
 			};
 			// Before the exchange's own listener, so that the place is free before anything else runs.
-			signal?.addEventListener("abort", onAbort, { once: true });
+			signal.addEventListener("abort", onAbort, { once: true });
 			const settle = (fn) => (value) => {
 				done();
 				fn(value);
 			};
 			try {
-				exchange[transport](signal === null ? options : { ...options, signal }).then(settle(resolve), settle(reject));
+				exchange[transport]({ ...options, signal }).then(settle(resolve), settle(reject));
 			} catch (err) {
 				settle(reject)(err);
 			}
@@ -176,60 +204,27 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 	const aborted = () => rejection("timeout", "the call was aborted", { aborted: true });
 
 	/**
-	 * One exchange, or why there was none. Rejections of the whole call are thrown.
-	 * @returns {Promise<{ why?: string, clipped?: boolean, data?: Uint8Array, packet?: Uint8Array, mixed?: boolean, mismatched: number,
-	 *   caseSeen: boolean, elapsed?: number }>}
+	 * The packet of one exchange, on its way. Always settles with what became of it. Nothing in it that lives as long as the exchange
+	 * holds `call`, the one that began it: others may still wait when that one is long gone.
+	 * @param {AbortSignal} signal the exchange's own
+	 * @param {() => void} release the place it holds
 	 */
-	async function once(call, question, server, how) {
-		const { transport } = how;
-		// A copy outlives its call: nobody waits for it, and it has a signal and a wait of its own.
-		const own = how.copy ?? null;
-		const signal = own ?? call.signal;
-		if (signal?.aborted) throw aborted();
-		const left = call.deadline - clock.now();
-		if (own === null && left < limits.call.margin) throw rejection("timeout", "no time is left");
-		if (call.exchanges >= limits.call.exchanges) throw rejection("limit", "this question needs too many exchanges");
-		const repeat = `${wire().domain.key(question.name)} ${question.type} ${idOf(server)} ${transport}`;
-		const repeats = call.repeats.get(repeat) ?? 0;
-		if (own === null && repeats >= limits.call.repeats) return { why: "repeats", mismatched: 0, caseSeen: false };
-
-		const packet = wire().encode({
-			id: random.int(65536),
-			flags: { rd: isForwarder(server), cd: isForwarder(server) && call.checking },
-			questions: [{ name: question.name, type: question.type, class: wire().constants.class().IN }],
-			edns: how.edns ? { udpSize: how.size, version: 0, dnssecOk: call.checking, options: [] } : null
-		});
-		// Over TCP nobody can slip a reply in, so the case is left as it is.
-		const mix = how.mix && transport === "udp";
+	function launch(signal, release, { question, server, transport, flags, edns, lower, mix, bare, time }, call) {
+		let packet;
 		let mixed = false;
-		if (how.lower) recase(packet, null);
-		else if (mix) mixed = recase(packet, random) > 0;
-
-		const release = servers.place(server);
-		if (release === null) return { why: "limit", mismatched: 0, caseSeen: false };
-		let verdict = false;
 		try {
-			const name = how.lower ? question.name.toLowerCase() : question.name;
-			verdict = may({ name, type: question.type }, server, call);
-		} catch {
-			verdict = false;
-		}
-		if (verdict !== true || signal?.aborted) {
+			packet = wire().encode({
+				id: random.int(65536),
+				flags,
+				questions: [{ name: question.name, type: question.type, class: wire().constants.class().IN }],
+				edns
+			});
+			if (lower) recase(packet, null);
+			else if (mix) mixed = recase(packet, random) > 0;
+		} catch (err) {
 			release();
-			if (signal?.aborted) throw aborted();
-			return { why: verdict === "loop" ? "loop" : "may", mismatched: 0, caseSeen: false };
+			throw err;
 		}
-
-		call.exchanges++;
-		how.sent = true;
-		if (own === null) call.repeats.set(repeat, repeats + 1);
-		/** A configured server that is down: asked once, and its silence sets off nothing. */
-		const down = servers.down(server);
-		const full = own !== null ? limits.probe.wait : (call.wait ?? servers.wait(call, server, transport));
-		const time = own !== null ? full : Math.min(full, left);
-		// Less than the server would have had: if nothing comes, that says nothing about it.
-		const clipped = time < full;
-		if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
 
 		let caseSeen = false;
 		const options = {
@@ -241,7 +236,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 		if (transport === "udp") {
 			options.match = (data) => {
 				if (mixed && match(data, packet) === "case") caseSeen = true;
-				return taken(data, packet, mixed, how.bare);
+				return taken(data, packet, mixed, bare);
 			};
 		}
 
@@ -260,31 +255,113 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 				},
 				call
 			);
-			ending = signal === null ? loop.signal : AbortSignal.any([signal, loop.signal]);
+			ending = AbortSignal.any([signal, loop.signal]);
 		}
-		const toward = { why: "loop", mismatched: 0, caseSeen: false };
+		const became = (more) => ({ packet, mixed, caseSeen, looped, ...more });
+		return send(ending, transport, options, () => {
+			release();
+			over?.();
+		}).then(
+			(reply) => became({ reply, message: reader(reply.data) }),
+			(error) => became({ error })
+		);
+	}
 
-		let reply;
-		let seen = null;
-		try {
-			const pending = send(ending, transport, options, () => {
-				release();
-				over?.();
-			});
-			// A check and a test name of ours aren't a client's question, and `watch.passed` has seen to a copy.
-			if (own === null && !call.ours && !onInternet(server)) seen = watch?.asked(call, server) ?? null;
-			reply = await pending;
-		} catch (err) {
+	/**
+	 * One exchange, or why there was none. Rejections of the whole call are thrown.
+	 * @returns {Promise<{ why?: string, clipped?: boolean, data?: Uint8Array, packet?: Uint8Array, mixed?: boolean, mismatched: number,
+	 *   caseSeen: boolean, elapsed?: number, lead?: boolean, message?: () => object | null }>} lead: this call notes what the reply
+	 *   says about the server
+	 */
+	async function once(call, question, server, how) {
+		const { transport } = how;
+		// A copy outlives its call: nobody waits for it, and it has a signal and a wait of its own.
+		const own = how.copy ?? null;
+		const signal = own ?? call.signal;
+		if (signal?.aborted) throw aborted();
+		const left = call.deadline - clock.now();
+		if (own === null && left < limits.call.margin) throw rejection("timeout", "no time is left");
+		if (call.exchanges >= limits.call.exchanges) throw rejection("limit", "this question needs too many exchanges");
+		const repeat = `${wire().domain.key(question.name)} ${question.type} ${idOf(server)} ${transport}`;
+		const repeats = call.repeats.get(repeat) ?? 0;
+		if (own === null && repeats >= limits.call.repeats) return { why: "repeats", mismatched: 0, caseSeen: false };
+
+		const flags = { rd: isForwarder(server), cd: isForwarder(server) && call.checking };
+		const edns = how.edns ? { udpSize: how.size, version: 0, dnssecOk: call.checking, options: [] } : null;
+		// Over TCP nobody can slip a reply in, so the case is left as it is.
+		const mix = how.mix && transport === "udp";
+		const letters = how.lower ? "lower" : mix ? "mixed" : "given";
+		/** A configured server that is down: asked once, and its silence sets off nothing. */
+		const down = servers.down(server);
+		const full = own !== null ? limits.probe.wait : (call.wait ?? servers.wait(call, server, transport));
+		const time = own !== null ? full : Math.min(full, left);
+		// Less than the server would have had: if nothing comes, that says nothing about it.
+		const clipped = time < full;
+
+		let admitted = false;
+		/** What this call needs before its question goes out or joins one that is out. */
+		const gate = (sends) => {
+			const release = sends ? servers.place(server) : undefined;
+			if (release === null) return { stop: "limit" };
+			let verdict = false;
+			try {
+				const name = how.lower ? question.name.toLowerCase() : question.name;
+				verdict = may({ name, type: question.type }, server, call);
+			} catch {
+				verdict = false;
+			}
+			if (verdict !== true || signal?.aborted) {
+				release?.();
+				if (signal?.aborted) throw aborted();
+				return { stop: verdict === "loop" ? "loop" : "may" };
+			}
+			call.exchanges++;
+			how.sent = true;
+			if (own === null) call.repeats.set(repeat, repeats + 1);
+			admitted = true;
+			return { release };
+		};
+		const key = shareKey(call, server, {
+			transport,
+			name: question.name,
+			type: question.type,
+			...flags,
+			edns,
+			letters,
+			copy: own !== null
+		});
+		const pending = share.run({
+			key,
+			signal,
+			time,
+			gate,
+			start(ending, release) {
+				if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
+				const sent = { question, server, transport, flags, edns, lower: how.lower, mix, bare: how.bare, time };
+				return launch(ending, release, sent, call);
+			}
+		});
+		// A check and a test name of ours aren't a client's question, and `watch.passed` has seen to a copy.
+		const seen = admitted && own === null && !call.ours && !onInternet(server) ? (watch?.asked(call, server) ?? null) : null;
+
+		const out = await pending;
+		if (out.stop !== undefined) return { why: out.stop, mismatched: 0, caseSeen: false };
+		const { packet, mixed, caseSeen = false, looped, reply, message, error = out.error } = out.value ?? {};
+		const toward = { why: "loop", mismatched: 0, caseSeen: false };
+		if (reply === undefined) {
 			if (looped && !signal?.aborted) return toward;
-			switch (err?.code) {
-				case "timeout":
+			switch (error?.code) {
+				case "timeout": {
+					// A call that joined an exchange has not waited its full time when that one ends first.
+					const short = clipped || out.short;
 					// Its full wait has passed over UDP and no packet came.
-					if (seen !== null && !down && !clipped && transport === "udp" && !(err.mismatched > 0)) watch.silent(call, server, seen);
-					return { why: "timeout", clipped, mismatched: err.mismatched ?? 0, caseSeen, mixed };
+					if (seen !== null && !down && !short && transport === "udp" && !(error.mismatched > 0)) watch.silent(call, server, seen);
+					return { why: "timeout", clipped: short, mismatched: error.mismatched ?? 0, caseSeen, mixed };
+				}
 				case "unreachable":
 				case "limit":
 				case "closed":
-					return { why: err.code, mismatched: 0, caseSeen };
+					return { why: error.code, mismatched: 0, caseSeen };
 				case "read-only":
 					throw rejection("read-only", "the exchange is read-only", {
 						to: { address: server.address, port: server.port, transport }
@@ -292,13 +369,16 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 				case "aborted":
 					throw aborted();
 				default:
-					servers.fault(call);
+					// The packet was never on its way: what was thrown is handed on.
+					if (out.value === undefined) throw error;
+					if (out.lead) servers.fault(call);
 					throw rejection("failed", "an exchange failed for a reason of this host");
 			}
 		}
 		if (signal?.aborted) throw aborted();
 		if (looped) return toward;
-		return { data: reply.data, packet, mixed, mismatched: reply.mismatched ?? 0, caseSeen, elapsed: reply.elapsed };
+		const { data, mismatched = 0, elapsed } = reply;
+		return { data, packet, mixed, mismatched, caseSeen, elapsed, lead: out.lead, message };
 	}
 
 	/**
@@ -362,21 +442,17 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			if (!taken(out.data, out.packet, out.mixed, udp && how.bare)) return { next: "bad" };
 			// The server has been heard, whether or not the packet can be read: its silences are over and the cut is not silent.
 			heard.spoke = true;
-			if (!internet) watch?.spoke(call, server);
+			if (out.lead && !internet) watch?.spoke(call, server);
 			heard.reasons?.delete("timeout");
-			if (internet) servers.replied(call, server);
+			if (out.lead && internet) servers.replied(call, server);
 			if (internet) servers.failed.drop(call, cutKey, heard.origin ?? server.origin);
 			if (out.mismatched > limits.exchange.mismatched) {
 				changed = false;
 				how.transport = "tcp";
 				continue;
 			}
-			let message;
-			try {
-				message = wire().decode(out.data);
-			} catch {
-				return { next: "bad" };
-			}
+			const message = out.message();
+			if (message === null) return { next: "bad" };
 			if (match(out.data, out.packet) === "bare") {
 				// Without the question it may be a forger's: one more try without EDNS, and nothing is noted.
 				if (!how.edns) return { next: "bad" };
@@ -385,8 +461,10 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 				continue;
 			}
 
-			servers.good(call, server);
-			servers.answered(call, server, out.elapsed);
+			if (out.lead) {
+				servers.good(call, server);
+				servers.answered(call, server, out.elapsed);
+			}
 			if (!short) servers.families.answered(call, server);
 
 			if (message.flags.tc) {
