@@ -76,7 +76,14 @@ export function createShare({ clock }) {
 		const since = clock.now();
 		const entry = { key, controller, since, ends: since + time, users: new Set() };
 		if (key !== null) running.set(key, entry);
-		new Promise((resolve) => resolve(start(controller.signal, release))).then(
+		// No closure here may name `start`: it holds the first call, and these two live as long as the exchange.
+		let pending;
+		try {
+			pending = Promise.resolve(start(controller.signal, release));
+		} catch (err) {
+			pending = Promise.reject(err);
+		}
+		pending.then(
 			(value) => settled(entry, { value }),
 			(error) => settled(entry, { error })
 		);
