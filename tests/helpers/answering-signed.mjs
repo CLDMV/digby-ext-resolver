@@ -59,7 +59,7 @@ export async function signedWorld(zones, { resolver = {}, ...options } = {}) {
 export const came = (out) => (out.error !== undefined ? [out.error.code, out.error.reason] : [out.value.rcode, out.value.authenticated]);
 
 /** The records with every RRSIG over a set of `kind` at `name` made wrong. */
-export const spoilt = (records, kind, name) => records.flatMap((each) => (signs(each, kind, name.toLowerCase()) ? wrong(each, 1) : [each]));
+export const spoilt = (records, kind, name) => records.flatMap((each) => (signs({ ...each, name: each.name.toLowerCase() }, kind, name.toLowerCase()) ? wrong(each, 1) : [each]));
 export const unsigned = (records) => records.filter((each) => each.type !== type.RRSIG);
 /** The name of a reply's question as `change` gets it, in small letters. */
 export const asked = (about) => about.name.toLowerCase();

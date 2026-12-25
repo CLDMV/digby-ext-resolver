@@ -18,9 +18,11 @@
  * names that failed (answer.mjs over trust.mjs).
  */
 
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { lines, stopper, ttls } from "./helpers/answering.mjs";
-import { asked, came, signedWorld, spoilt, unsigned } from "./helpers/answering-signed.mjs";
+import { lines, optionsFor, stopper, ttls } from "./helpers/answering.mjs";
+import { asked, came, ended, signedWorld, spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { direct } from "./helpers/anchors.mjs";
 import { wire } from "./helpers/codec.mjs";
 import { REAL, EXAMPLE, SUB, chain, delegate, type, wrong } from "./helpers/trusting.mjs";
@@ -40,12 +42,13 @@ const MORE = [
 ].join("\n");
 
 const world = (options = {}, zones = {}) => signedWorld(chain({ ...zones, more: { [EXAMPLE_ZONE]: MORE, ...zones.more } }), options);
-const times = (where, name, kind) => where.asked().filter((line) => line.endsWith(` ${name} ${kind}`)).length;
+/** The questions that went to these servers for a name and type: referrals on the way name it too. */
+const times = (where, name, kind, at = [EXAMPLE, SUB, SECOND]) => where.asked().filter((line) => at.some((address) => line === `${address} ${name} ${kind}`)).length;
 const proofs = (value) => value.authorities.filter((record) => record.type === type.NSEC || record.type === type.NSEC3);
-/** Replies changed for one name and type, on every server or as `when` says. */
+/** A zone's own replies changed for one name and type, on every server or as `when` says. Referrals pass as they are. */
 const changing = (name, kind, edit, when = () => true) => ({
 	tree: {
-		change: (message, about) => (asked(about) === name && about.type === kind && when(about) ? edit(message, about) : message)
+		change: (message, about) => (message.flags.aa && asked(about) === name && about.type === kind && when(about) ? edit(message, about) : message)
 	}
 });
 const answers = (edit) => (message) => ({ ...message, answers: edit(message.answers) });
@@ -107,7 +110,7 @@ describe("a genuine answer", () => {
 		expect(proofs(through.value).length > 0).toBe(name === "a.wc.example.com.");
 		const cut = await where.ask(name, { wanted: true, stop: stopper(WWW) });
 		expect(came(cut)).toEqual([0, stopped]);
-		expect([cut.value.chain?.next ?? WWW, proofs(cut.value)]).toEqual([WWW, []]);
+		expect([cut.value.next, proofs(cut.value)]).toEqual([WWW, []]);
 	});
 
 	it("comes with the proof of a wildcard when the client wants it, and not otherwise", async () => {
@@ -133,7 +136,7 @@ describe("a wildcard answer without its proof", () => {
 	it("is refused after one second try", async () => {
 		const where = await world(changing(WILD, type.A, (message) => ({ ...message, authorities: [] })));
 		expect(came(await where.ask(WILD))).toEqual(["bogus", "denial"]);
-		expect(times(where, WILD, "A")).toBe(2);
+		expect(times(where, WILD, "A", [EXAMPLE])).toBe(2);
 	});
 });
 
@@ -212,8 +215,19 @@ describe("a chain with one set that doesn't hold", () => {
 		[8, [0, true]],
 		[9, ["limit", undefined]]
 	])("checks no more than eight types of an ANY answer: %i", async (count, expected) => {
-		// One type the codec knows and the rest written as octets (RFC 3597). The tree answers ANY without the NSEC record.
-		const records = ["A 10.0.10.1", ...Array.from({ length: count - 1 }, (_, i) => `TYPE${65280 + i} \\# 1 00`)];
+		// Types the signer can write. The tree answers ANY without the NSEC record.
+		const key = Buffer.alloc(64, 1).toString("base64");
+		const records = [
+			"A 10.0.10.1",
+			"AAAA 2001:db8::1",
+			"MX 10 www.example.com.",
+			'TXT "one"',
+			"SRV 0 0 80 www.example.com.",
+			'HINFO "one" "two"',
+			"NSEC3PARAM 1 0 0 -",
+			`DNSKEY 256 3 13 ${key}`,
+			`DS 1 13 2 ${"ab".repeat(32)}`
+		].slice(0, count);
 		const zone = records.map((line) => `many ${line}`).join("\n");
 		const where = await world({}, { more: { [EXAMPLE_ZONE]: zone } });
 		expect(came(await where.ask("many.example.com.", { type: "ANY" }))).toEqual(expected);
@@ -240,7 +254,7 @@ describe("a reply that doesn't hold is asked for once more", () => {
 	it("fails with the first reason when both are wrong", async () => {
 		const where = await two(split(bareA, badA));
 		expect(came(await where.ask(WWW))).toEqual(["bogus", "missing"]);
-		expect(times(where, WWW, "A")).toBe(2);
+		expect(times(where, WWW, "A", [SUB, SECOND])).toBe(2);
 	});
 
 	it("fails with the first reason when the second try gets no reply", async () => {
@@ -253,7 +267,7 @@ describe("a reply that doesn't hold is asked for once more", () => {
 	it("is not tried again for a zone that failed: another server can't help", async () => {
 		const where = await world({}, { sign: { [SUB_ZONE]: { after: (records) => spoilt(records, type.DNSKEY, SUB_ZONE) } } });
 		expect(came(await where.ask(WWW))[0]).toBe("bogus");
-		expect(times(where, WWW, "A")).toBe(1);
+		expect(times(where, WWW, "A", [SUB])).toBe(1);
 	});
 });
 
@@ -292,7 +306,7 @@ describe("permissive, off and CD", () => {
 		const where = await world();
 		await where.ask(WWW, { wanted, resolve: where.resolver(resolver) });
 		const out = where.calls().filter((call) => wire.decode(call.data).questions[0].name.toLowerCase() === WWW);
-		expect(out.map((call) => wire.decode(call.data).edns.flags.do)).toEqual(out.map(() => bit));
+		expect(out.map((call) => wire.decode(call.data).edns.dnssecOk)).toEqual(out.map(() => bit));
 		expect(times(where, SUB_ZONE, "DNSKEY")).toBe(resolver.validation === "off" ? 0 : 1);
 	});
 
@@ -311,9 +325,27 @@ describe("permissive, off and CD", () => {
 		gate.shut = false;
 		for (const args of held.splice(0)) direct(...args);
 		const out = await pending;
-		expect([out.value, out.error?.aborted]).toEqual([undefined, true]);
+		expect([out.value, out.error?.cause?.aborted]).toEqual([undefined, true]);
 		await where.clock.run(5_000);
 		expect(where.calls().length).toBe(before);
+	});
+});
+
+describe("a call that was ended", () => {
+	it("leaves nothing that holds its options", async () => {
+		setFlagsFromString("--expose-gc");
+		const collect = runInNewContext("gc");
+		const where = await world();
+		const stop = new AbortController();
+		let options = optionsFor({ signal: stop.signal, dnssec: { wanted: false, unchecked: false } });
+		const held = new WeakRef(options);
+		const pending = ended(where, where.resolve({ name: WWW, type: type.A, class: 1 }, options));
+		options = null;
+		stop.abort();
+		await pending;
+		await new Promise((resolve) => setImmediate(resolve));
+		collect();
+		expect(held.deref()).toBeUndefined();
 	});
 });
 

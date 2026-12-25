@@ -21,7 +21,7 @@
 import { describe, expect, it } from "vitest";
 import { lines } from "./helpers/answering.mjs";
 import { asked, came, signedWorld, unsigned } from "./helpers/answering-signed.mjs";
-import { chain, delegate, type } from "./helpers/trusting.mjs";
+import { chain, delegate, signs, type } from "./helpers/trusting.mjs";
 
 const EXAMPLE_ZONE = "example.com.";
 const WWW = "www.example.com.";
@@ -38,8 +38,11 @@ const world = ({ sign, more = "", tree } = {}) => {
 	zones[KID] = { at: KID_AT, zone: "www A 10.0.10.7\nback CNAME www.example.com." };
 	return signedWorld(zones, { tree });
 };
-/** Replies to one name changed. */
-const about = (name, edit) => ({ change: (message, question) => (asked(question) === name ? edit(message) : message) });
+/** A zone's own replies to one name changed, of one type when given. Referrals pass as they are. */
+const about = (name, edit, kind) => ({
+	change: (message, question) =>
+		message.flags.aa && asked(question) === name && (kind === undefined || question.type === kind) ? edit(message) : message
+});
 const rcoded = (rcode) => (message) => ({ ...message, rcode });
 const bare = (message) => ({ ...message, authorities: unsigned(message.authorities).filter((each) => each.type === type.SOA) });
 const names = (where) => where.asked().map((line) => line.split(" ")[1]);
@@ -99,7 +102,7 @@ describe("what opt-out leaves", () => {
 		let other = null;
 		const where = await world({
 			sign: OPTOUT,
-			tree: about(WWW, (message) => ({ ...message, answers: unsigned(message.answers), authorities: other ?? [] }))
+			tree: about(WWW, (message) => ({ ...message, answers: unsigned(message.answers), authorities: other ?? [] }), type.A)
 		});
 		// A genuine proof about another name, put beside the forged answer.
 		other = (await where.ask(NONE, { wanted: true })).value.authorities.map((record) => ({ ...record }));
@@ -141,9 +144,17 @@ describe("a shortened name that gets NXDOMAIN", () => {
 	});
 
 	it("has the whole name asked when the proof is that the name is there", async () => {
-		const where = await world({ tree: about("ent.example.com.", rcoded(3)) });
-		const out = await where.ask("x.y.ent.example.com.", { resolve: shortened(where) });
-		expect([came(out), lines(out.value.answers)]).toEqual([[0, true], ["x.y.ent.example.com. A 10.0.10.9"]]);
+		const full = "x.y.ent.example.com.";
+		let where;
+		// NXDOMAIN, with the signed record of the whole name beside: it is there, and only the type isn't.
+		const forged = (message) => {
+			const record = where.tree.signed(EXAMPLE_ZONE).filter((each) => each.name === full && (each.type === type.NSEC || signs(each, type.NSEC, full)));
+			return { ...message, rcode: 3, authorities: [...message.authorities, ...record] };
+		};
+		where = await world({ tree: about("ent.example.com.", forged) });
+		const out = await where.ask(full, { type: "AAAA", resolve: shortened(where) });
+		expect(came(out)).toEqual([0, true]);
+		expect(names(where)).toContain(full);
 	});
 
 	it("is not looked at in a call that checks nothing", async () => {
@@ -171,7 +182,7 @@ describe("a shortened name that gets NXDOMAIN", () => {
 			}
 		};
 		const out = await where.ask(DEEP, { signal: stop.signal, resolve: shortened(where, { trust }) });
-		expect([out.value, out.error?.aborted]).toEqual([undefined, true]);
+		expect([out.value, out.error?.cause?.aborted]).toEqual([undefined, true]);
 		const before = where.calls().length;
 		await where.clock.run(5_000);
 		expect([where.calls().length, names(where).includes(DEEP)]).toEqual([before, false]);
