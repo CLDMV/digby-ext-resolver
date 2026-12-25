@@ -31,8 +31,9 @@ export const limits = freeze({
 	// One call. Counts; `margin` is in milliseconds; `steps` are on top of the name's labels.
 	// `time` is what a call without a deadline gets, in milliseconds.
 	call: { exchanges: 80, steps: 10, links: 16, repeats: 3, margin: 50, time: 4_000 },
-	// Finding a name server's address. Counts; `addresses` are for each family.
-	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4 },
+	// Finding a name server's address. Counts; `addresses` are for each family. `listed`: how many entries of a route's list are read
+	// to choose the `names` that are used.
+	lookup: { depth: 4, together: 2, cut: 4, call: 12, names: 13, addresses: 4, listed: 64 },
 	// Counts. Exchanges in flight: `total` in all, `public` to one public address, `route` to one forward or stub address.
 	// `mismatched`: replies turned down in one exchange.
 	exchange: { total: 1500, public: 50, route: 400, mismatched: 3 },

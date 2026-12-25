@@ -28,6 +28,8 @@ import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 
 const PORT = 53;
+/** The rank of a private address, the last one (`rank`). */
+const WORST = 2;
 /** An address without its zone (`%eth0`). */
 const unzoned = (text) => String(text).split("%")[0];
 
@@ -164,57 +166,100 @@ export function createWhere({ ranges, question }) {
 	}
 
 	/**
-	 * Which servers of a route a client's question goes to (design 7.2): never Digby itself, never what nobody is at. From outside
-	 * the public ones if there are any, else those only the list or the machine's networks refuse, else all.
+	 * How good an address is for the servers of one route (design 7.2): 0 is public, 1 is refused by the list or the machine's networks
+	 * only, 2 is private. Inside all are equal. null: nobody is there.
 	 */
-	function chosen(servers, lan) {
-		const usable = [];
-		for (const server of servers) {
-			if (own.has(server)) continue;
-			const why = ranges.refused(unzoned(server.address), { lan });
-			if (why !== "never") usable.push({ server, why });
-		}
-		let take = usable;
-		if (lan !== true) {
-			const open = usable.filter(({ why }) => why === null);
-			const narrow = usable.filter(({ why }) => why === "list" || why === "own");
-			if (open.length > 0) take = open;
-			else if (narrow.length > 0) take = narrow;
-		}
-		return take.map(({ server }) => server);
+	function rank(server, lan) {
+		const why = ranges.refused(unzoned(server.address), { lan });
+		if (why === "never") return null;
+		if (lan === true || why === null) return 0;
+		return why === "private" ? 2 : 1;
 	}
 
-	/** The start of a walk at a route: the first `lookup.names` servers of its list. */
+	/**
+	 * Which servers of a route's own zone a client's question may go to: those of the best rank the route has, whether they are listed
+	 * or were looked up. One sieve is for one visit to the zone, since what is known about its servers grows on the way.
+	 * @param {number} [least] the best rank that is known already. 0 is also for a route of which something can't be known
+	 */
+	function sieve(lan, least = WORST) {
+		let best = least;
+		let held = [];
+		const release = () => held.splice(0).map(({ server }) => server);
+		return Object.freeze({
+			best: () => best,
+			/** Servers as they become known. Gives those that can be asked now; one that a better one may still replace waits. */
+			take(servers) {
+				for (const server of servers) {
+					const at = rank(server, lan);
+					if (at === null) continue;
+					best = Math.min(best, at);
+					held.push({ server, at });
+				}
+				held = held.filter(({ at }) => at <= best);
+				return best === 0 ? release() : [];
+			},
+			/** No better one can come any more: those that waited. */
+			rest: release
+		});
+	}
+
+	/**
+	 * What a route lists: for each server its addresses, or its host name when it has none.
+	 * @returns {{ parts: { host?: string, servers: object[] }[], bad: number, whole: boolean }} `bad` counts what can't be read. `whole`:
+	 *   nothing was left unread for being too much
+	 */
+	function listed(route, entry) {
+		const delegated = route.kind === "delegation";
+		const all = (delegated ? route.servers : route.to) ?? [];
+		const parts = [];
+		let whole = all.length <= limits.lookup.listed;
+		let bad = 0;
+		for (const each of all.slice(0, limits.lookup.listed)) {
+			if (!delegated) {
+				const at = endpoint(each);
+				if (at === null) bad++;
+				else parts.push({ servers: [entry(at.address, at.port)] });
+				continue;
+			}
+			const given = each.addresses ?? [];
+			if (given.length === 0) {
+				parts.push({ host: fold(each.name), servers: [] });
+				continue;
+			}
+			const taken = given.slice(0, 2 * limits.lookup.addresses);
+			if (taken.length < given.length) whole = false;
+			const able = taken.filter((address) => octetsOf(address) !== null);
+			bad += taken.length - able.length;
+			parts.push({ servers: able.map((address) => entry(address, PORT)) });
+		}
+		return { parts, bad, whole };
+	}
+
+	/**
+	 * The start of a walk at a route: the first `lookup.names` of the servers this client may be sent to. They are chosen from the whole
+	 * list, and Digby itself counts there too: a public server that can't be asked is still one the route has.
+	 */
 	function begin(name, route, { lan, isolated }) {
 		const origin = origins.route(route.id);
-		const entry = (address, port) => ({ address, port, origin, route: route.kind, from: route });
-		const servers = [];
-		const names = [];
-		let bad = 0;
-		if (route.kind === "delegation") {
-			for (const server of (route.servers ?? []).slice(0, limits.lookup.names)) {
-				const addresses = (server.addresses ?? []).slice(0, 2 * limits.lookup.addresses);
-				if (addresses.length === 0) names.push({ host: fold(server.name), from: route });
-				for (const address of addresses) {
-					if (octetsOf(address) === null) bad++;
-					else servers.push(entry(address, PORT));
-				}
-			}
-		} else {
-			for (const text of (route.to ?? []).slice(0, limits.lookup.names)) {
-				const at = endpoint(text);
-				if (at === null) bad++;
-				else servers.push(entry(at.address, at.port));
-			}
-		}
+		const { parts, bad, whole } = listed(route, (address, port) => ({ address, port, origin, route: route.kind, from: route }));
 		if (!isolated) unread.route += bad;
-		const list = chosen(servers, lan);
+		const servers = parts.flatMap((part) => part.servers);
+		// A server that isn't known may be a public one.
+		const known = whole && bad === 0 && (parts.length <= limits.lookup.names || parts.every((part) => part.host === undefined));
+		const sift = sieve(lan, known ? WORST : 0);
+		const best = new Set([...sift.take(servers), ...sift.rest()].filter((server) => !own.has(server)));
+		const chosen = parts
+			.map((part) => ({ ...part, servers: part.servers.filter((server) => best.has(server)) }))
+			.filter((part) => part.host !== undefined || part.servers.length > 0)
+			.slice(0, limits.lookup.names);
+		const list = chosen.flatMap((part) => part.servers);
+		const names = chosen.filter((part) => part.host !== undefined).map((part) => ({ host: part.host, from: route }));
 		if (list.length === 0 && names.length === 0) {
 			const loop = servers.length > 0 && servers.every((server) => own.has(server));
 			count(loop ? "loop" : "route", isolated);
 			throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
 		}
-		return { zone: fold(route.zone), list, names, origin, from: route };
+		return { zone: fold(route.zone), list, names, origin, from: route, sift: lan === true ? null : () => sieve(lan, sift.best()) };
 	}
 
 	/**

@@ -504,7 +504,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		 * or unreachable, and one at least was silent. Not while further servers may still come.
 		 */
 		const evidence = () => {
-			if (!silenceCounts(internet, short, type) || further !== null || left || !agreed()) return;
+			// A configured server may have come later than the first ones.
+			if (!silenceCounts(all.every(onInternet), short, type) || further !== null || left || !agreed()) return;
 			const each = [...seen.values()];
 			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
 				servers.failed.note(call, cutKey, origin, wire().domain.key(name));

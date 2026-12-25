@@ -594,6 +594,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 
 	for (const [how, state] of [
 		["on", { hidden: true }],
+		["on and failed", { hidden: true, failed: true }],
 		["switched off", { disabled: "lan" }],
 		["switched off and failed", { disabled: "lan", failed: true }]
 	]) {

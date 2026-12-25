@@ -19,9 +19,9 @@
  * 8c1f631 (`findZone`, `addressOf`, `serverAddresses`, `delegationRoute`, `stops`); E8 is `hiddenAt` as point 3 of the engine
  * brief S7d says it, which that commit doesn't have yet. Left out: views, wildcards, `aside`, held zones and the reserved list.
  *
- * A zone is `{ name, kind, hidden, disabled, records | to | servers }`. `kind` is "hosted" (`records`: lines "owner TYPE value",
+ * A zone is `{ name, kind, hidden, disabled, failed, records | to | servers }`. `kind` is "hosted" (`records`: lines "owner TYPE value",
  * NS below the apex is a delegation), "stub" or "forward" (`to`), or "delegation" (`servers`: host names; it lies in the closest
- * hosted zone above it). `disabled` is "lan" or "all". The public DNS is the tree of walking.mjs, and `private` servers are
+ * hosted zone above it). `disabled` is "lan" or "all". `failed`: the engine couldn't load it, so it names no server. The public DNS is the tree of walking.mjs, and `private` servers are
  * zones of that same tree at private addresses.
  */
 
@@ -65,7 +65,7 @@ export function createEngine(zones) {
 			if (!at(name, zone.name)) continue;
 			if (zone.disabled !== null) {
 				if (lan || zone.disabled === "all") return { ...zone, closed: "disabled" };
-			} else if (lan || !zone.hidden) return zone;
+			} else if (lan || !zone.hidden) return zone.failed ? { ...zone, closed: "failed" } : zone;
 		}
 		return null;
 	}

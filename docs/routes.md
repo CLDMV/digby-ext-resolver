@@ -8,7 +8,7 @@ The walk starts at the route's servers and stays with them for every name at or 
 
 A CNAME or DNAME may lead out of the zone. The new name is then looked up like any other, but nothing about that walk is remembered, and nothing is noted about the servers it asked.
 
-Of a route's servers, a client inside is offered all of them. For a client outside only the public ones are asked when there are any. When a route has none, its private ones are asked, since the zone was made visible outside on purpose.
+Of a route's servers, a client inside is offered all of them. For a client outside only the public ones are asked when there are any, wherever they stand in the list and whether their address was entered or had to be looked up. When a route has none, its private ones are asked, since the zone was made visible outside on purpose. If one of a route's name servers can't be looked up, or an entry of its list can't be read, that server may be a public one, so the private ones aren't asked for a client outside then.
 
 ## Names that never leave
 

@@ -32,7 +32,7 @@ vi.mock("../src/lib/origin.mjs", async (importOriginal) => {
 const SEED = 20261225;
 const LAYOUTS = 200;
 const EACH = 6;
-/** How often each thing a layout has to bring up must come. */
+/** How often the client outside must bring up each thing. */
 const LEAST = 20;
 
 const HID = "hid.example.com.";
@@ -60,7 +60,11 @@ function layout(random) {
 
 const SERVERS = { public: ["203.0.113.53"], private: ["10.0.20.53"], both: ["203.0.113.53", "10.0.20.53"] };
 
-function build(made) {
+/** What only the private server of the stub or forward zone says. */
+const PRIVATE_ONLY = ["203.0.113.184", "203.0.113.185"];
+
+/** @param {boolean} [leaking] the public server of that zone says what the private one says: the fault the rows must find */
+function build(made, leaking = false) {
 	const zones = [
 		{ name: HID, kind: "hosted", hidden: true, records: ["ns1 A 10.0.10.53", "nas A 10.0.10.20"] },
 		{ name: "example.com.", kind: "hosted", records: [`k8s NS ns1.${CORP}`] },
@@ -79,7 +83,12 @@ function build(made) {
 		more: {
 			"example.org.": { at: ["10.0.10.53", "203.0.113.20"], zone: `www A 203.0.113.81\ny CNAME ${made.orgTarget}` },
 			"priv.example.net.": { at: "203.0.113.21", zone: "www A 203.0.113.83" },
-			[CORP]: { at: ["203.0.113.53", "10.0.20.53"], zone: `${x}\nns1 A 203.0.113.60` },
+			...(leaking ? {} : { [CORP]: { at: "203.0.113.53", zone: `${x}\nns1 A 203.0.113.60` } }),
+			// The same zone once more, spelled without its last dot: the private server has other data and one name more.
+			"corp.example.net": {
+				at: leaking ? ["203.0.113.53", "10.0.20.53"] : "10.0.20.53",
+				zone: `${made.corpTarget === null ? `x A ${PRIVATE_ONLY[0]}` : x}\nonly A ${PRIVATE_ONLY[1]}\nns1 A 203.0.113.60`
+			},
 			"k8s.example.com.": { at: "203.0.113.60", zone: "app A 203.0.113.85" },
 			[VIS]: { at: "203.0.113.61", zone: "www A 203.0.113.82" }
 		}
@@ -92,6 +101,7 @@ const NAMES = [
 	"y.example.org.",
 	"www.priv.example.net.",
 	`x.${CORP}`,
+	`only.${CORP}`,
 	"app.k8s.example.com.",
 	`nas.${HID}`,
 	`z.${LAN}`,
@@ -110,11 +120,12 @@ const PUBLIC_DNS = /^198\.51\.100\./;
 
 /**
  * One layout: the two clients in turn. Gives what broke, as lines.
- * @param {boolean} [faulty] the engine says of no name that it is hidden: the fault the rows must find
+ * @param {{ faulty?: boolean, leaking?: boolean, seen?: object }} [options] the faults the rows must find. `faulty`: the engine says of
+ *   no name that it is hidden. `leaking`: see `build`. `seen` counts what the client outside really brought up
  */
-async function trial(made, questions, faulty = false) {
-	const site = createSite(build(made));
-	const alone = createSite(build(made));
+async function trial(made, questions, { faulty = false, leaking = false, seen = {} } = {}) {
+	const site = createSite(build(made, leaking));
+	const alone = createSite(build(made, leaking));
 	const broken = [];
 	const options = (each, client) =>
 		faulty && client === "outside"
@@ -131,6 +142,16 @@ async function trial(made, questions, faulty = false) {
 		const before = asked(site).length;
 		const out = await run(site, outside, "outside");
 		const sent = since(site, before);
+		const reached = (start) => sent.some((line) => line.startsWith(start));
+		const came = {
+			ours: made.orgNs !== "public" && below(outside, "example.org."),
+			privateInPublic: made.privateInPublic && outside === "www.priv.example.net." && sent.length > 0,
+			mixed: made.corpServers === "both" && below(outside, CORP) && reached("203.0.113.53 "),
+			cnameHidden: made.orgTarget !== "www.example.org." && reached("203.0.113.20 y.example.org. "),
+			visibleBelow: outside === `www.${VIS}` && reached("203.0.113.61 "),
+			hiddenBelow: made.hiddenBelow && outside === `z.${LAN}`
+		};
+		for (const [what, yes] of Object.entries(came)) if (yes) seen[what] = (seen[what] ?? 0) + 1;
 		for (const line of sent) {
 			const [to, name] = line.split(" ");
 			if (unseen(made, name)) broken.push(`${outside}: asked for a hidden name: ${line}`);
@@ -141,6 +162,9 @@ async function trial(made, questions, faulty = false) {
 		for (const record of out?.value?.answers ?? []) {
 			if (record.data.address?.startsWith("10.0.10.") || unseen(made, record.name.toLowerCase())) {
 				broken.push(`${outside}: gave out ${record.name}`);
+			}
+			if (made.corpServers === "both" && PRIVATE_ONLY.includes(record.data.address)) {
+				broken.push(`${outside}: gave out what only the private server says: ${record.data.address}`);
 			}
 		}
 		// What the outside gets doesn't depend on what was asked inside.
@@ -175,14 +199,7 @@ describe.each(RUNS)("P15, %s", (_, wall) => {
 		const broken = [];
 		for (const { made, questions } of layouts(LAYOUTS)) {
 			distinct.add(JSON.stringify([made, questions]));
-			const names = new Set(questions.flat());
-			if (made.orgNs !== "public" && names.has("www.example.org.")) seen.ours++;
-			if (made.privateInPublic && names.has("www.priv.example.net.")) seen.privateInPublic++;
-			if (made.corpServers === "both" && names.has(`x.${CORP}`)) seen.mixed++;
-			if (names.has("y.example.org.") && made.orgTarget !== "www.example.org.") seen.cnameHidden++;
-			if (made.visibleBelow && names.has(`www.${VIS}`)) seen.visibleBelow++;
-			if (made.hiddenBelow && names.has(`z.${LAN}`)) seen.hiddenBelow++;
-			broken.push(...(await trial(made, questions)));
+			broken.push(...(await trial(made, questions, { seen })));
 			if (broken.length > 0) break;
 		}
 		console.log(`P15 seed ${SEED}: ${distinct.size} distinct layouts, ${JSON.stringify(seen)}`);
@@ -193,11 +210,14 @@ describe.each(RUNS)("P15, %s", (_, wall) => {
 });
 
 describe("P15 finds a fault", () => {
-	it("when the engine says of no name that it is hidden", async () => {
+	it.each([
+		["the engine says of no name that it is hidden", { faulty: true }],
+		["the public server of a mixed route says what only the private one may", { leaking: true }]
+	])("when %s", async (_, fault) => {
 		takeDown(null);
 		let broken = [];
 		for (const { made, questions } of layouts(LAYOUTS)) {
-			broken = await trial(made, questions, true);
+			broken = await trial(made, questions, fault);
 			if (broken.length > 0) break;
 		}
 		expect(broken.length).toBeGreaterThan(0);
