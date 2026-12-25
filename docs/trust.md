@@ -9,10 +9,24 @@ The root's keys are the ones Digby already trusts (see the root keys work). A zo
 ## What the three results mean
 
 - **secure**: every step from the root held.
-- **insecure** ("unsigned"): a signed zone further up has *proven* that the chain stops: there is no DS, or only DS records with algorithms or digests Digby can't check. Two proofs count as this although they show less. An NSEC3 record with opt-out may pass over delegations that aren't signed, so a delegation it covers is unsigned. NSEC3 records that ask for more than 50 rounds of hashing (iterations) aren't worked through, and what they were to deny is taken as unsigned (RFC 9276). Silence, an error or an unreadable reply never make a zone unsigned. Below an unsigned zone everything is unsigned, and nothing more is asked about signatures. For now nothing is checked behind a forward or stub route either: everything looked up over one reads as unsigned, without any proof.
+- **insecure** ("unsigned"): a signed zone further up has *proven* that the chain stops: there is no DS, or only DS records with algorithms or digests Digby can't check. Two proofs count as this although they show less. An NSEC3 record with opt-out may pass over delegations that aren't signed, so a delegation it covers is unsigned. NSEC3 records that ask for more than 50 rounds of hashing (iterations) aren't worked through, and what they were to deny is taken as unsigned (RFC 9276). Silence, an error or an unreadable reply never make a zone unsigned. Below an unsigned zone everything is unsigned, and nothing more is asked about signatures.
 - **bogus** ("fails its check"): something that should be signed isn't, or doesn't fit. The reason says what: `key` (no key fits), `signature` (the signature is wrong, too many checks of the lookup have failed, or a set holds too many records), `missing` (a signature or a proof isn't there), `early` or `expired` (dates), `denial` (the proof doesn't prove it).
 
 A question that gets no usable answer ends with the lookup's own error. That is not "bogus".
+
+## Zones of our own
+
+A forward or stub zone of ours is checked from the public DNS down, so its parent there has to be asked for its DS. The route says whether that may happen (`above`, which the engine works out):
+
+- **public**: the zone isn't private. The DS is asked in any case, so an unsigned reply for a zone whose parent has a DS is bogus.
+- **signed**: the zone is private, and asking gives its name away. It is asked only when a reply carries a signature of the zone or of one below it. Nothing the answer rests on is kept as public: only the verdict is kept, for that route. While the zone's keys are kept, unsigned replies are judged too, over the route alone, so an unsigned zone below it stays unsigned and unsigned records of the zone itself are bogus.
+- **none**, nothing said, or a delegation: nothing is checked and nothing is asked.
+
+A zone of ours exists, whatever the public DNS says. A proof that there is no such name, or no delegation there, makes it unsigned. A client outside gets nothing checked for a zone that lies below a hidden one, because the way to its proof leads through hidden names. Whoever puts the resolver together has to hand `where.hidden` to `createTrust`; without it no zone of ours is checked for a client outside.
+
+One thing stays open: a private signed zone that loses its signatures counts as unsigned once its kept keys have run out.
+
+Looking up a name server's address is never checked, also in a zone of ours.
 
 ## What is remembered, and for how long
 

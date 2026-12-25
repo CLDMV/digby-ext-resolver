@@ -302,7 +302,9 @@ export function createWhere({ ranges, question, asks = () => false }) {
 				const addresses = taken.map((server) => server.address);
 				return { host, from: route, given: addresses.length > 0 ? { addresses } : undefined };
 			});
-		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes };
+		// May the public parent be asked about this zone's DS (trust.mjs)? Never for a delegation: its parent is ours.
+		const above = route.kind !== "delegation" && ["public", "signed"].includes(route.above) ? route.above : "none";
+		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes, above };
 	}
 
 	/**
