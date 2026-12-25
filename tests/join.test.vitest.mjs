@@ -23,9 +23,10 @@ import { answer, server, settle, types } from "./helpers/asking.mjs";
 import { createClock } from "./helpers/clock.mjs";
 import { createExchange } from "./helpers/exchange.mjs";
 import { createRandom } from "./helpers/random.mjs";
-import { optionsFor, says } from "./helpers/answering.mjs";
-import { ended, signedWorld, zones } from "./helpers/answering-signed.mjs";
+import { optionsFor, says, zones } from "./helpers/answering.mjs";
+import { ended, signedWorld } from "./helpers/answering-signed.mjs";
 import { createRig, question, route, serve as serveRoute, settled, stateOf, until, ZONE } from "./helpers/watching.mjs";
+import { SIGN } from "./helpers/trusting.mjs";
 import { createAsk } from "../src/lib/ask.mjs";
 import { createRanges } from "../src/lib/ranges.mjs";
 import { createServers } from "../src/lib/servers.mjs";
@@ -125,7 +126,9 @@ const STUB = Object.freeze({ kind: "stub", id: "a", zone: "example.net.", to: [I
 
 /** The signed tree, with where.mjs in front and a server of our own that says something else of example.net. */
 async function site({ tree, resolver } = {}) {
-	const world = await signedWorld(zones({ net: "www A 203.0.113.80\nftp A 203.0.113.81" }), { tree });
+	const signed = zones({ net: "www A 203.0.113.80\nftp A 203.0.113.81" });
+	for (const zone of Object.values(signed)) zone.sign = { ...SIGN };
+	const world = await signedWorld(signed, { tree });
 	says(world, INSIDE, {
 		[WWW]: { answers: [{ name: WWW, type: types.A, class: 1, ttl: 300, data: { address: PRIVATE } }] }
 	});
@@ -304,17 +307,18 @@ describe("a random run: several calls at once, two sides, a server that lies", (
 			if (!one.lan && addresses.includes(PRIVATE)) wrong.push("inside seen outside");
 			if (one.route === null && (addresses.includes(LIE) || (out[i].length > 1 && out[i][1] !== true))) wrong.push("unchecked");
 		}
-		return { wrong, shared: world.asked().length < packets, bogus: out.some((each) => each[0] === "bogus"), lies, questions };
+		return { wrong, fewer: world.asked().length < packets, bogus: out.some((each) => each[0] === "bogus"), lies, questions };
 	}
 
 	it("300 seeds: each call gets what it would have got alone", async () => {
 		const seen = new Set();
-		const counts = { shared: 0, bogus: 0, both: 0 };
+		/* `fewer`: packets than the questions send one by one, by sharing an exchange or by what another left behind. */
+		const counts = { fewer: 0, bogus: 0, both: 0 };
 		const failed = [];
 		for (let seed = 1; seed <= 300; seed++) {
 			const got = await run(seed);
 			seen.add(JSON.stringify([got.lies, got.questions]));
-			if (got.shared) counts.shared++;
+			if (got.fewer) counts.fewer++;
 			if (got.bogus) counts.bogus++;
 			if (got.questions.some((each) => each.lan) && got.questions.some((each) => !each.lan)) counts.both++;
 			if (got.wrong.length > 0) failed.push([seed, got.wrong]);
