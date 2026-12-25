@@ -9,8 +9,8 @@ The root's keys are the ones Digby already trusts (see the root keys work). A zo
 ## What the three results mean
 
 - **secure**: every step from the root held.
-- **insecure** ("unsigned"): a signed zone further up has *proven* that the chain stops: there is no DS, or only DS records with algorithms or digests Digby can't check. Silence, an error or an unreadable reply never make a zone unsigned. Below an unsigned zone everything is unsigned, and nothing more is asked about signatures.
-- **bogus** ("fails its check"): something that should be signed isn't, or doesn't fit. The reason says what: `key` (no key fits), `signature` (the signature is wrong, or a limit was reached), `missing` (a signature or a proof isn't there), `early` or `expired` (dates), `denial` (the proof doesn't prove it).
+- **insecure** ("unsigned"): a signed zone further up has *proven* that the chain stops: there is no DS, or only DS records with algorithms or digests Digby can't check. Two proofs count as this although they show less. An NSEC3 record with opt-out may pass over delegations that aren't signed, so a delegation it covers is unsigned. NSEC3 records that ask for more than 50 rounds of hashing (iterations) aren't worked through, and what they were to deny is taken as unsigned (RFC 9276). Silence, an error or an unreadable reply never make a zone unsigned. Below an unsigned zone everything is unsigned, and nothing more is asked about signatures.
+- **bogus** ("fails its check"): something that should be signed isn't, or doesn't fit. The reason says what: `key` (no key fits), `signature` (the signature is wrong, too many checks of the lookup have failed, or a set holds too many records), `missing` (a signature or a proof isn't there), `early` or `expired` (dates), `denial` (the proof doesn't prove it).
 
 A question that gets no usable answer ends with the lookup's own error. That is not "bogus".
 
@@ -26,4 +26,4 @@ What a name server of our own sends (an address one of our own entries gave) is 
 
 ## Limits
 
-One lookup checks at most 100 signatures, with at most 16 that fail, puts at most 5,000 records in order to be signed, takes at most 500 records in one set and looks at 12 proof sets of one reply. A zone that used at least half of a limit that was reached rests as bad. A limit used up by records from a server of our own marks nothing.
+One lookup checks at most 100 signatures, puts at most 5,000 records in order to be signed and does at most 2,000 rounds of hashing for denials. Reaching one of these ends the lookup with the error `limit`. After 16 checks that failed no more are made, and what needed one is bogus (`signature`), as is a set of more than 500 records. Of one reply's denial, 12 proof sets are looked at. A zone that used at least half of a limit that was reached rests as bad. A limit used up by records from a server of our own marks nothing.
