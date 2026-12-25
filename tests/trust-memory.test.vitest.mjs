@@ -19,9 +19,10 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { COM, EXAMPLE, REAL, SUB, chain, createTrustWorld, delegate, said, signs, spoil, type } from "./helpers/trusting.mjs";
+import { createClock } from "./helpers/clock.mjs";
+import { createStore, usable } from "../src/lib/store.mjs";
+import { COM, EXAMPLE, REAL, SUB, chain, createTrustWorld, crowded, delegate, said, signs, spoil, type } from "./helpers/trusting.mjs";
 import { createSigner } from "./helpers/sign.mjs";
-import { crowded } from "./helpers/trusting.mjs";
 
 const EXAMPLE_ZONE = "example.com.";
 const SUB_ZONE = "sub.example.com.";
@@ -138,6 +139,14 @@ describe("what the memory says of an unsigned zone", () => {
 		expect(world.seen.checks).toEqual([]);
 	});
 
+	it("leaves nothing to ask about a name below one on its parent's server", async () => {
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: null }, at: { [SUB_ZONE]: EXAMPLE } }));
+		await world.look(WWW);
+		world.forget();
+		expect(said(await world.zone(`a.${SUB_ZONE}`))).toBe("insecure null");
+		expect(world.asked()).toEqual([]);
+	});
+
 	it("adds nothing for a walk that is apart", async () => {
 		const world = await createTrustWorld(chain());
 		await world.run((work, call) => world.find(call, WWW));
@@ -231,6 +240,21 @@ describe("on whose word", () => {
 		const world = await createTrustWorld(chain(), { seenAs });
 		await world.zone(SUB_ZONE);
 		expect(world.kept("keys").filter((entry) => entry.key === SUB_ZONE).map((entry) => entry.origin)).toEqual(["route#a"]);
+	});
+
+	it("doesn't keep public keys that rest on a DS that came over a route", async () => {
+		const seenAs = (request, found) => (request.name === SUB_ZONE && request.type === type.DS ? { ...found, origin: "route#a" } : found);
+		const world = await createTrustWorld(chain(), { seenAs });
+		expect(said(await world.zone(SUB_ZONE))).toBe("secure null");
+		expect(live(world, "keys", SUB_ZONE)).toEqual([]);
+	});
+
+	it("takes the next origin's entry where an address of the first one is one of ours", () => {
+		const half = createStore({ clock: createClock(), size: 1_000_000 }).for(true);
+		half.put("keys", "a.", { origin: "public", value: {}, ttl: 60, said: [{ host: "ns.a.", from: null }] });
+		half.put("keys", "a.", { origin: "route#a", value: {}, ttl: 60 });
+		const address = (host) => (host === "ns.a." ? { addresses: [] } : null);
+		expect(usable(half, "keys", "a.", { address, origins: ["public", "route#a"] })?.origin).toBe("route#a");
 	});
 
 	it("keeps with each entry the addresses its cut depended on", async () => {

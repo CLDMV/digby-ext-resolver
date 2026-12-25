@@ -182,10 +182,16 @@ describe("something in a signed zone that isn't signed", () => {
 		expect(asksFor(world, "DS", "y.sub.example.com.")).toEqual([`${SUB} y.sub.example.com. DS`]);
 	});
 
+	it("is excused at the top of an unsigned zone", async () => {
+		const zones = chain({ more: { [SUB_ZONE]: "@ A 10.0.10.8" }, sign: { [SUB_ZONE]: null }, at: { [SUB_ZONE]: EXAMPLE } });
+		const world = await createTrustWorld(zones);
+		expect(said(await world.look(SUB_ZONE))).toBe("insecure null");
+	});
+
 	it("is checked against the signer closest to it where two are named", async () => {
 		const after = (records) =>
 			records.flatMap((each) => (signs(each, type.A, WWW) ? [{ ...each, data: { ...each.data, signerName: EXAMPLE_ZONE } }, each] : [each]));
-		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { after } } }));
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { after } }, at: { [SUB_ZONE]: EXAMPLE } }));
 		expect(said(await world.look(WWW))).toBe("secure null");
 	});
 });
@@ -262,6 +268,13 @@ describe("algorithms and digests nobody here can check", () => {
 		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { after } } }));
 		expect(said(await world.look(WWW))).toBe("secure null");
 		expect(world.seen.loads).toEqual([1, 1, 1]);
+	});
+
+	it("fails a set of a secure zone that is signed with algorithm 1 only", async () => {
+		const after = (records) =>
+			records.map((each) => (signs(each, type.A, WWW) ? { ...each, data: { ...each.data, algorithm: 1 } } : each));
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { after } } }));
+		expect(said(await world.look(WWW))).toBe("bogus key");
 	});
 
 	it("passes over an RRSIG of algorithm 1 beside the good one", async () => {

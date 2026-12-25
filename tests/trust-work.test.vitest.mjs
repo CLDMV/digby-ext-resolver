@@ -80,6 +80,24 @@ describe("signature checks", () => {
 	});
 });
 
+describe("a set of a denial", () => {
+	it("is checked once in a call", async () => {
+		const world = await createTrustWorld(chain());
+		await world.zone(SUB_ZONE);
+		world.forget();
+		const name = `ftp.${SUB_ZONE}`;
+		const authorities = world.tree.signed(SUB_ZONE).filter((each) => each.type === type.NSEC || (each.type === type.RRSIG && each.data.typeCovered === type.NSEC));
+		const found = made(SUB_ZONE, { authorities });
+		await world.run(async (work) => {
+			await world.trust.denies(work, { name, type: type.AAAA, found });
+			const first = world.checked(type.NSEC);
+			await world.trust.denies(work, { name, type: type.AAAA, found });
+			expect(world.checked(type.NSEC)).toBe(first);
+			expect(first).toBeGreaterThan(0);
+		}).then((out) => expect(out.error).toBeUndefined());
+	});
+});
+
 describe("records", () => {
 	it.each([
 		[500, "secure null", 1],
@@ -223,6 +241,26 @@ describe("the end of a call", () => {
 		await new Promise((resolve) => setImmediate(resolve));
 		gc();
 		expect(held.deref()).toBeUndefined();
+	});
+
+	it("gives up a check that is still out when it is let go", async () => {
+		const controller = new AbortController();
+		// The first check is never answered.
+		const run = () => queueMicrotask(() => controller.abort());
+		const world = await createTrustWorld(chain(), { run });
+		let ended = false;
+		await world.run(
+			async (work, call) => {
+				try {
+					return await world.judge(work, call, WWW);
+				} finally {
+					ended = true;
+				}
+			},
+			{ signal: controller.signal }
+		);
+		await world.clock.run(0);
+		expect(ended).toBe(true);
 	});
 
 	it("can be ended twice, and answers nothing after it", async () => {

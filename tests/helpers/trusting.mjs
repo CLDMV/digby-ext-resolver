@@ -24,7 +24,6 @@ import { wire } from "./codec.mjs";
 import { createClock } from "./clock.mjs";
 import { createRandom } from "./random.mjs";
 import { createTree } from "./tree.mjs";
-import { settle } from "./asking.mjs";
 import { direct } from "./anchors.mjs";
 import { type } from "./sign.mjs";
 import { createAnchors } from "../../src/lib/anchors.mjs";
@@ -313,6 +312,21 @@ export const crowded = (keys = 32) => ({
 		return [...rest, ...set, ...wrong(signer.sign(set), 8)];
 	}
 });
+
+/**
+ * The fake clock run until the call has ended. Bounded: a call that waits for itself would otherwise be run for ever, since
+ * anchors.mjs always has a timer set.
+ */
+async function settle({ clock }, promise) {
+	let out = null;
+	promise.then(
+		(value) => (out = { value }),
+		(error) => (out = { error })
+	);
+	await clock.run(0);
+	for (let step = 0; out === null && step < 2_000; step++) await clock.run(10);
+	return out ?? { error: { code: "hung" } };
+}
 
 /** `state reason`, or the code of the rejection. */
 export const said = (out) => (out?.error !== undefined ? `rejected ${out.error.code}` : `${out?.value.state} ${out?.value.reason}`);
