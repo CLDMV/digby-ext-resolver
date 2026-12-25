@@ -19,7 +19,7 @@ While a set is in date it stays in use, even if fetching a new one fails. It is 
 
 ## When the built-in keys don't fit
 
-The root changes its keys rarely and announces it long before. If the keys that arrive from two different addresses match neither built-in record, the resolver takes it that its own records are out of date (or that something on the way to the root replaces the keys), and hands out no keys. That is what "Digby's root keys are out of date" means. No reply, or a reply with a wrong or ended signature, is never taken for that.
+The root changes its keys rarely and announces it long before. If the keys that arrive from two different addresses match neither built-in record, the resolver takes it that its own records are out of date (or that something on the way to the root replaces the keys), and hands out no keys. That is what "Digby's root keys are out of date" means. No reply, or a reply with a wrong or ended signature, is never taken for that. The resolver goes on asking, and only a set of keys that passes the checks ends this state.
 
 ## When the machine's clock is wrong
 

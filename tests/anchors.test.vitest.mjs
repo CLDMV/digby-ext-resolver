@@ -148,6 +148,56 @@ describe("a round", () => {
 		expect(state(world), "still lost").toEqual(["lost", "unmatched"]);
 	});
 
+	/** Let exactly the next round run to its end: it is over when the one after it is planned. */
+	async function oneRound(world) {
+		const before = world.counts.scheduled;
+		for (let i = 0; i < 1000 && world.counts.scheduled === before; i++) await world.clock.run(250);
+		expect(world.counts.scheduled, "one more round").toBe(before + 1);
+	}
+
+	it("ends lost by a good key set and by no other round", async () => {
+		const world = createAnchorWorld();
+		const { c } = world.signers;
+		const unknown = (query) => world.keyReply(query, { keys: [c.key], by: [c] });
+		world.zone.keys = [c.key];
+		world.zone.signers = [c];
+		await world.start();
+		expect(state(world)).toEqual(["lost", "unmatched"]);
+		world.zone.keys = [world.signers.a.key];
+		world.zone.signers = [world.signers.a];
+		let asked = 0;
+		/** What a round finds, as the answer to its DNSKEY questions; `undefined` leaves them to the zone. */
+		const rounds = [
+			["silence", () => null],
+			["an unknown key at one address", (query) => (asked++ === 0 ? unknown(query) : null)],
+			["an unknown key at two addresses", unknown],
+			[
+				"a built-in key with a broken signature",
+				(query) => {
+					world.zone.forged = true;
+					const reply = world.keyReply(query);
+					world.zone.forged = false;
+					return reply;
+				}
+			],
+			["a built-in key with an ended signature", (query) => world.keyReply(query, { dates: { inception: REAL - 400 * DAY, expiration: REAL - 365 * DAY } })],
+			["a good set", () => undefined]
+		];
+		for (const [name, keys] of rounds) {
+			world.zone.answer = (query, { type: wanted }) => (wanted === type.DNSKEY ? keys(query) : undefined);
+			await oneRound(world);
+			const after = ready(world);
+			await world.clock.run(0);
+			if (name === "a good set") {
+				expect(state(world), name).toEqual(["known", null]);
+				expect(after.value?.keys.length, name).toBe(1);
+			} else {
+				expect(state(world), name).toEqual(["lost", "unmatched"]);
+				expect(after.error?.code, `${name}: ready refuses at once`).toBe("unready");
+			}
+		}
+	});
+
 	it("never says lost on the word of one address", async () => {
 		const world = createAnchorWorld();
 		let first = null;

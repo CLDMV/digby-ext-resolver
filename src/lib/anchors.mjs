@@ -350,8 +350,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		if (out.lost) {
 			become("lost", "unmatched");
 			waiting.refuse(LOST);
-		} else if (!(last.state === "lost" && (out.reason === "unanswered" || out.reason === "unmatched"))) {
-			// Neither silence nor one address alone says anything against what two have shown.
+		} else if (last.state !== "lost") {
+			// `lost` is what two addresses have shown: only a good key set ends it, and nothing that fails to be one.
 			become("none", out.reason);
 		}
 	}

@@ -125,10 +125,11 @@ export function createAnchorWorld({ seed = 1, off = 0, ds, hosts = HOSTS, run = 
 
 	/** Everything that is made again when the resolver is restarted. */
 	const made = { keys: null, time: null, verify: null, anchors: null };
-	const counts = { loaded: [], checks: 0 };
+	const counts = { loaded: [], checks: 0, scheduled: 0 };
 	/** The delays `later` was given and that are not cancelled or run. */
 	const planned = new Set();
 	const later = (ms, fn) => {
+		counts.scheduled++;
 		const each = {};
 		const id = clock.timers.set(() => {
 			planned.delete(each);
