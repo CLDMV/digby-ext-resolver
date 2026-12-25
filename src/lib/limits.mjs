@@ -78,6 +78,8 @@ export const limits = freeze({
 	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
+	// The names that failed their check, kept for whoever looks. A count.
+	bogus: { list: 20 },
 	// DNSSEC checking. Counts; `tolerance` is in seconds. `covers`: NSEC records looked at that cover the same name.
 	// `records` in one set, `prepared` records put into signed octets in one call, `proofs` sets of one reply's denial looked at,
 	// `young` milliseconds: what was learnt less long ago isn't asked for again when it fails.

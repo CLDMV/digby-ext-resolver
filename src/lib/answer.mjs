@@ -17,8 +17,11 @@
  * @fileoverview What the engine calls: from its question to one clean chain (design 3). The walk finds the reply for each name of the
  * chain. Here `read` goes through that reply once, link by link, and only what lies within the zone of the server that spoke is believed.
  * Whether the reply is taken and what is taken from it both come from that one reading. Every target is put to `follow` before anything
- * about it is asked or handed out, and what comes out are new, frozen records. Nothing is checked for DNSSEC yet, so nothing is
- * ever `authenticated`.
+ * about it is asked or handed out, and what comes out are new, frozen records.
+ *
+ * With `trust` nothing goes out unchecked: each link before its target is looked at, the records at the chain's end, a denial and the
+ * SOA beside it. What is genuine is `trust`'s to say, and no signature is compared here. A reply that doesn't hold is asked for once
+ * more (`settled`), and `authenticated` comes from one list of what was checked (`authenticated`).
  *
  * A call keeps nothing of its `options` once it has ended, and hangs no listener of its own.
  */
@@ -46,6 +49,28 @@ function spoken(records, zone) {
 	const IN = constants.class().IN;
 	return records.filter((record) => record.class === IN && domain.within(record.name, zone));
 }
+
+/** The codes of a check that couldn't be finished. */
+const UNFINISHED = new Set(["limit", "timeout", "unreachable", "failed", "unready"]);
+const unfinished = (error) => error.aborted !== true && UNFINISHED.has(error.code);
+
+/** What a check of `trust` says, when it is a proof and not merely that somebody said so: secure, and nothing passed over by opt-out. */
+const proven = (out) => out.state === "secure" && out.optout !== true;
+/** What stands in the list for something that was not checked. */
+const UNCHECKED = Object.freeze({ state: "unchecked" });
+
+/** A part of a chain that goes on may not rest on a wildcard or a DNAME: their proofs are not sent with it. */
+const authenticated = (checks, next) => checks.length > 0 && checks.every(proven) && (next === null || !checks.some((check) => check.expanded));
+
+/** The rcode of a negative reply. Nobody signs what a server wrote, so a proof decides where there is one. */
+function rcodeOf(denial, reply) {
+	const { NOERROR, NXDOMAIN } = wire().constants.rcode();
+	if (denial !== null && proven(denial) && denial.verdict !== null) return denial.verdict === "nxdomain" ? NXDOMAIN : NOERROR;
+	return reply.rcode === NXDOMAIN ? NXDOMAIN : NOERROR;
+}
+
+/** Records with the time their check left them. */
+const timed = (records, ttl) => records.map((record) => ({ ...record, ttl }));
 
 /** A question that has a route can't be answered where nobody says how to start there. */
 function unrouted(question, options) {
@@ -122,9 +147,10 @@ function single(set) {
 /**
  * What a reply says about one name, for a question of one type. In this order, for every type: a DNAME above the name, below which
  * nothing exists `[RFC 6672 §2.4]`; the records asked for; the name's CNAME.
- * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], long?: true } | null} `end`: the records that
- *   settle the name, with their signatures. `cname`: the link to the next name, with its signatures and the DNAMEs it came from. `long`:
- *   a DNAME leads to a name that is too long. Nothing at all: the reply has nothing. null: what it has contradicts itself
+ * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], alias?: object, dname?: object, made?: object,
+ *   long?: true } | null} `end`: the records that settle the name, with their signatures. `cname`: the link to the next name, with its
+ *   signatures and the DNAMEs it came from. `alias` and `dname` are the sets that are checked for it, `made` the CNAME the DNAME gives.
+ *   `long`: a DNAME leads to a name that is too long. Nothing at all: the reply has nothing. null: what it has contradicts itself
  */
 function step(index, name, type) {
 	const { domain, constants } = wire();
@@ -141,7 +167,8 @@ function step(index, name, type) {
 		if (target === null) return { long: true };
 		if (sent !== undefined && !sent.records.every((record) => domain.equal(record.data.target, target))) return null;
 		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: above.ttl, data: { target } };
-		return { cname: sent === undefined ? made : link(), signatures: sent?.signatures ?? [], dnames: all(above) };
+		const cname = sent === undefined ? made : link();
+		return { cname, signatures: sent?.signatures ?? [], dnames: all(above), alias: sent, dname: above, made };
 	}
 
 	const asked = type === types.ANY ? held : held.filter((set) => set.type === type);
@@ -152,7 +179,7 @@ function step(index, name, type) {
 	if (end.length > 0) return { end };
 
 	if (sent === undefined) return {};
-	return single(sent) ? { cname: link(), signatures: sent.signatures, dnames: [] } : null;
+	return single(sent) ? { cname: link(), signatures: sent.signatures, dnames: [], alias: sent } : null;
 }
 
 /**
@@ -237,7 +264,7 @@ function shaped(parts, question) {
 		rcode: parts.rcode,
 		answers: Object.freeze(answers),
 		authorities: Object.freeze(seenBy(parts.authorities, question, null)),
-		authenticated: false,
+		authenticated: parts.authenticated,
 		next: parts.next
 	});
 }
@@ -266,60 +293,262 @@ function denialOf(message, name, zone) {
 /**
  * @param {object} options `walk` from iterate.mjs. `start(question, options)` gives `null` or `walk.find`'s start for each name of a chain;
  *   without it a question with a route fails. `hidden(name, options)`: may this target not go out? Without it nothing is hidden.
- *   `minimise` is the setting
- * @returns {(question: { name: string, type: number, class: number }, options: object) => Promise<object>}
+ *   `minimise` is the setting. `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
+ *   "off". `clock` dates the list of names that failed
+ * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) & { bogus: () => object[] }}
  */
-export function createResolve({ walk, start = unrouted, hidden = () => false, minimise = true }) {
-	/** The chain of one call, from the question's name to where it ends. */
-	async function chain(call, question, options) {
+export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on" }) {
+	const mode = trust === undefined ? "off" : validation;
+	/** `{ name, zone, reason, at }`, the newest first. Nothing reads it to decide anything. */
+	const failed = [];
+
+	function noted(name, { zone, reason }) {
+		const at = failed.findIndex((each) => each.name === name && each.reason === reason);
+		if (at !== -1) failed.splice(at, 1);
+		failed.unshift(Object.freeze({ name, zone, reason, at: clock.wall() }));
+		if (failed.length > limits.bogus.list) failed.pop();
+	}
+
+	/** The chain of one call, from the question's name to where it ends. `work` is `trust`'s for the call, null when nothing is checked. */
+	async function chain(call, question, options, work) {
 		const { domain, constants } = wire();
 		const types = constants.type();
 		const IN = constants.class().IN;
 		const { type } = question;
 		const asks = { type, wanted: options.dnssec?.wanted === true };
-		const parts = { rcode: constants.rcode().NOERROR, cnames: [], signatures: [], dnames: [], end: [], at: null, authorities: [], next: null };
+
+		/** The reply for one name and what `read` makes of it: `at` is the walk's result, `how` what `trust` is told about the way. */
+		async function fetch(name, again) {
+			const begin = start({ name, type, class: IN }, options);
+			const how = { start: begin };
+			/** Of the reply the walk took: the last one it put to `accept`. */
+			let reading = null;
+			/** The verdict `denied` ended the walk with: it is not asked for again. */
+			let proof = null;
+			const accept = (each, server, zone) => {
+				reading = read(each.message, { name, type }, zone);
+				return reading !== null;
+			};
+			// A walk that ends this way never put its reply to `accept`: it has no records for the name, only the denial.
+			const denied =
+				work === null
+					? undefined
+					: async (found) => {
+							const out = await trust.denies(work, { name, type, found, how });
+							const gone = proven(out) && out.verdict === "nxdomain";
+							if (gone) {
+								reading = { links: [], found: {} };
+								proof = out;
+							}
+							return gone;
+						};
+			const at = await walk.find(call, { name, type, start: begin, accept, again, denied });
+			return { at, how, links: reading.links, last: reading.found, proof };
+		}
+
+		/** What a reply has at its `place`th step: a link, or what settles the name. */
+		function itemOf(got, place) {
+			const item = got.links[place] ?? got.last;
+			if (item.long) throw rejection("failed", "a DNAME leads to a name that is too long");
+			return item;
+		}
+
+		/* What goes into the answer for one step: as it came, or with what `trust` says of it. */
+
+		/** The step as the reply has it. */
+		function asCame(got, place, name) {
+			const item = itemOf(got, place);
+			const { reply, zone } = got.at;
+			if (item.cname !== undefined) return { cname: item.cname, signatures: item.signatures, dnames: item.dnames, checks: [UNCHECKED] };
+			if (item.end !== undefined) return { end: item.end, checks: [UNCHECKED] };
+			return { authorities: denialOf(reply.message, name, zone).records, rcode: rcodeOf(null, reply), checks: [UNCHECKED] };
+		}
+
+		/** The reply's proof sets that `trust` says it used, with every signature over them. */
+		function used(got, list) {
+			const sent = sets(spoken(got.at.reply.message.authorities, got.at.zone));
+			return list.flatMap(({ name, type: covered, ttl }) =>
+				sent.filter((set) => set.type === covered && domain.equal(set.name, name)).flatMap((set) => timed([...set.records, ...set.signatures], ttl))
+			);
+		}
+
+		/** One set: `{ ttl, proofs, checks, expanded }`, or `{ bogus }`. */
+		async function judgedSet(got, set) {
+			const out = await trust.set(work, set, { found: got.at, how: got.how });
+			if (out.state === "bogus") return { bogus: out };
+			if (!out.wildcard) return { ttl: out.ttl, proofs: [], checks: [out], expanded: false };
+			const question = { name: set.name, labels: out.labels, zone: out.zone, found: got.at, how: got.how };
+			const closer = await trust.wildcard(work, question);
+			if (closer.state === "bogus") return { bogus: closer };
+			return { ttl: out.ttl, proofs: used(got, closer.sets), checks: [out, closer], expanded: true };
+		}
+
+		async function judgedLink(got, link) {
+			const marked = (checks) => checks.map((check) => ({ ...check, expanded: true }));
+			if (link.dname === undefined) {
+				const own = await judgedSet(got, link.alias);
+				if (own.bogus !== undefined) return own;
+				const checks = own.expanded ? marked(own.checks) : own.checks;
+				return { cname: { ...link.cname, ttl: own.ttl }, signatures: timed(link.signatures, own.ttl), dnames: [], proofs: own.proofs, checks };
+			}
+			const above = await judgedSet(got, link.dname);
+			if (above.bogus !== undefined) return above;
+			const part = { cname: { ...link.made, ttl: above.ttl }, signatures: [], dnames: timed(link.dnames, above.ttl), proofs: above.proofs, checks: above.checks };
+			if (link.alias !== undefined) {
+				// A CNAME the server sent beside the DNAME: unsigned it says the same as the made one, and a signature that fails drops it.
+				const own = link.alias.signatures.length === 0 ? null : await judgedSet(got, link.alias);
+				if (own === null) part.cname = { ...link.cname, ttl: above.ttl };
+				else if (own.bogus === undefined) {
+					part.cname = { ...link.cname, ttl: own.ttl };
+					part.signatures = timed(link.signatures, own.ttl);
+					part.checks = [...part.checks, ...own.checks];
+					part.proofs = [...part.proofs, ...own.proofs];
+				}
+			}
+			part.checks = marked(part.checks);
+			return part;
+		}
+
+		async function judgedEnd(got, records) {
+			const found = sets(records);
+			if (type === types.ANY && found.length > limits.check.set) throw rejection("limit", "too many types to check");
+			const part = { end: [], proofs: [], checks: [] };
+			for (const set of found) {
+				// Signatures aren't signed: there is nothing to check.
+				if (set.type === types.RRSIG) {
+					part.end.push(...set.records);
+					part.checks.push(UNCHECKED);
+					continue;
+				}
+				const own = await judgedSet(got, set);
+				if (own.bogus !== undefined) return own;
+				part.end.push(...timed([...set.records, ...set.signatures], own.ttl));
+				part.proofs.push(...own.proofs);
+				part.checks.push(...own.checks);
+			}
+			return part;
+		}
+
+		async function judgedDenial(got, name) {
+			const { reply, zone } = got.at;
+			const denial = denialOf(reply.message, name, zone);
+			const out = got.proof ?? (await trust.denies(work, { name, type, found: got.at, how: got.how }));
+			if (out.state === "bogus") return { bogus: out };
+			let soa = { ttl: 0, proofs: [], checks: [] };
+			let held = [];
+			if (denial.soa !== undefined) {
+				const set = sets(spoken(reply.message.authorities, zone)).find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
+				soa = await judgedSet(got, set);
+				if (soa.bogus !== undefined) return soa;
+				held = timed([...set.records, ...set.signatures], soa.ttl);
+			}
+			// No proof set was used in a zone that isn't signed: the reply as it is. Else only what was looked at.
+			const authorities = [...held, ...(out.verdict === null && out.sets.length === 0 ? denial.records : used(got, out.sets))];
+			return { authorities, proofs: soa.proofs, rcode: rcodeOf(out, reply), checks: [out, ...soa.checks] };
+		}
+
+		/** The step with its check: a part, or `{ bogus }`. What can't be finished is thrown. */
+		async function genuine(got, place, name) {
+			const item = itemOf(got, place);
+			if (item.cname !== undefined) return judgedLink(got, item);
+			return item.end !== undefined ? judgedEnd(got, item.end) : judgedDenial(got, name);
+		}
+
+		/** The step as far as it can be judged. "permissive" lets through what it couldn't finish checking. */
+		async function judged(got, place, name) {
+			if (work === null) return asCame(got, place, name);
+			try {
+				return await genuine(got, place, name);
+			} catch (error) {
+				if (mode !== "permissive" || !unfinished(error)) throw error;
+				return asCame(got, place, name);
+			}
+		}
+
+		/**
+		 * The one place that decides whether a name is looked at once more, and what stands. Once for each name: the chain comes to a
+		 * name once.
+		 * @returns {Promise<{ got: object, place: number, part: object }>}
+		 */
+		async function settled(name, got, place) {
+			let part = await judged(got, place, name);
+			if (part.bogus === undefined) return { got, place, part };
+			if (!part.bogus.final) {
+				try {
+					const other = await fetch(name, { server: got.at.server });
+					const second = await genuine(other, 0, name);
+					if (second.bogus === undefined) return { got: other, place: 0, part: second };
+				} catch (error) {
+					// The first verdict stands, whatever went wrong with the second try; only the call's own end and limit don't.
+					if (error.aborted || (error.code === "limit" && mode !== "permissive")) throw error;
+				}
+			}
+			if (!options.isolated) noted(fold(question.name), part.bogus);
+			const { reason, zone } = part.bogus;
+			if (mode !== "permissive") throw rejection("bogus", "a check failed", { reason, zone });
+			// The first reply: what the client would have got without checking, and the second may have come from a worse server.
+			part = asCame(got, place, name);
+			return { got, place, part };
+		}
+
+		const parts = { rcode: constants.rcode().NOERROR, cnames: [], signatures: [], dnames: [], end: [], at: null, authorities: [], proofs: [], checks: [], next: null };
+		const done = () => {
+			const authorities = parts.next === null ? [...parts.authorities, ...parts.proofs] : [];
+			return shaped({ ...parts, authorities, authenticated: work !== null && authenticated(parts.checks, parts.next) }, asks);
+		};
 		let name = domain.canonical(question.name);
 		const way = { seen: new Set([fold(name)]), stop: (each) => options.stop(each), hidden: (each) => hidden(each, options) };
 
+		let got = null;
+		let place = 0;
 		for (;;) {
 			// One `find` for each name the replies before didn't settle.
-			const asked = name;
-			const begin = start({ name: asked, type, class: IN }, options);
-			/** Of the reply the walk took: the last one it put to `accept`. */
-			let reading = null;
-			const accept = (each, server, zone) => {
-				reading = read(each.message, { name: asked, type }, zone);
-				return reading !== null;
-			};
-			const { reply, zone } = await walk.find(call, { name: asked, type, start: begin, accept });
-			const { links, found } = reading;
+			if (got === null) {
+				got = await fetch(name);
+				place = 0;
+			}
+			if (got.links[place] === undefined) {
+				if (got.last === null) {
+					got = null;
+					continue;
+				}
+				const { reply, zone } = got.at;
+				// A target the reply says nothing about is asked for by itself.
+				if (place > 0 && got.last.end === undefined && !got.last.long && reply.kind !== "negative" && denialOf(reply.message, name, zone).soa === undefined) {
+					got = null;
+					continue;
+				}
+			}
+			const step = await settled(name, got, place);
+			got = step.got;
+			place = step.place;
+			const { part } = step;
+			parts.checks.push(...part.checks);
+			parts.proofs.push(...(part.proofs ?? []));
 
-			for (const { cname, signatures, dnames } of links) {
-				parts.cnames.push(cname);
-				parts.signatures.push(...signatures);
-				parts.dnames.push(...dnames);
-				if (!followed(type)) return shaped(parts, asks);
-				const { target } = cname.data;
+			if (part.cname !== undefined) {
+				parts.cnames.push(part.cname);
+				parts.signatures.push(...part.signatures);
+				parts.dnames.push(...part.dnames);
+				if (!followed(type)) return done();
+				const { target } = part.cname.data;
 				const went = follow(target, way);
 				if (went.stopped) {
 					parts.next = went.name;
-					return shaped(parts, asks);
+					return done();
 				}
 				name = target;
+				place++;
+				continue;
 			}
-			if (found === null) continue;
-			if (found.long) throw rejection("failed", "a DNAME leads to a name that is too long");
-			if (found.end !== undefined) {
-				parts.end = found.end;
+			if (part.end !== undefined) {
+				parts.end = part.end;
 				parts.at = name;
-				return shaped(parts, asks);
+			} else {
+				parts.rcode = part.rcode;
+				parts.authorities = part.authorities;
 			}
-			const denial = denialOf(reply.message, name, zone);
-			// A target the reply says nothing about is asked for by itself.
-			if (links.length > 0 && reply.kind !== "negative" && denial.soa === undefined) continue;
-			if (reply.rcode === constants.rcode().NXDOMAIN) parts.rcode = reply.rcode;
-			parts.authorities = denial.records;
-			return shaped(parts, asks);
+			return done();
 		}
 	}
 
@@ -333,18 +562,30 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 			// The number then.
 		}
 		const name = String(question?.name).replace(/\s+/g, " ");
-		const reason = code === "bogus" && cause.reason !== undefined ? { reason: cause.reason } : {};
+		const reason = code === "bogus" && cause.reason !== undefined ? { reason: cause.reason, zone: cause.zone } : {};
 		return rejection(code, `${name} ${type} could not be answered (${code})`, { cause, ...reason });
 	}
 
-	return async function resolve(question, options) {
+	async function resolve(question, options) {
 		try {
 			if (question.class !== wire().constants.class().IN) throw rejection("failed", "only the class IN is answered");
 			const { address, signal, deadline, lan, isolated, dnssec } = options;
-			const settings = { address, signal, deadline, lan, isolated, minimise, checking: dnssec?.wanted === true };
-			return await walk.run(settings, (call) => chain(call, question, options));
+			// The two switches, made once: is anything checked, and does DO go out.
+			const judging = mode !== "off" && dnssec?.unchecked !== true;
+			const settings = { address, signal, deadline, lan, isolated, minimise, checking: judging || dnssec?.wanted === true };
+			return await walk.run(settings, async (call) => {
+				const work = judging ? trust.begin(call) : null;
+				try {
+					return await chain(call, question, options, work);
+				} finally {
+					if (work !== null) trust.end(work);
+				}
+			});
 		} catch (cause) {
 			throw failure(question, cause);
 		}
-	};
+	}
+	/** The names whose checks failed, the newest first. */
+	resolve.bogus = () => Object.freeze([...failed]);
+	return resolve;
 }

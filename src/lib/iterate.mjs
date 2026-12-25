@@ -409,7 +409,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	 * The walk for one name. `said` is every `address` question asked on the way, `cuts` the cuts it stood at, from the first to the
 	 * last. In a walk that is `apart` their origins say none: what is read there mustn't be filed as public.
 	 */
-	async function walk(state, { name, type, start = null, accept, apart, again }, depth, self) {
+	async function walk(state, { name, type, start = null, accept, apart, again, denied }, depth, self) {
 		alive(state);
 		const { call } = state;
 		const { domain, constants } = wire();
@@ -500,6 +500,17 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			if (!short && visit.failed && cut.entry && originOf(visit) === cut.entry.origin) cut.entry = cuts.whole(half, cut.entry);
 
 			const { reply, server } = out;
+			/** What this walk comes back with, when this reply ends it. */
+			const settled = () => ({
+				reply,
+				server,
+				zone: cut.zone,
+				origin: origins.fact(cut.origin, ...visits.map(originOf)),
+				entry: cut.entry,
+				from: server.from ?? null,
+				said: visits.flatMap((each) => each.said),
+				cuts: stood.map(({ zone, ds, origin, entry }) => ({ zone, ds: ds ?? null, origin: apart === true ? "none" : origin, entry }))
+			});
 			if (reply.kind === "referral") {
 				cut = referred(state, half, cut, visit, asked, out);
 				stood.push(cut);
@@ -510,6 +521,12 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			if (short) {
 				// Unsigned, so not believed: some servers say this of a name that only has names below it.
 				if (reply.rcode === constants.rcode().NXDOMAIN) {
+					// Unless the caller has proof that the whole name isn't there either. Not asked in a lookup of a server's address.
+					if (depth === 0 && denied !== undefined) {
+						alive(state);
+						const result = settled();
+						if (await denied(result)) return result;
+					}
 					visit.full = true;
 					continue;
 				}
@@ -518,16 +535,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				else known = domain.count(asked);
 				continue;
 			}
-			return {
-				reply,
-				server,
-				zone: cut.zone,
-				origin: origins.fact(cut.origin, ...visits.map(originOf)),
-				entry: cut.entry,
-				from: server.from ?? null,
-				said: visits.flatMap((each) => each.said),
-				cuts: stood.map(({ zone, ds, origin, entry }) => ({ zone, ds: ds ?? null, origin: apart === true ? "none" : origin, entry }))
-			};
+			return settled();
 		}
 	}
 
@@ -570,9 +578,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		 * whole name, and one that `accept` took.
 		 * @param {object} call from `run`
 		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean,
-		 *   apart?: boolean, again?: { server: object } }} request
+		 *   apart?: boolean, again?: { server: object }, denied?: (found: object) => Promise<boolean> }} request
 		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards. `again`: the
-		 *   reply of this server was of no use (ask.cut)
+		 *   reply of this server was of no use (ask.cut). `denied`: a shortened name got NXDOMAIN; true says the whole name is proven not
+		 *   to exist, and the walk ends with that reply, which `accept` has not seen
 		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
 		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
