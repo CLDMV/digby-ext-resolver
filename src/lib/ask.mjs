@@ -209,7 +209,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 	 * @param {AbortSignal} signal the exchange's own
 	 * @param {() => void} release the place it holds
 	 */
-	function launch(signal, release, { question, server, transport, flags, edns, lower, mix, bare, time }, call) {
+	function launch(signal, release, heard, { question, server, entry, transport, flags, edns, lower, mix, bare, time }, call) {
 		let packet;
 		let mixed = false;
 		try {
@@ -226,17 +226,21 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			throw err;
 		}
 
-		let caseSeen = false;
+		// What a call that leaves before the end has seen: the packets turned away so far, and whether one had other letters.
+		heard.mismatched = 0;
+		heard.caseSeen = false;
 		const options = {
-			entry: onInternet(server) ? "recursion" : server.port === 53 ? "forward" : "forward.any",
+			entry,
 			to: { address: server.address, port: server.port },
 			data: packet,
 			timeout: time
 		};
 		if (transport === "udp") {
 			options.match = (data) => {
-				if (mixed && match(data, packet) === "case") caseSeen = true;
-				return taken(data, packet, mixed, bare);
+				if (mixed && match(data, packet) === "case") heard.caseSeen = true;
+				const answers = taken(data, packet, mixed, bare);
+				if (!answers) heard.mismatched++;
+				return answers;
 			};
 		}
 
@@ -257,7 +261,7 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			);
 			ending = AbortSignal.any([signal, loop.signal]);
 		}
-		const became = (more) => ({ packet, mixed, caseSeen, looped, ...more });
+		const became = (more) => ({ packet, mixed, looped, ...more });
 		return send(ending, transport, options, () => {
 			release();
 			over?.();
@@ -321,7 +325,9 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			admitted = true;
 			return { release };
 		};
+		const entry = onInternet(server) ? "recursion" : server.port === 53 ? "forward" : "forward.any";
 		const key = shareKey(call, server, {
+			entry,
 			transport,
 			name: question.name,
 			type: question.type,
@@ -335,10 +341,10 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 			signal,
 			time,
 			gate,
-			start(ending, release) {
+			start(ending, release, heard) {
 				if (transport === "udp" && !clipped && how.counted) servers.claim(call, server, time);
-				const sent = { question, server, transport, flags, edns, lower: how.lower, mix, bare: how.bare, time };
-				return launch(ending, release, sent, call);
+				const sent = { question, server, entry, transport, flags, edns, lower: how.lower, mix, bare: how.bare, time };
+				return launch(ending, release, heard, sent, call);
 			}
 		});
 		// A check and a test name of ours aren't a client's question, and `watch.passed` has seen to a copy.
@@ -346,7 +352,8 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 
 		const out = await pending;
 		if (out.stop !== undefined) return { why: out.stop, mismatched: 0, caseSeen: false };
-		const { packet, mixed, caseSeen = false, looped, reply, message, error = out.error } = out.value ?? {};
+		const { packet, mixed, looped, reply, message, error = out.error } = out.value ?? {};
+		const { caseSeen = false, mismatched: turnedAway = 0 } = out.heard;
 		const toward = { why: "loop", mismatched: 0, caseSeen: false };
 		if (reply === undefined) {
 			if (looped && !signal?.aborted) return toward;
@@ -355,8 +362,8 @@ export function createAsk({ exchange, clock, random, servers, may, watch, back }
 					// A call that joined an exchange has not waited its full time when that one ends first.
 					const short = clipped || out.short;
 					// Its full wait has passed over UDP and no packet came.
-					if (seen !== null && !down && !short && transport === "udp" && !(error.mismatched > 0)) watch.silent(call, server, seen);
-					return { why: "timeout", clipped: short, mismatched: error.mismatched ?? 0, caseSeen, mixed };
+					if (seen !== null && !down && !short && transport === "udp" && !((error.mismatched ?? turnedAway) > 0)) watch.silent(call, server, seen);
+					return { why: "timeout", clipped: short, mismatched: error.mismatched ?? turnedAway, caseSeen, mixed };
 				}
 				case "unreachable":
 				case "limit":

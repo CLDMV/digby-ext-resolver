@@ -28,13 +28,15 @@ import { idOf } from "./servers.mjs";
  * @param {object} sent what would go out. `edns` is null or has `udpSize` and `dnssecOk`; `letters` is "mixed", "lower" or "given"
  * @returns {string | null} equal for two questions whose packets may be one; null: this one goes alone
  */
-export function shareKey(call, server, { transport, name, type, rd, cd, edns, letters, copy }) {
+export function shareKey(call, server, { entry, transport, name, type, rd, cd, edns, letters, copy }) {
 	// A check or a test name of ours, and a copy, have to know that their own packet was answered, and live their own time.
 	if (call.isolated || call.ours === true || copy || server.origin === "none") return null;
 	return JSON.stringify([
 		call.lan,
 		server.origin,
 		idOf(server),
+		// The way out of this host: a server of a stub zone and one a referral names may share an address and differ in this alone.
+		entry,
 		transport,
 		wire().domain.key(name),
 		type,
@@ -65,7 +67,8 @@ export function createShare({ clock }) {
 		forget(entry);
 		let lead = true;
 		for (const user of entry.users) {
-			user.done({ ...outcome, lead, short: entry.ends - user.since < user.time });
+			// Added to `since` and not taken from `ends`: in fractions the way back need not give the same number.
+			user.done({ ...outcome, heard: { ...entry.heard }, lead, short: user.since + user.time > entry.ends });
 			lead = false;
 		}
 		entry.users.clear();
@@ -74,12 +77,13 @@ export function createShare({ clock }) {
 	function begin(key, time, release, start) {
 		const controller = new AbortController();
 		const since = clock.now();
-		const entry = { key, controller, since, ends: since + time, users: new Set() };
+		// `heard` is for `start` to write into what has come in so far: a call that leaves before the end reads it.
+		const entry = { key, controller, since, ends: since + time, heard: {}, users: new Set() };
 		if (key !== null) running.set(key, entry);
 		// No closure here may name `start`: it holds the first call, and these two live as long as the exchange.
 		let pending;
 		try {
-			pending = Promise.resolve(start(controller.signal, release));
+			pending = Promise.resolve(start(controller.signal, release, entry.heard));
 		} catch (err) {
 			pending = Promise.reject(err);
 		}
@@ -99,7 +103,7 @@ export function createShare({ clock }) {
 			let timer = null;
 			const leave = (code) => {
 				entry.users.delete(user);
-				user.done({ error: { code }, lead: false, short: false });
+				user.done({ error: { code }, heard: { ...entry.heard }, lead: false, short: false });
 				if (entry.users.size > 0) return;
 				// The last one has left: the exchange ends in the same tick.
 				forget(entry);
@@ -116,7 +120,7 @@ export function createShare({ clock }) {
 				}
 			};
 			entry.users.add(user);
-			if (time < entry.ends - user.since) timer = clock.timers.set(() => leave("timeout"), time);
+			if (user.since + time < entry.ends) timer = clock.timers.set(() => leave("timeout"), time);
 			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 	}
@@ -128,10 +132,10 @@ export function createShare({ clock }) {
 	 *   `signal` the call's, or null. `time` how long this call waits at most, in milliseconds.
 	 *   `gate(sends)` everything that belongs to this call: `{ stop }` when it may not ask, else `{ release }`, the place it holds
 	 *   when it is the one that sends.
-	 *   `start(signal, release)` sends the packet. The signal is the exchange's own.
-	 * @returns {Promise<{ stop?: string, joined?: boolean, value?: unknown, error?: unknown, lead?: boolean, short?: boolean }>}
+	 *   `start(signal, release, heard)` sends the packet. The signal is the exchange's own; `heard` an empty object of the exchange's.
+	 * @returns {Promise<{ stop?: string, joined?: boolean, value?: unknown, error?: unknown, lead?: boolean, short?: boolean, heard?: object }>}
 	 *   `value` or `error` of `start`; an `error` with the code "aborted" or "timeout" when this call left first. `lead`: this call
-	 *   notes what was learnt. `short`: the exchange waited less than this call would have.
+	 *   notes what was learnt. `short`: the exchange waited less than this call would have. `heard`: a copy of what `start` had written.
 	 */
 	async function run({ key, signal, time, gate, start }) {
 		const found = key === null ? undefined : running.get(key);

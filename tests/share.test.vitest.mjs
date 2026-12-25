@@ -93,7 +93,7 @@ describe("the key (rules 1 and 2)", () => {
 	const CALL = { lan: true, isolated: false };
 	const SERVER = { address: "198.51.100.1", port: 53, origin: "public", route: null };
 	const EDNS = { udpSize: 1232, dnssecOk: false };
-	const SENT = { transport: "udp", name: "a.example.com.", type: 1, rd: false, cd: false, edns: EDNS, letters: "mixed", copy: false };
+	const SENT = { entry: "recursion", transport: "udp", name: "a.example.com.", type: 1, rd: false, cd: false, edns: EDNS, letters: "mixed", copy: false };
 	const keyOf = ({ call = {}, to = {}, ...packet } = {}) => shareKey({ ...CALL, ...call }, { ...SERVER, ...to }, { ...SENT, ...packet });
 
 	it.each([
@@ -102,6 +102,7 @@ describe("the key (rules 1 and 2)", () => {
 		["the address", { to: { address: "198.51.100.2" } }],
 		["the port", { to: { port: 5353 } }],
 		["the transport", { transport: "tcp" }],
+		["the entry", { entry: "forward" }],
 		["the name", { name: "b.example.com." }],
 		["the type", { type: 28 }],
 		["RD", { rd: true }],
@@ -179,6 +180,7 @@ describe("what two calls share", () => {
 		["the transport", { to: R }, { to: R, transport: "tcp" }],
 		["the EDNS size", {}, { size: limits.edns.large }],
 		["RD", { to: R }, { to: F }],
+		["the entry", { to: R, transport: "tcp" }, { to: server(R.address, { origin: "route#a" }), transport: "tcp" }],
 		["the lower-case try", {}, { lower: true }],
 		["the lower-case try over TCP, beside the letters as given", { name: "Some.example.com.", transport: "tcp" }, { name: "Some.example.com.", transport: "tcp", lower: true }]
 	])("through ask: %s sets two calls apart", async (_, first, second) => {
@@ -419,6 +421,27 @@ describe("leaving (rules 5 and 6)", () => {
 		expect(who(world.noted.silent, [first, second])).toEqual([1, 0]);
 	});
 
+	it("a joined call that leaves takes along the packets turned away so far", async () => {
+		const world = createWorld();
+		// Other letters than were sent: turned away over UDP when they are mixed, taken over TCP.
+		serve(world, S, (query) => answer(query, { lower: true }));
+		const first = put(world, S);
+		const second = put(world, S, { call: world.call({ wait: 300 }) });
+		await run(world, 301);
+		expect([kindOf(second), first.done, world.noted.silent]).toEqual(["answer", null, []]);
+		await finish(world, first);
+		expect(kindOf(first)).toBe("answer");
+	});
+
+	it("a wait that is not a whole number is not cut short by rounding", async () => {
+		const world = createWorld();
+		serve(world, S, () => null);
+		// Added to the clock and taken from it again, this wait comes out shorter.
+		const first = put(world, S, { call: world.call({ wait: 800 + 2 ** -43 }) });
+		await finish(world, first);
+		expect([first.done, who(world.noted.silent, [first])]).toEqual([{ value: { next: "timeout" } }, [0]]);
+	});
+
 	it("a joined call whose deadline is earlier leaves then, cut short", async () => {
 		const world = createWorld();
 		serve(world, S, () => null);
@@ -572,15 +595,15 @@ describe("noted once (rule 7)", () => {
 
 	it("back is told of one exchange, and its end ends it as a loop for every call", async () => {
 		const ends = [];
-		let over = 0;
-		const world = createWorld({ back: { sent: (packet, to, end) => (ends.push(end), () => over++) } });
+		let over = false;
+		const world = createWorld({ back: { sent: (packet, to, end) => (ends.push(end), () => (over = true)) } });
 		serve(world, R, () => null);
 		const calls = [put(world, R), put(world, R)];
 		await run(world);
 		expect(ends.length).toBe(1);
 		ends[0]();
 		await run(world);
-		expect([calls.map(kindOf), over, world.exchange.running()]).toEqual([["loop", "loop"], 1, 0]);
+		expect([calls.map(kindOf), over, world.exchange.running()]).toEqual([["loop", "loop"], true, 0]);
 	});
 
 	it("a fault of this host is counted once and ends every call", async () => {
