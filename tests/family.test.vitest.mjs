@@ -197,7 +197,8 @@ describe("what ends a check", () => {
 		const probe = watch(world.root.probe(4));
 		await world.clock.run(0);
 		expect(probe.value).toBe(true);
-		check.release();
+		// Without a check there is nothing to release, and the next line says so.
+		check?.release();
 		await world.clock.run(0);
 		expect(status(world).redirected, "rule 5: the old check is not believed").toEqual([]);
 		expect(world.root.family.shut(4)).toBe(false);
