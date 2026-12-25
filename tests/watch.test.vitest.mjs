@@ -337,6 +337,36 @@ describe("when a server is checked", () => {
 		expect([seen[0], seen[20], seen[25], stateOf(rig, S).down]).toEqual([true, true, false, false]);
 	});
 
+	it("does not forget that a server passed for two lost checks with no check for a day between them", async () => {
+		const { rig, server, list } = await known({ kind: "forward" });
+		server.checks = false;
+		for (const wait of [HOUR + 100_000, 25 * HOUR]) {
+			await rig.clock.run(wait);
+			await ask(rig, list, `after${wait}`);
+			await rig.clock.run(20_000);
+		}
+		expect([checks(rig).length, stateOf(rig, S).passed]).toEqual([3, true]);
+	});
+
+	it("checks again with a later question when the first check could not be sent", async () => {
+		let refuse = true;
+		const rig = createRig({ may: (asked, server, call, real) => (refuse && asked.type === types.SOA ? "may" : real(asked, server, call)) });
+		serve(rig, S);
+		await ask(rig, [route(S)], "a");
+		const first = checks(rig).length;
+		refuse = false;
+		await rig.clock.run(10_000);
+		await ask(rig, [route(S)], "b");
+		expect([first, checks(rig).length, stateOf(rig, S).passed]).toEqual([0, 1, true]);
+	});
+
+	it("asks for the zone the route has now", async () => {
+		const { rig } = await known();
+		await rig.clock.run(HOUR + 100_000);
+		await ask(rig, [route(S, { zone: `sub.${ZONE}` })], "a.sub");
+		expect(checks(rig).map((call) => wire.decode(call.data).questions[0].name.toLowerCase())).toEqual([ZONE, `sub.${ZONE}`]);
+	});
+
 	it("is not checked for an isolated call, nor for a walk apart, and neither changes anything", async () => {
 		const rig = createRig();
 		serve(rig, S).up = false;
@@ -373,13 +403,14 @@ describe("passing over a server", () => {
 		]) {
 			await rig.clock.run(wait);
 			const from = rig.exchange.calls.length;
-			const out = await ask(rig, list, label);
-			seen.push([out.took, out.value?.server.address, asked(rig, from).map((call) => call.timeout)]);
+			const pending = question(rig, list, name(label));
+			const out = await settled(rig, pending);
+			seen.push([out.took, out.value?.server.address, asked(rig, from).map((call) => call.timeout), pending.call.exchanges]);
 		}
 		expect(seen).toEqual([
-			[0, T, [1500]],
-			[0, T, []],
-			[0, T, [1500]]
+			[0, T, [1500], 2],
+			[0, T, [], 1],
+			[0, T, [1500], 2]
 		]);
 	});
 

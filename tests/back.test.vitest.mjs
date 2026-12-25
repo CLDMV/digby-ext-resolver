@@ -365,6 +365,14 @@ describe("work and letting go", () => {
 		for (const each of pending) await settled(rig, each);
 	});
 
+	it("work: of 300 addresses found to be our own, the last 256 are held beside those that were set", () => {
+		const rig = createRig();
+		const address = (i) => `10.0.${40 + Math.floor(i / 200)}.${(i % 200) + 1}`;
+		for (let i = 0; i < 300; i++) rig.where.own.add({ address: address(i), port: 53 });
+		const has = [address(0), address(43), address(44), address(299), OURS].map((each) => rig.where.own.has({ address: each, port: 53 }));
+		expect(has).toEqual([false, false, true, true, true]);
+	});
+
 	it("after stop says false, holds no mark and has nothing running", async () => {
 		const { rig, list } = await router();
 		rig.back.stop();

@@ -183,7 +183,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 	let walk;
 	let watch;
 	let back;
-	const where = createWhere({ ranges, question: (call) => walk.question(call), marked: (address, port) => back?.has(address, port) === true });
+	const where = createWhere({ ranges, question: (call) => walk.question(call), asks: (server, address) => back?.asks(server, address) === true });
 	if (own !== null) where.own.set(own ?? { listeners: [{ address: OURS, port: 53 }], outside: [], interfaces: [OURS] });
 	const forward = (target, names) => Object.fromEntries(names.map((name) => [name, (...args) => target()[name](...args)]));
 	const hooks = watching && {

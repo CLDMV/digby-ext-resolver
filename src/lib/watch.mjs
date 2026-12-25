@@ -25,6 +25,8 @@ import { limits } from "./limits.mjs";
 import { onInternet } from "./servers.mjs";
 
 const { probe } = limits;
+/** What ask.mjs says of a question that didn't go out, or of which nothing can be told. */
+const UNSENT = ["may", "loop", "limit", "off", "repeats"];
 
 /**
  * @param {object} options `ask` from ask.mjs, `clock` with `now` and `timers`, `servers` from servers.mjs, `own` from where.mjs
@@ -40,9 +42,6 @@ export function createWatch({ ask, clock, servers, own }) {
 	/** May a question of this call to this server teach or set off anything? */
 	const watched = (call, server) => !stopped && !onInternet(server) && server.origin !== "none" && (!call.isolated || call.ours === true);
 
-	/** The soonest a check of a server may be sent again. */
-	const soonest = (entry) => (entry.checked === null ? clock.now() : Math.max(clock.now(), entry.checked + probe.every));
-
 	/** The next check is due at `at`. With `need`, it is dropped if anything has come from the server since that count. */
 	function plan(entry, at, need = null) {
 		if (entry.due === null) {
@@ -54,6 +53,24 @@ export function createWatch({ ask, clock, servers, own }) {
 			entry.need = need === null || entry.need === null ? null : Math.max(entry.need, need);
 		}
 		run();
+	}
+
+	/**
+	 * Is a check due, and when? The one place for it. `why`: "use", a client's question goes to the server or passes it over; "silent",
+	 * such a question had its full wait and nothing has come since it left (`mark`); "second", a first check stayed silent; "again",
+	 * the next one of a server that is down, or whose check wasn't sent.
+	 */
+	function due(entry, why, mark) {
+		const now = clock.now();
+		if (why === "second") return plan(entry, now, mark);
+		/** No sooner than `probe.every` after the last one. */
+		const soonest = entry.checked === null ? now : Math.max(now, entry.checked + probe.every);
+		if (why === "again") return plan(entry, soonest);
+		if (entry.running) return;
+		if (why === "silent") {
+			if (!entry.down && entry.seq === mark) plan(entry, soonest, mark);
+		} else if (entry.checked === null || now - entry.checked >= probe.idle) plan(entry, now);
+		else if (entry.down) plan(entry, soonest);
 	}
 
 	/** One timer, set to the next moment something is due. A check that waits for a free place is started by the check that ends. */
@@ -122,7 +139,6 @@ export function createWatch({ ask, clock, servers, own }) {
 	 */
 	function judge({ entry, sent, seq, answered }, out) {
 		const now = clock.now();
-		const again = () => plan(entry, Math.max(now, entry.checked + probe.every));
 		if (answered) {
 			entry.passed = true;
 			entry.failing = null;
@@ -130,12 +146,16 @@ export function createWatch({ ask, clock, servers, own }) {
 		}
 		const silent = out?.next === "unreachable" || (out?.next === "timeout" && out.clipped !== true);
 		if (!silent) {
-			if (entry.down || entry.silent > 0) again();
+			if (entry.down || entry.silent > 0) due(entry, "again");
+			// One that never left is no check: the next question after `probe.every` has one.
+			else if (UNSENT.includes(out?.next)) entry.checked = sent - probe.idle + probe.every;
 			return;
 		}
-		if (entry.down) return again();
+		if (entry.down) return due(entry, "again");
 		// "Passed" is forgotten when every check for `probe.forget` stayed silent while the server answered other questions.
-		entry.failing ??= { at: sent, seq };
+		// After `probe.forget` without any check they aren't one run of checks any more.
+		if (entry.failing === null || sent - entry.failing.last >= probe.forget * 1000) entry.failing = { at: sent, last: sent, seq };
+		entry.failing.last = sent;
 		if (now - entry.failing.at >= probe.forget * 1000 && entry.seq !== entry.failing.seq) entry.passed = false;
 		// Something came from the server while this check ran: it shows nothing.
 		if (entry.seq !== seq) {
@@ -144,14 +164,14 @@ export function createWatch({ ask, clock, servers, own }) {
 		}
 		entry.silent++;
 		// The second one goes right after a silent first.
-		if (entry.silent < probe.silent) return plan(entry, now, seq);
+		if (entry.silent < probe.silent) return due(entry, "second", seq);
 		entry.silent = 0;
 		// A server that has answered questions and never passed a check is never down.
 		if (entry.passed || entry.seq === 0) {
 			entry.down = true;
 			entry.since = now;
 			entry.failing = null;
-			again();
+			due(entry, "again");
 		}
 	}
 
@@ -166,8 +186,7 @@ export function createWatch({ ask, clock, servers, own }) {
 			const now = clock.now();
 			entry.used = now;
 			entry.ipv6 = call.ipv6;
-			if (entry.checked === null || now - entry.checked >= probe.idle) plan(entry, now);
-			else if (entry.down && !entry.running) plan(entry, soonest(entry));
+			due(entry, "use");
 			return entry.seq;
 		},
 
@@ -175,8 +194,7 @@ export function createWatch({ ask, clock, servers, own }) {
 		silent(call, server, mark) {
 			if (mark === null || !watched(call, server) || call.ours) return;
 			const entry = servers.watched.find(call, server);
-			if (entry === undefined || entry.seq !== mark || entry.running || entry.down) return;
-			plan(entry, soonest(entry), mark);
+			if (entry !== undefined) due(entry, "silent", mark);
 		},
 
 		/** A packet that counts came from a server of a route, to whomever: it is up. */
@@ -204,7 +222,7 @@ export function createWatch({ ask, clock, servers, own }) {
 			if (entry?.down !== true) return;
 			const now = clock.now();
 			entry.used = now;
-			if (!entry.running) plan(entry, soonest(entry));
+			due(entry, "use");
 			if (entry.copied !== null && now - entry.copied < probe.copy) return;
 			entry.copied = now;
 			const controller = new AbortController();

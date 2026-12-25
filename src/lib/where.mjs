@@ -87,10 +87,10 @@ function quiet(value) {
 
 /**
  * @param {{ ranges: object, question: (call: object) => Function | undefined }} options `ranges` from ranges.mjs. `question` gives
- *   the guarded `address` of a call: `walk.question`. `marked(address, port)` says whether that server is known to ask Digby back:
- *   `back.has`
+ *   the guarded `address` of a call: `walk.question`. `asks(server, address)` says whether a query from that address comes from that
+ *   server, which is known to ask Digby back: `back.asks`
  */
-export function createWhere({ ranges, question, marked = () => false }) {
+export function createWhere({ ranges, question, asks = () => false }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
 	let mine = null;
 	/** How often each rule said no, what couldn't be read, and the names `hidden` stopped. */
@@ -103,12 +103,8 @@ export function createWhere({ ranges, question, marked = () => false }) {
 	const askers = new WeakMap();
 	/** The checks and test names of our own. */
 	const ourCalls = new WeakSet();
-
-	/** Did the question come from the address of this server, which is known to ask us? */
-	function askedBy(server, asker) {
-		const sender = addressKey(asker);
-		return sender !== null && sender === addressKey(server.address) && marked(server.address, server.port) === true;
-	}
+	/** The entries of `own` that `add` made, the oldest first: a stranger can cause them, so there are only so many. */
+	const added = new Set();
 
 	function count(rule, isolated) {
 		if (!isolated) rules[rule]++;
@@ -138,12 +134,22 @@ export function createWhere({ ranges, question, marked = () => false }) {
 			}
 			unread.own = bad;
 			mine = next;
+			added.clear();
 		},
 
 		/** One more address of our own, kept until the next `set`. */
 		add({ address, port = PORT }) {
 			const octets = octetsOf(address);
-			if (mine !== null && octets !== null && isPort(port)) mine.exact.add(`${octets.join(".")} ${port}`);
+			if (mine === null || octets === null || !isPort(port)) return;
+			const key = `${octets.join(".")} ${port}`;
+			if (mine.exact.has(key)) return;
+			if (added.size >= limits.back.names) {
+				const [oldest] = added;
+				added.delete(oldest);
+				mine.exact.delete(oldest);
+			}
+			added.add(key);
+			mine.exact.add(key);
 		},
 
 		/**
@@ -270,12 +276,12 @@ export function createWhere({ ranges, question, marked = () => false }) {
 		const best = all ? Math.min(...servers.map((server) => rank(server, lan) ?? Infinity)) : 0;
 		const takes = (server) => rank(server, lan) === best;
 		const chosen = parts
-			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server) && !askedBy(server, asker)) }))
+			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server) && !asks(server, asker)) }))
 			.filter(({ host, servers: its, taken }) => taken.length > 0 || (host !== undefined && its.length === 0))
 			.slice(0, limits.lookup.names);
 		if (chosen.length === 0) {
 			const ours = servers.length > 0 && servers.every((server) => own.has(server));
-			const loop = ours || servers.some((server) => takes(server) && !own.has(server) && askedBy(server, asker));
+			const loop = ours || servers.some((server) => takes(server) && !own.has(server) && asks(server, asker));
 			count(loop ? "loop" : "route", isolated);
 			throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
 		}
@@ -343,7 +349,7 @@ export function createWhere({ ranges, question, marked = () => false }) {
 		if (outside && !ours && (address === undefined || concealed(asked.name, address, call.isolated))) return "may";
 		// `start` has seen to this for every other call.
 		if (ours && mine === null) return no("unready");
-		if (own.has(server) || askedBy(server, askers.get(address))) return no("loop");
+		if (own.has(server) || asks(server, askers.get(address))) return no("loop");
 		if (server.route !== null && server.route !== undefined) {
 			const zone = server.from?.zone ?? (server.route === "forward" ? "." : null);
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");

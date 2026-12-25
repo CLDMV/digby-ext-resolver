@@ -128,15 +128,20 @@ export function createServers({ clock, random, store, probe }) {
 		add(call, server) {
 			const key = checkKey(call, server);
 			let entry = checks.get(key);
-			if (entry !== undefined) return entry;
+			const { address, port, route, from } = server;
+			// What a check asks follows the route as a client's question has it now.
+			const asked = { address, port, route, from, origin: server.learnt ?? server.origin };
+			if (entry !== undefined) {
+				if (!call.ours) entry.server = asked;
+				return entry;
+			}
 			const now = clock.now();
 			for (const [other, held] of checks) if (!held.running && now - held.used >= check.forget * 1000) checks.delete(other);
-			const { address, port, route, from } = server;
 			entry = {
 				lan: call.lan === true,
 				address,
 				port,
-				server: { address, port, route, from, origin: server.learnt ?? server.origin },
+				server: asked,
 				ipv6: call.ipv6,
 				passed: false,
 				down: false,
@@ -145,7 +150,7 @@ export function createServers({ clock, random, store, probe }) {
 				silent: 0,
 				/** How many packets have counted. */
 				seq: 0,
-				/** The first check of those that have stayed silent since one passed. */
+				/** The checks that have stayed silent since one passed: when the first and the last of them went. */
 				failing: null,
 				checked: null,
 				running: false,

@@ -75,6 +75,15 @@ export function createBack({ clock, random, ask, own }) {
 	const sending = new Set();
 	let stopped = false;
 
+	/** Is `address` that of this server? */
+	function at(server, address) {
+		const sender = addressKey(address);
+		return sender !== null && sender === addressKey(server.address);
+	}
+
+	/** Does a query from `address` come from this server, which is known to ask us? For `arrived` here and for where.mjs. */
+	const asks = (server, address) => at(server, address) && marked(server);
+
 	function marked(server) {
 		const held = marks.get(idOf(server));
 		if (held === undefined) return false;
@@ -144,7 +153,7 @@ export function createBack({ clock, random, ask, own }) {
 	function found({ server, kind }, from) {
 		const sender = addressKey(from?.address);
 		if (sender === null) return;
-		if (sender !== addressKey(server.address)) {
+		if (!at(server, from.address)) {
 			if (kind === "own") own.add(server);
 			return;
 		}
@@ -206,14 +215,14 @@ export function createBack({ clock, random, ask, own }) {
 				if (!entry.quiet) test(entry.server, "own", entry.lan, back.again);
 				return true;
 			}
-			const sender = addressKey(from?.address);
-			if (sender === null) return false;
-			const theirs = [...held].filter((entry) => !onInternet(entry.server) && addressKey(entry.server.address) === sender);
-			if (theirs.some((entry) => marked(entry.server))) return "back";
+			const theirs = [...held].filter((entry) => !onInternet(entry.server) && at(entry.server, from?.address));
+			if (theirs.some((entry) => asks(entry.server, from.address))) return "back";
 			// A server that may have begun to ask us: find out at once.
 			for (const entry of theirs) if (!entry.quiet) test(entry.server, "mark", entry.lan, back.again);
 			return false;
 		},
+
+		asks,
 
 		/** Is a server at this address marked? With a port: that server. */
 		has(address, port) {

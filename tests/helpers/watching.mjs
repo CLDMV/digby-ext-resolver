@@ -66,7 +66,7 @@ export function createRig({ seed = 1, may, clockOfWatch, listen } = {}) {
 	const where = createWhere({
 		ranges: createRanges({ list: ["10.0.0.0/8"] }),
 		question: (call) => asking.get(call),
-		marked: (a, p) => back.has(a, p)
+		asks: (server, address) => back.asks(server, address)
 	});
 	where.own.set(listen ?? { listeners: [{ address: OURS, port: 53 }], outside: [], interfaces: [OURS] });
 	const ask = createAsk({
