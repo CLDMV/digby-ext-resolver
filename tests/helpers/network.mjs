@@ -156,7 +156,7 @@ export function createNetwork({ seed = 1, zones = ZONES, present = [4], ipv6, ga
 	const ranges = createRanges({ own: [] });
 	const cuts = createCuts({ ranges, clock, random });
 	const hints = roots.map((address, i) => ({ host: `${String.fromCharCode(97 + i)}.root-servers.net.`, addresses: [address] }));
-	root = createRoot({ ask, clock, random, store, hints, ipv6 });
+	root = createRoot({ ask, clock, random, store, cuts, hints, ipv6 });
 	const walk = createWalk({ ask, cuts, ranges, root, clock, random, store });
 
 	const world = {

@@ -93,7 +93,10 @@ export function createCuts({ ranges, clock, random }) {
 		return { records: records.map(fresh), until: clock.now() + Math.min(...came.map((record) => record.ttl)) * 1000 };
 	}
 
-	/** The glue of a referral: addresses of its name servers that lie at or below the zone that is speaking. */
+	/**
+	 * The glue of a referral, or of the root's reply to `. NS`: addresses of its name servers that lie at or below the zone that is
+	 * speaking, and that may be followed.
+	 */
 	function glueOf(message, hosts, { zone, server, lan }) {
 		const { domain, constants } = wire();
 		const types = constants.type();
@@ -206,5 +209,5 @@ export function createCuts({ ranges, clock, random }) {
 		}
 	});
 
-	return Object.freeze({ read, keep, find, whole, address });
+	return Object.freeze({ read, keep, find, whole, address, glueOf });
 }

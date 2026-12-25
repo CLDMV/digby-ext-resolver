@@ -103,41 +103,6 @@ const fromRoot = ({ rcode, aa, ra, message }) =>
 	genuine({ name: ".", type: wire().constants.type().NS, cut: ".", rcode, aa, ra, message }) === "yes";
 
 /**
- * The root's set from a priming reply, or null when the reply isn't good: the root's own NOERROR with the authority's flag, at
- * least one NS at the root and the address of at least one of them. null doesn't mean that somebody else answered: that is
- * `genuine`'s to say.
- * @returns {{ cut: object, ttl: number } | null} `ttl` is the NS set's, in seconds
- */
-function rootSet(reply) {
-	const { rcode, message } = reply;
-	const { key, canonical } = wire().domain;
-	const types = wire().constants.type();
-	if (rcode !== wire().constants.rcode().NOERROR || !fromRoot(reply)) return null;
-
-	const hosts = new Map();
-	let ttl = Infinity;
-	for (const record of message.answers) {
-		if (!isRootServer(record, types)) continue;
-		const host = canonical(record.data.target);
-		hosts.set(key(host), host);
-		ttl = Math.min(ttl, record.ttl);
-	}
-
-	const glue = new Map();
-	for (const record of message.additionals) {
-		if (record.type !== types.A && record.type !== types.AAAA) continue;
-		const host = hosts.get(key(record.name));
-		if (host === undefined) continue;
-		const { address } = record.data;
-		glue.set(`${key(host)} ${address}`, { host, address, origin: "public" });
-	}
-	if (glue.size === 0) return null;
-
-	const names = [...hosts.values()].map((host) => ({ host, from: null }));
-	return { cut: { zone: ".", names, glue: [...glue.values()], ds: null, whole: false }, ttl };
-}
-
-/**
  * Callers that wait for a value that a background job will bring. Each wait ends: with the value, at its deadline, at its signal
  * or when the job refuses them all. An ended wait leaves no timer and no listener.
  * @param {{ clock: { now: () => number, timers: { set: Function, clear: Function } } }} options
@@ -194,10 +159,10 @@ const rootServer = (address) => ({ address, port: 53, origin: "public", route: n
 const isShut = ({ state }) => state === "foreign" || state === "silent";
 
 /**
- * @param {object} options `ask` is `createAsk`'s, `store` the resolver's memory, `hints` the built-in list unless a test passes its
- *   own, `ipv6` the setting.
+ * @param {object} options `ask` is `createAsk`'s, `store` the resolver's memory, `cuts` is `createCuts`', `hints` the built-in list
+ *   unless a test passes its own, `ipv6` the setting.
  */
-export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "auto" }) {
+export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv6 = "auto" }) {
 	const waiting = createWaiting({ clock });
 	/** Aborted by `stop`: what runs hangs on it. `start` makes a new one. */
 	let life = new AbortController();
@@ -277,6 +242,34 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		ask.one(call, { name: ".", type: wire().constants.type().NS, server: rootServer(address), cut: "." });
 
 	/**
+	 * The root's set from a reply to `. NS` of this server, or null when there is no set to use: it needs the root's own NOERROR with
+	 * the authority's flag, at least one NS at the root and, of at most `lookup.names` of those names, the address of at least one that
+	 * may be followed. That last part is `glueOf`'s to say, as for any referral. null doesn't mean that somebody else answered: that is
+	 * `genuine`'s to say, and it doesn't look at the addresses.
+	 * @returns {{ cut: object, ttl: number } | null} `ttl` is the NS set's, in seconds
+	 */
+	function rootSet(reply, server) {
+		const { rcode, message } = reply;
+		const { key, canonical } = wire().domain;
+		const types = wire().constants.type();
+		if (rcode !== wire().constants.rcode().NOERROR || !fromRoot(reply)) return null;
+
+		const hosts = new Map();
+		let ttl = Infinity;
+		for (const record of message.answers) {
+			if (!isRootServer(record, types)) continue;
+			const host = canonical(record.data.target).toLowerCase();
+			hosts.set(key(host), host);
+			ttl = Math.min(ttl, record.ttl);
+		}
+		const names = [...hosts.values()].slice(0, limits.lookup.names);
+		const glue = cuts.glueOf(message, names, { zone: ".", server, lan: true });
+		if (glue.length === 0) return null;
+
+		return { cut: { zone: ".", names: names.map((host) => ({ host, from: null })), glue, ds: null, whole: false }, ttl };
+	}
+
+	/**
 	 * Does the root answer at these addresses? `together` of them are asked at once, then the next. It ends with the first set the
 	 * root's reply makes, with foreign replies from `prime.signs` addresses, or with no address left to ask. A reply is foreign when
 	 * the hook dropped it (`genuine`). One that is the root's and gives no set settles nothing.
@@ -293,7 +286,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 				for (const address of batch) {
 					askRoot(call, address)
 						.then(({ reply, next }) => {
-							if (reply !== undefined && rootSet(reply) !== null) return resolve("open");
+							if (reply !== undefined && rootSet(reply, rootServer(address)) !== null) return resolve("open");
 							if (next === "foreign") foreign.add(address);
 							if (foreign.size >= prime.signs) resolve("foreign");
 						})
@@ -318,7 +311,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 			if (shut(familyOf(address))) continue;
 			const out = await askRoot(call, address);
 			if (out.reply === undefined) continue;
-			const found = rootSet(out.reply);
+			const found = rootSet(out.reply, rootServer(address));
 			if (found !== null) return { ...found, family: familyOf(address) };
 		}
 		return null;

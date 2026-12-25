@@ -25,6 +25,8 @@ import { createRandom } from "./random.mjs";
 import { decode, record, types } from "./asking.mjs";
 import { createAsk } from "../../src/lib/ask.mjs";
 import { createRoot } from "../../src/lib/hints.mjs";
+import { createCuts } from "../../src/lib/cut.mjs";
+import { createRanges } from "../../src/lib/ranges.mjs";
 import { createServers } from "../../src/lib/servers.mjs";
 import { createStore } from "../../src/lib/store.mjs";
 
@@ -110,7 +112,8 @@ export function createRootWorld({ seed = 1, hints = HINTS, ipv6, notice } = {}) 
 		},
 		one: ask.one
 	};
-	root = createRoot({ ask: counted, clock, random, store, hints, ipv6 });
+	const cuts = createCuts({ ranges: createRanges({ list: [], own: [] }), clock, random });
+	root = createRoot({ ask: counted, clock, random, store, cuts, hints, ipv6 });
 	return { clock, random, exchange, store, servers, ask, root, count, call: (options = {}) => ask.begin({ lan: true, checking: true, ...options }) };
 }
 
