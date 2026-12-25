@@ -521,8 +521,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			if (short) {
 				// Unsigned, so not believed: some servers say this of a name that only has names below it.
 				if (reply.rcode === constants.rcode().NXDOMAIN) {
-					// Unless the caller has proof that the whole name isn't there either. Not asked in a lookup of a server's address.
-					if (depth === 0 && denied !== undefined) {
+					// Unless the caller has proof that the whole name isn't there either. A lookup of a server's address is given no `denied`.
+					if (denied !== undefined) {
 						alive(state);
 						const result = settled();
 						if (await denied(result)) return result;

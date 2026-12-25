@@ -1,6 +1,6 @@
 # Is an answer genuine?
 
-`src/lib/trust.mjs` checks answers from the internet with DNSSEC. Nothing uses it yet: looking names up and answering clients don't ask it until a later slice joins them.
+`src/lib/trust.mjs` checks answers from the internet with DNSSEC. Answering a client asks it before anything is handed out.
 
 ## How keys are found genuine
 
@@ -27,3 +27,15 @@ What a name server of our own sends (an address one of our own entries gave) is 
 ## Limits
 
 One lookup checks at most 100 signatures, puts at most 5,000 records in order to be signed and does at most 2,000 rounds of hashing for denials. Reaching one of these ends the lookup with the error `limit`. After 16 checks that failed no more are made, and what needed one is bogus: with `signature`, or with `denial` where the check was part of a proof that something isn't there. The same goes for a set of more than 500 records. A zone that sends more than 32 keys fails its check with `key`. Of one reply's denial, 12 proof sets are looked at. A zone that used at least half of a limit that was reached rests as bad, but not for hashing: how much of that a denial takes depends on the name that was asked for. A limit used up by records from a server of our own marks nothing.
+
+## What a client gets
+
+With checking **on**, every record handed out has been checked: each CNAME and DNAME before the name it points at is looked at, the records the name ends in, and for "no such name" or "no such type" the proof and the SOA. An answer is marked authenticated only when all of it is signed and genuine. It isn't when part of it lies in an unsigned zone or was passed over by opt-out, or when a chain stops at a local name after a link that came from a wildcard or a DNAME, because the proof for that link isn't sent along.
+
+A reply that doesn't hold is asked for once more, from another server or, where there is only one, over TCP. If that doesn't hold either, the client gets the error "bogus" with the zone and the reason of the first reply. The times to live are never longer than what the signature allows. Where the proof and the server's reply code disagree about whether a name exists, the proof decides.
+
+With **permissive**, what would be refused is handed out as the first reply had it, not marked authenticated. So is a reply whose check couldn't be finished (a limit, or no reply to a question about keys). With **off**, nothing is checked. A client that sets "checking disabled" gets its answer unchecked in every mode.
+
+The last 20 names that failed their check are listed, the newest first, with the zone, the reason and the time. Nothing reads the list to decide anything.
+
+A referral for a zone higher up that was forged and kept fails the zones below it. Before a zone is blamed, the kept referral its lookup started at is dropped and the zone is asked for once more from above it. This happens at most once in each time a zone rests as bad.
