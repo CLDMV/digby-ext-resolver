@@ -35,7 +35,7 @@ const evidential = (type) => type === wire().constants.type().A || type === wire
 const silenceCounts = (internet, short, type) => internet && !short && evidential(type);
 
 /** A call without IPv6 asks no server that only has such an address. */
-const barred = (call, server) => call.ipv6 === "off" && server.address.includes(":");
+export const barred = (call, server) => call.ipv6 === "off" && server.address.includes(":");
 /** Are the letters of a question to this server mixed? `notes` is what has been noted about it. */
 const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mix;
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */

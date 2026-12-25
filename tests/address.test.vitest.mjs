@@ -446,4 +446,19 @@ describe("lookups", () => {
 			expect((await look(world, "www.example.net.")).error?.code, code).toBe(code);
 		}
 	});
+
+	it("says what stopped a lookup when the call may ask none of the cut's other servers", async () => {
+		const net = "example.net. NS ns1.example.net.\nns1.example.net. AAAA 2001:db8::5\nexample.net. NS ns.example.com.";
+		const world = createWorld(glueless({ net }));
+		world.exchange.fail(HOSTS, "limit");
+		expect((await look(world, "www.example.net.", { ipv6: "off" })).error?.code).toBe("busy");
+	});
+
+	it("W7: counts the lookups of one cut over the whole call", async () => {
+		const world = hostless(1, 100);
+		await world.walk.run({ lan: true, address: () => null }, async (call) => {
+			for (const name of ["www.z1.net.", "ftp.z1.net."]) await world.walk.find(call, { name, type: types.A }).catch(() => {});
+		});
+		expect(looked(world).size).toBe(4);
+	});
 });

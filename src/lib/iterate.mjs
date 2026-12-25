@@ -25,7 +25,7 @@
  * says that `address` said something on its way, `gave` that name servers were left unasked or a lookup got no answer, `why` what stopped that lookup.
  */
 
-import { redirects, rejection } from "./ask.mjs";
+import { barred, redirects, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { negative } from "./life.mjs";
 import { limits } from "./limits.mjs";
@@ -140,7 +140,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 	/** One cut as this walk sees it now: the servers that are known, the hosts still to look up and `more` for ask.cut. */
 	function open(state, half, cut, start, depth, self) {
-		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false, why: null };
+		const visit = { servers: [], pending: [], said: [...(cut.entry?.said ?? [])], origin: cut.origin, full: cut.whole, failed: false };
 		if (cut.list !== undefined) visit.servers = cut.list.map((server) => ({ ...server, from: server.from ?? cut.from ?? null }));
 		else for (const name of cut.names) hostAddresses(state, half, cut, start, visit, name, self);
 		visit.more = further(state, half, cut, visit, depth, self);
@@ -157,20 +157,23 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	function further(state, half, cut, visit, depth, self) {
 		const running = new Set();
 		const found = [];
-		let started = 0;
+		// What the call has spent on this cut, however often it comes to it.
+		const key = JSON.stringify([cut.origin, wire().domain.key(cut.zone)]);
+		const tally = state.cuts.get(key) ?? { started: 0, why: null };
+		state.cuts.set(key, tally);
 		let skipped = false;
 		let broken = null;
 		const room = () =>
 			depth < limits.lookup.depth &&
 			running.size < limits.lookup.together &&
-			started < limits.lookup.cut &&
+			tally.started < limits.lookup.cut &&
 			state.lookups < limits.lookup.call;
 
 		/** A new lookup of one host, for whoever needs it. */
 		function begin(next) {
 			const child = node();
 			child.depth = depth + 1;
-			started++;
+			tally.started++;
 			state.lookups++;
 			state.looking.set(next.host, child);
 			// Before it runs: a lookup that it begins at once must see that this walk waits for it.
@@ -191,7 +194,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					self.ours = true;
 				}
 				if (child.gave) skipped = self.gave = true;
-				visit.why ??= child.why;
+				tally.why ??= child.why;
 			};
 			const job = child.result
 				.then(
@@ -241,8 +244,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				else if (found.length === 0) {
 					if (broken !== null) throw broken;
 					if (visit.pending.length > 0) skipped = self.gave = true;
-					// Without a single server, what stopped a lookup is what stopped the cut: that isn't a zone without an address.
-					if (visit.servers.length === 0 && visit.why !== null) throw visit.why;
+					// Without a server to ask, what stopped a lookup is what stopped the cut: that isn't a zone without an address.
+					if (tally.why !== null && visit.servers.every((server) => barred(state.call, server))) throw tally.why;
 					// ask.mjs sees an origin of none by itself only when it had it from the start: `address` may have spoken since.
 					return skipped || visit.origin === "none" ? false : null;
 				}
@@ -432,7 +435,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			if (signal?.aborted) throw rejection("timeout", "the call was aborted", { aborted: true });
 			const controller = new AbortController();
 			const call = ask.begin({ ...options, signal: controller.signal });
-			const state = { call, address, minimise: minimise !== false, ended: false, lookups: 0, looking: new Map() };
+			const state = { call, address, minimise: minimise !== false, ended: false, lookups: 0, looking: new Map(), cuts: new Map() };
 			state.question = (host, from) => {
 				alive(state);
 				return state.address(host, from);
