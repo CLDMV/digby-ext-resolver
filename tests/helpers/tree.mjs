@@ -15,8 +15,14 @@
 
 /**
  * @fileoverview A tree of name servers from zone texts, on top of the stand-in exchange: each server answers as a real one does (AA,
- * referral with NS and glue, NODATA and NXDOMAIN with SOA, empty non-terminals, CNAME, wildcard, DNAME). No signing yet. It uses the
- * real codec and none of the resolver.
+ * referral with NS and glue, NODATA and NXDOMAIN with SOA, empty non-terminals, CNAME, wildcard, DNAME). It uses the real codec and
+ * none of the resolver.
+ *
+ * A zone with `sign: { algorithm, denial, ds, as, after }` is signed at the start with sign.mjs. The zone above it gets its DS set
+ * (`ds`: digest types, by default [2]; false for none; or a function of the signer giving the records). To a question with DO its
+ * replies carry the RRSIGs, and the proof sets with a denial, a wildcard answer and a referral without DS. `denial` is "nsec" (the
+ * default) or what signZone takes for NSEC3. `as` writes another algorithm number over every record that names one, which makes a
+ * zone nobody can check. `after(records, signer)` may change the signed zone before it is served.
  *
  * A zone's text has one record a line, `owner [ttl] [IN] type rdata`; names without a final dot lie below the zone. A SOA is made up
  * where the text has none. DNAME's rdata is the target name itself, since the codec knows its text only in the generic form.
@@ -27,11 +33,14 @@
  *              full name `above`, which is to shortened names of it
  *   uppercase  silent to a question whose name has a capital letter
  *   noedns     FORMERR to a question with EDNS
+ * `change(message, { address, name, type, transport })` sees every reply before it is encoded and may give another one, or null
+ * for silence.
  */
 
 import { wire } from "./codec.mjs";
 import { createClock } from "./clock.mjs";
 import { createExchange } from "./exchange.mjs";
+import { createSigner, prove, signZone, type as signing } from "./sign.mjs";
 
 const types = wire.constants.type();
 const rcodes = wire.constants.rcode();
@@ -80,6 +89,8 @@ function primed(zone, out) {
 
 /** What a server of `zone` says about a name, into `out`. */
 function resolve(zone, name, type, out, links = 0) {
+	/** What a signed zone adds: the proof about `of`. */
+	const proof = (of, kind) => out.proofs.push([zone, of, kind]);
 	const apex = domain.count(zone.name);
 	const count = domain.count(name);
 	for (let i = apex; i <= count; i++) {
@@ -88,7 +99,9 @@ function resolve(zone, name, type, out, links = 0) {
 		// A DS at the cut itself is the parent's to answer.
 		if (nameServers.length > 0 && !(i === count && type === types.DS)) {
 			if (out.answers.length === 0) out.aa = false;
-			out.authorities.push(...nameServers, ...at(zone, node, types.DS));
+			const ds = at(zone, node, types.DS);
+			out.authorities.push(...nameServers, ...ds);
+			if (ds.length === 0) proof(node, types.DS);
 			out.additionals.push(...addressesOf(zone, nameServers));
 			return;
 		}
@@ -112,12 +125,16 @@ function resolve(zone, name, type, out, links = 0) {
 		let closest = count - 1;
 		while (closest > apex && !exists(zone, domain.last(name, closest))) closest--;
 		const encloser = domain.last(name, closest);
-		records = at(zone, encloser === "." ? "*." : `*.${encloser}`).map((each) => ({ ...each, name }));
+		const star = encloser === "." ? "*." : `*.${encloser}`;
+		records = at(zone, star).map((each) => ({ ...each, name }));
 		if (records.length === 0) {
 			out.rcode = rcodes.NXDOMAIN;
 			out.authorities.push(soaOf(zone));
+			proof(name, type);
 			return;
 		}
+		out.wild.set(name, star);
+		proof(name, type);
 	}
 	records = records.map((each) => ({ ...each, name }));
 	const matched = type === types.ANY ? records : records.filter((each) => each.type === type);
@@ -134,6 +151,79 @@ function resolve(zone, name, type, out, links = 0) {
 		return;
 	}
 	out.authorities.push(soaOf(zone));
+	proof(name, type);
+}
+
+/** The RRSIGs and proof sets of a reply from signed zones, added to it. */
+function dress(served, out) {
+	const signed = served.filter((zone) => zone.signed !== undefined);
+	const signatureOf = (name, type) => {
+		for (const zone of signed) {
+			const star = out.wild.get(name);
+			const found = zone.signed.filter(
+				(each) => each.type === signing.RRSIG && each.data.typeCovered === type && domain.equal(each.name, star ?? name)
+			);
+			if (found.length > 0) return found.map((each) => ({ ...each, name }));
+		}
+		return [];
+	};
+	const dressed = (records) => {
+		const sets = new Map(records.map((each) => [`${domain.key(each.name)} ${each.type}`, each]));
+		return [...records, ...[...sets.values()].flatMap((each) => signatureOf(each.name, each.type))];
+	};
+	out.answers = dressed(out.answers);
+	out.authorities = dressed(out.authorities);
+	const sent = new Set();
+	for (const [zone, name, type] of out.proofs) {
+		if (zone.signed === undefined) continue;
+		for (const set of prove(zone.signed, name, type)) {
+			if (sent.has(set.name)) continue;
+			sent.add(set.name);
+			out.authorities.push(...set.records, set.signature);
+		}
+	}
+}
+
+/** The algorithm number written over every record that names one. */
+const renumbered = (records, algorithm) =>
+	records.map((each) =>
+		[signing.DNSKEY, signing.DS, signing.RRSIG].includes(each.type) ? { ...each, data: { ...each.data, algorithm } } : each
+	);
+
+/**
+ * Sign the zones that ask for it, each from its text. Every signer is made first, since a zone's records hold the DS sets of the
+ * zones below. A signer that is there already is kept.
+ * @param {Record<string, object>} signers by zone, filled in
+ */
+function signAll(zones, clock, signers) {
+	for (const zone of zones) {
+		zone.records = [...zone.text];
+		if (zone.sign === undefined) continue;
+		signers[zone.name] ??= createSigner({ zone: zone.name, algorithm: zone.sign.algorithm, clock, id: zone.name });
+		const signer = signers[zone.name];
+		zone.records.push(signer.key);
+		if (at(zone, zone.name, types.SOA).length === 0) zone.records.push(soaOf(zone));
+	}
+	for (const child of zones) {
+		const { sign, name } = child;
+		if (sign === undefined || sign.ds === false) continue;
+		const [above] = zones
+			.filter((zone) => !domain.equal(zone.name, name) && domain.within(name, zone.name))
+			.sort((a, b) => domain.count(b.name) - domain.count(a.name));
+		if (above === undefined) continue;
+		const signer = signers[name];
+		const records = typeof sign.ds === "function" ? sign.ds(signer) : (sign.ds ?? [2]).map((each) => signer.ds(each));
+		above.records.push(...(sign.as === undefined ? records : renumbered(records, sign.as)));
+	}
+	for (const zone of zones) {
+		if (zone.sign === undefined) continue;
+		const { denial = "nsec", as, after } = zone.sign;
+		let records = signZone(zone.records, { signer: signers[zone.name], denial });
+		if (as !== undefined) records = renumbered(records, as);
+		zone.signed = after === undefined ? records : after(records, signers[zone.name]);
+		// What is served beside the signatures: a row's `after` may take a record away or add one.
+		zone.records = zone.signed.filter((each) => ![signing.RRSIG, signing.NSEC, signing.NSEC3].includes(each.type));
+	}
 }
 
 /** The zone of a server that speaks about a name: the deepest one that holds it, for DS at its apex the one above. */
@@ -146,29 +236,38 @@ function zoneFor(served, name, type) {
 /**
  * @param {Record<string, { at: string | string[], zone: string, sign?: object }>} texts the zones, by name
  * @param {{ clock?: object, lame?: string[], drop?: (string | object)[], uppercase?: string[], noedns?: string[] }} [options]
- * @returns {{ exchange: object, clock: object }}
+ * @returns {{ exchange: object, clock: object, signers: Record<string, object>, root: { keys: object[] },
+ *   signed: (name: string) => object[], roll: (name: string) => void }} `signers` of the signed zones by name; `root.keys` are the DS
+ *   records that anchors.mjs trusts, when the root is signed; `signed` is what a zone serves, signatures and denials included;
+ *   `roll` gives a zone a new key and signs everything again
  */
-export function createTree(texts, { clock = createClock(), lame = [], drop = [], uppercase = [], noedns = [] } = {}) {
+export function createTree(texts, { clock = createClock(), lame = [], drop = [], uppercase = [], noedns = [], change } = {}) {
 	const zones = Object.entries(texts).map(([name, { at: where, zone, sign }]) => {
-		if (sign !== undefined) throw new Error("createTree: signing comes with R9");
 		const apex = domain.canonical(name);
 		const lines = zone.split("\n").map((each) => each.trim());
 		return {
+			sign,
 			name: apex,
 			addresses: Array.isArray(where) ? where : [where],
-			records: lines.filter((each) => each !== "" && !each.startsWith(";")).map((each) => line(each, apex))
+			text: lines.filter((each) => each !== "" && !each.startsWith(";")).map((each) => line(each, apex))
 		};
 	});
+	const signers = {};
+	signAll(zones, clock, signers);
 	const exchange = createExchange({ clock });
 
 	/** What a server does with one question: the reply's octets, or null for silence. */
-	function serve(address, served, bytes) {
+	function serve(address, served, bytes, { transport }) {
 		const query = wire.decode(bytes);
 		const { name, type } = query.questions[0];
-		const out = { rcode: rcodes.NOERROR, aa: true, answers: [], authorities: [], additionals: [] };
+		const out = { rcode: rcodes.NOERROR, aa: true, answers: [], authorities: [], additionals: [], proofs: [], wild: new Map() };
 		const withEdns = query.edns !== null;
+		const encoded = (message) => {
+			const changed = change === undefined ? message : change(message, { address, name, type, transport });
+			return changed === null ? null : wire.encode(changed);
+		};
 		const reply = (more = {}) =>
-			wire.encode({
+			encoded({
 				id: query.id,
 				flags: { qr: true, aa: out.aa, tc: false, rd: query.flags.rd, ra: false },
 				rcode: out.rcode,
@@ -195,16 +294,25 @@ export function createTree(texts, { clock = createClock(), lame = [], drop = [],
 		if (lame.includes(address) || zone === undefined) {
 			out.rcode = rcodes.REFUSED;
 			out.aa = false;
-		} else resolve(zone, name, type, out);
+		} else {
+			resolve(zone, name, type, out);
+			if (query.edns?.dnssecOk === true) dress(served, out);
+		}
 		return reply();
 	}
 
 	for (const address of new Set(zones.flatMap((zone) => zone.addresses))) {
 		const served = zones.filter((zone) => zone.addresses.includes(address));
-		const answer = (bytes) => serve(address, served, bytes);
+		const answer = (bytes, info) => serve(address, served, bytes, info);
 		exchange.udp.answer(address, answer);
 		exchange.tcp.answer(address, answer);
 		if (drop.includes(address)) exchange.silent(address);
 	}
-	return { exchange, clock };
+	const root = { keys: signers["."] === undefined ? [] : [signers["."].ds(2)] };
+	const signed = (name) => zones.find((zone) => zone.name === name).signed;
+	const roll = (name) => {
+		delete signers[name];
+		signAll(zones, clock, signers);
+	};
+	return { exchange, clock, signers, root, signed, roll };
 }

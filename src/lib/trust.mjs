@@ -44,6 +44,12 @@ const last = (name, labels) => wire().domain.last(name, labels);
 const types = () => wire().constants.type();
 const noop = () => {};
 
+/**
+ * May this be filed here? What is learnt has the origin of its own reply, and is filed only if that may hang below the origin of
+ * everything it rests on.
+ */
+const mayFile = (origin, rests) => rests.every((above) => above === undefined || origins.below(origin, above));
+
 /** The records of class IN. */
 const inClass = (records) => records.filter((record) => record.class === wire().constants.class().IN);
 /** The NSEC and NSEC3 sets of one reply. */
@@ -95,34 +101,35 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	}
 
 	/**
-	 * File what was learnt from a server: under that server's origin, and only if it may hang below `above`, the origin of what it
-	 * rests on. Times are seconds.
+	 * File what was learnt from a server, under that server's origin. `above` is the origin of what it rests on, `checked` of the
+	 * replies whose records the call checked for it. Times are seconds.
 	 */
-	function note(work, how, kind, name, { origin, above, value, ttl, said, under }) {
-		if (!origins.below(origin, above) || (under && !origins.below(origin, under.origin))) return;
+	function note(work, how, kind, name, { origin, above, checked, value, ttl, said, under }) {
+		if (!mayFile(origin, [above, under?.origin, checked])) return;
 		handle(work, how).put(kind, fold(name), { origin, value, ttl, said, under });
 	}
 
 	/** A zone rests as bad: 5 s, doubling each time it fails again, while the entry outlives its pause. */
-	function noteBad(work, how, zone) {
+	function noteBad(work, how, zone, checked) {
 		const filing = work.filing.get(fold(zone));
 		if (filing === undefined || same(zone, ".")) return;
 		const prior = read(work, how, "bad", fold(zone));
 		if (prior !== null && clock.now() < prior.value.until) return;
 		const pause = doubled(prior?.value.pause, { first: limits.rest.keys.first, most: limits.rest.keys.most / 2 });
-		note(work, how, "bad", zone, { ...filing, value: { until: clock.now() + pause, pause }, ttl: limits.rest.keys.most / 1000 });
+		note(work, how, "bad", zone, { ...filing, checked, value: { until: clock.now() + pause, pause }, ttl: limits.rest.keys.most / 1000 });
 	}
 
 	/** A limit of the call is reached: every zone that alone used at least half of it rests. */
 	function heavy(work, kind) {
-		for (const { zone, how, used } of work.by.values()) if (used[kind] * 2 >= MOST[kind]) noteBad(work, how, zone);
+		for (const { zone, how, used, origin } of work.by.values()) if (used[kind] * 2 >= MOST[kind]) noteBad(work, how, zone, origin);
 	}
 
 	/**
-	 * The one place that counts what a call uses, and who used it. Asked before each check.
+	 * The one place that counts what a call uses, and who used it. Asked before each check. `origin` is that of the reply whose
+	 * records are checked: what a limit notes rests on it too.
 	 * @returns {boolean} false when too many checks have failed: this one isn't made, and what it was for is bogus
 	 */
-	function spend(work, how, zone, { checks = 0, records = 0, failed = 0, rounds = 0 }) {
+	function spend(work, how, zone, { origin, checks = 0, records = 0, failed = 0, rounds = 0 }) {
 		if (checks > 0) {
 			if (work.total.failed >= MOST.failed) {
 				heavy(work, "failed");
@@ -135,8 +142,11 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			}
 		}
 		const id = idOf(zone, how);
-		const entry = work.by.get(id) ?? { zone, how, used: { checks: 0, records: 0, failed: 0, rounds: 0 } };
-		work.by.set(id, entry);
+		let entry = work.by.get(id);
+		if (entry === undefined) {
+			entry = { zone, how, origin: origins.strictest(origin), used: { checks: 0, records: 0, failed: 0, rounds: 0 } };
+			work.by.set(id, entry);
+		} else entry.origin = origins.strictest(entry.origin, origin);
 		for (const [kind, much] of Object.entries({ checks, records, failed, rounds })) {
 			entry.used[kind] += much;
 			work.total[kind] += much;
@@ -149,7 +159,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	 * they came, for each a few keys, one check after the other. The first good one ends it.
 	 * @returns {Promise<{ ok: boolean, reason?: string, limited?: boolean, signature?: object, wildcard?: boolean, until?: number }>}
 	 */
-	async function tries(work, how, zone, { name, type, records, signatures }, zoneKeys) {
+	async function tries(work, how, zone, { name, type, records, signatures, origin }, zoneKeys) {
 		const fits = (signature) => zoneKeys.filter((key) => key.tag === signature.data.keyTag && key.algorithm === signature.data.algorithm);
 		const chosen = keys
 			.sift(signatures)
@@ -159,10 +169,10 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		for (const signature of chosen) {
 			for (const key of fits(signature).slice(0, limits.check.tag)) {
 				const out = await turn(work, async () => {
-					if (!spend(work, how, zone, { checks: 1, records: records.length })) return null;
+					if (!spend(work, how, zone, { origin, checks: 1, records: records.length })) return null;
 					const found = await verify.check(work.call, { owner: name, type, records, signature, zone, key });
 					if (found.reason === "gone") throw rejection("timeout", "the call was aborted", { aborted: true });
-					if (!found.ok) spend(work, how, zone, { failed: 1 });
+					if (!found.ok) spend(work, how, zone, { origin, failed: 1 });
 					return found;
 				});
 				if (out === null) return { ok: false, reason: "signature", limited: true };
@@ -353,7 +363,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		if (named.length === 0) return fail("key");
 		const signatures = signedBy(set, name);
 		if (signatures.length === 0) return fail("missing");
-		const out = await tries(work, how, name, { ...set, signatures }, named);
+		const out = await tries(work, how, name, { ...set, signatures, origin: found.origin }, named);
 		if (!out.ok) return fail(out.reason, out.limited);
 		if (out.wildcard) return fail("signature");
 		return { ok: true, keys: loaded, ttl: signed({ ttl: set.ttl, signature: out.signature, until: out.until }, clock.wall()) };
@@ -372,6 +382,15 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			work.parents.set(id, said);
 		}
 		return said;
+	}
+
+	/** The closest zone above a name that a walk stood at or that the memory has a cut of; the root when there is none. */
+	function nearest(work, how, name) {
+		for (let labels = count(name) - 1; labels > 0; labels--) {
+			const zone = fold(last(name, labels));
+			if (work.cuts.has(zone) || keptCut(work, how, zone) !== null) return zone;
+		}
+		return ".";
 	}
 
 	async function askParent(work, how, name) {
@@ -400,13 +419,20 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 				if (out.v === "ds" || out.v === "insecure") return { ...out, mem: cut.old };
 			}
 		}
+		// Below an unsigned zone nobody is asked for a DS: its servers needn't know the type, and their silence would fail the name.
+		// Only "insecure" counts. Anything else, also no answer, changes nothing: the "zone" above may be one forged referral.
+		const up = await stateOf(work, how, nearest(work, how, name)).catch((error) => {
+			if (error.code === "limit" || error.aborted) throw error;
+			return null;
+		});
+		if (up?.state === "insecure") return { v: "insecure", ttl: leftOf(up.until), origin: up.origin, mem: false };
 		const found = await ask(work, how, name, types().DS);
 		const { answers, authorities } = found.reply.message;
 		return judge(work, how, name, {
 			answers,
 			authorities,
-			// The signer of a DS lies above the name, also where a server referred us to the name itself.
-			limit: same(found.zone, name) ? (found.cuts.at(-2)?.zone ?? ".") : found.zone,
+			// Always above the name: a walk for DS starts above it, and a referral to the name itself counts as lame (ask.mjs).
+			limit: found.zone,
 			origin: found.origin,
 			said: found.said,
 			under: found.entry,
@@ -446,7 +472,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		if (ds !== undefined) {
 			// One wait less for a cold zone: its keys are asked for while its parent is looked at.
 			if (keys.sift(ds.records).length > 0) dnskey(work, how, name);
-			const out = await check(work, how, ds, from.limit, { raw: from.raw });
+			const out = await check(work, how, ds, from.limit, { origin: from.origin, raw: from.raw });
 			if (out.state !== "secure") return inherited(out);
 			// Only algorithms or digests we don't have: as if unsigned (RFC 4035 5.2).
 			if (keys.sift(ds.records).length === 0) return unsigned(out);
@@ -456,12 +482,12 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const noCut = (out) => says("nocut", out, { ttl: out.ttl, value: from.raw ? undefined : ["whole", {}] });
 		const alias = own.find((set) => set.type === CNAME);
 		if (alias !== undefined) {
-			const out = await check(work, how, alias, from.limit, { raw: from.raw, above: true });
+			const out = await check(work, how, alias, from.limit, { origin: from.origin, raw: from.raw, above: true });
 			return out.state === "secure" ? noCut(out) : inherited(out);
 		}
 		const reply = { kind: from.raw || from.referral ? "referral" : "negative", message: { authorities: from.authorities } };
 		if (proofSets({ message: { authorities: from.authorities } }).length > 0) {
-			const out = await deny(work, how, { name, type: DS, found: { zone: from.limit, reply }, raw: from.raw });
+			const out = await deny(work, how, { name, type: DS, found: { zone: from.limit, origin: from.origin, reply }, raw: from.raw });
 			if (out.state === "bogus") return inherited(out);
 			if (out.state === "insecure") return out.inherited ? inherited(out) : unsigned(out);
 			if (out.verdict === "nxdomain") return says("nxdomain", out);
@@ -501,9 +527,10 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	/**
 	 * Is this set signed by its zone? `floor` is the zone whose server sent it. `raw`: it came along with a referral, so nothing is
 	 * asked about a missing signature. `above`: the signer lies strictly above the owner, as it always does for DS.
-	 * @returns {Promise<object>} with `origin`, `inherited` and `limited` beside what `set` gives
+	 * `origin` is that of the reply the set came in.
+	 * @returns {Promise<object>} with `origin` (the zone's), `inherited` and `limited` beside what `set` gives
 	 */
-	async function check(work, how, set, floor, { raw = false, above = false } = {}) {
+	async function check(work, how, set, floor, { origin, raw = false, above = false }) {
 		const { name, type } = set;
 		const none = { ttl: set.ttl, signature: null, labels: null, wildcard: false, final: false };
 		if (set.records.length > limits.check.records) return { ...none, state: "bogus", reason: "signature", zone: floor };
@@ -522,7 +549,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 				const ttl = state.until === undefined ? set.ttl : Math.min(set.ttl, leftOf(state.until));
 				return { ...none, ...pick(state), ttl, inherited: true };
 			}
-			const out = await tries(work, how, zone, { ...set, signatures: signedBy(set, zone) }, state.keys);
+			const out = await tries(work, how, zone, { ...set, signatures: signedBy(set, zone), origin }, state.keys);
 			// Nothing that says who is who may come from a wildcard.
 			const expanded = out.ok && out.wildcard && (type === DS || type === DNSKEY);
 			const known = { zone, origin: state.origin };
@@ -545,30 +572,30 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	};
 
 	/** A set of a denial: checked once in a call. */
-	function proof(work, how, set, zone) {
+	function proof(work, how, set, zone, origin) {
 		const held = work.proofs.get(set.records[0]);
 		if (held !== undefined && same(held.zone, zone)) return held.out;
-		const out = check(work, how, { ...set, signatures: signedBy(set, zone) }, zone);
+		const out = check(work, how, { ...set, signatures: signedBy(set, zone) }, zone, { origin });
 		work.proofs.set(set.records[0], { zone, out });
 		return out;
 	}
 
 	/** The sets of a denial that `zone` signed, checked, in the form denial.mjs takes. */
-	async function proven(work, how, list, zone) {
+	async function proven(work, how, list, zone, origin) {
 		const chosen = list.filter((set) => within(set.name, zone) && signedBy(set, zone).length > 0).slice(0, limits.check.proofs);
 		const good = [];
 		for (const set of chosen) {
-			const out = await proof(work, how, set, zone);
+			const out = await proof(work, how, set, zone, origin);
 			if (out.state === "secure") good.push({ name: set.name, type: set.type, records: set.records, labels: out.labels, ttl: out.ttl, signature: out.signature });
 		}
 		return { any: chosen.length > 0, good };
 	}
 
 	/** One question to denial.mjs, its rounds of hashing counted on the zone that denied. */
-	const reckon = (work, how, zone, fn) =>
+	const reckon = (work, how, zone, origin, fn) =>
 		turn(work, async () => {
 			const before = work.denial.rounds;
-			const rounds = () => spend(work, how, zone, { rounds: work.denial.rounds - before });
+			const rounds = () => spend(work, how, zone, { origin, rounds: work.denial.rounds - before });
 			try {
 				const found = await fn(work.denial);
 				rounds();
@@ -599,9 +626,9 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			return { ...none, ...pick(state), ttl, inherited: true };
 		}
 		const known = { zone, origin: state.origin };
-		const { good } = await proven(work, how, list, zone);
+		const { good } = await proven(work, how, list, zone, found.origin);
 		const referral = found.reply.kind === "referral";
-		const out = await reckon(work, how, zone, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
+		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
 		if (out.verdict === "bogus") return { ...none, ...known, state: "bogus", reason: "denial" };
 		const rest = { ...known, reason: null, optout: out.optout, sets: out.used, ttl: lowest(out.used), final: false };
 		if (out.verdict === "insecure") return { ...none, ...rest, state: "insecure" };
@@ -613,10 +640,10 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const none = { optout: false, sets: [], final: false };
 		const state = await stateOf(work, how, zone);
 		if (state.state !== "secure") return { ...none, state: state.state, reason: state.reason, final: state.final };
-		const { any, good } = await proven(work, how, proofSets(found.reply), zone);
+		const { any, good } = await proven(work, how, proofSets(found.reply), zone, found.origin);
 		const failed = { ...none, state: "bogus", reason: "denial" };
 		if (!any) return failed;
-		const out = await reckon(work, how, zone, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
+		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
 		if (out.verdict === "bogus") return failed;
 		return { ...none, state: out.verdict === "proven" ? "secure" : "insecure", reason: null, optout: out.optout, sets: out.used };
 	}
@@ -681,7 +708,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			live(work);
 			if (routed(how)) return { ...off, zone: found.zone, ttl: rrset.ttl, signature: null, labels: null, wildcard: false };
 			absorb(work, found);
-			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, how, rrset, found.zone);
+			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, how, rrset, found.zone, { origin: found.origin });
 			return { state, reason, zone, ttl, signature, labels, wildcard, final };
 		},
 

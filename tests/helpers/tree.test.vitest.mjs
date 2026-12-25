@@ -171,8 +171,4 @@ describe("the tree of name servers", () => {
 		expect([refused.rcode, refused.edns]).toEqual([rcodes.FORMERR, null]);
 		expect((await ask(tree, OTHER, "www.example.com.", types.A, { edns: false })).answers).toHaveLength(1);
 	});
-
-	it("says that signing comes with R9", () => {
-		expect(() => createTree({ ".": { at: ROOT, zone: "", sign: { algorithm: 13 } } })).toThrow(/comes with R9/);
-	});
 });
