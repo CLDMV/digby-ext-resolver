@@ -15,7 +15,7 @@ For the servers of a zone:
 - A server that stayed silent during this lookup, that is down, or that said it can't serve the zone comes last. It is still asked when the others fail.
 - Among the rest, 95 times in 100 one of those within 100 ms of the fastest is taken, otherwise one of the slower ones, so that each gets measured again now and then. A server never measured counts as 200 ms.
 
-Lookups that want the same thing from the same server at the same moment share one packet and its reply, if they are for clients on the same side and nothing about the question differs; each keeps its own limits and its own time, and one that waited less than it would have alone holds nothing against the server. Lookups that may leave no trace, and the resolver's own checks, always ask for themselves.
+Lookups that want the same thing from the same server at the same moment share one packet and its reply, if they are for clients on the same side and nothing about the question differs; each keeps its own limits and its own time, and one that waited less than it would have alone holds nothing against the server and doesn't count that as one of its tries. Lookups that may leave no trace, and the resolver's own checks, always ask for themselves.
 
 ## How long a server is waited for
 

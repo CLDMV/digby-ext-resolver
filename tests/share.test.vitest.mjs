@@ -464,6 +464,33 @@ describe("leaving (rules 5 and 6)", () => {
 		expect([who(world.noted.silent, [first, second]), first.call.silent.size, second.call.silent.size]).toEqual([[0], 1, 0]);
 	});
 
+	it("a joined call that is cut short has all its tries left", async () => {
+		const world = createWorld();
+		serve(world, S, () => null);
+		const call = world.call({ deadline: world.clock.now() + 20_000 });
+		const ends = [];
+		for (let i = 0; i < limits.call.repeats; i++) {
+			const first = put(world, S);
+			await run(world, 100);
+			const joins = put(world, S, { call });
+			await finish(world, first, joins);
+			ends.push(joins.done.value);
+		}
+		const last = put(world, S, { call });
+		await finish(world, last);
+		expect([ends, last.done.value]).toEqual([Array(limits.call.repeats).fill({ next: "timeout", clipped: true }), { next: "timeout" }]);
+	});
+
+	it("a call that joins within a timer's tick has waited its full time", async () => {
+		const world = createWorld();
+		serve(world, S, () => null);
+		const first = put(world, S);
+		world.clock.advance(0.25);
+		const second = put(world, S);
+		await finish(world, first, second);
+		expect([sent(world), first.done, second.done]).toEqual([1, { value: { next: "timeout" } }, { value: { next: "timeout" } }]);
+	});
+
 	it("a joined call leaves no note about the cut when the one that began it has gone", async () => {
 		const world = createWorld();
 		serve(world, S, () => null);
@@ -563,6 +590,44 @@ describe("noted once (rule 7)", () => {
 		const full = put(world, S);
 		expect([sent(world), held(world, S).trial, held(world, S).until - world.clock.now()]).toEqual([1, true, limits.wait.first]);
 		await finish(world, short, full);
+	});
+
+	it("a call that joins too late to end the trial of a rested server leaves it to others", async () => {
+		const world = createWorld();
+		serve(world, S, () => null);
+		for (const name of ["a.example.com.", "b.example.com.", "c.example.com."]) world.servers.silent(world.call(), S, name);
+		world.clock.advance(limits.rest.server.first + 1);
+		const short = put(world, S, { short: true });
+		await run(world, 100);
+		const late = put(world, S);
+		expect([sent(world), held(world, S).trial]).toEqual([1, false]);
+		const other = put(world, S, { name: "other.example.com." });
+		expect([sent(world), held(world, S).trial]).toEqual([2, true]);
+		await finish(world, short, late, other);
+	});
+
+	it("what a reply says is noted although the first call ends while it is handed out", async () => {
+		const controller = new AbortController();
+		// The second call's timer is cleared when it gets the reply, after the first one has got it and before that one wakes up.
+		const clockOfAsk = (clock) => ({
+			now: clock.now,
+			timers: { set: clock.timers.set, clear: (id) => (clock.timers.clear(id), controller.abort()) }
+		});
+		const world = createWorld({ clockOfAsk });
+		serve(world, S, answer);
+		const first = put(world, S, { call: world.call({ signal: controller.signal }) });
+		const second = put(world, S, { call: world.call({ wait: 300 }) });
+		await finish(world, first, second);
+		expect([sent(world), first.done.error?.aborted, kindOf(second)]).toEqual([1, true, "answer"]);
+		expect([who(world.noted.answered, [first, second]), who(world.noted.good, [first, second])]).toEqual([[0], [0]]);
+	});
+
+	it("the reply to a copy says that the server is there and nothing else", async () => {
+		const { watch, heard } = watching();
+		const world = createWorld({ watch });
+		serve(world, R, answer);
+		await settle(world, world.ask.copy(world.call(), { name: NAME, type: types.A, server: R }, new AbortController().signal));
+		expect([heard.spoke.length, world.noted.answered.length, held(world, R)]).toEqual([1, 0, null]);
 	});
 
 	it("a server of a route is heard once, and each call is told to watch", async () => {

@@ -21,6 +21,9 @@
 import { wire } from "./codec.mjs";
 import { idOf } from "./servers.mjs";
 
+/** Milliseconds. A timer is no more exact than this: waits that differ by less are the same. */
+const TICK = 1;
+
 /**
  * May this question be shared, and with what? The one place that says it.
  * @param {object} call
@@ -61,24 +64,28 @@ export function createShare({ clock }) {
 		if (running.get(entry.key) === entry) running.delete(entry.key);
 	}
 
-	/** The exchange has settled. The first call still there, the one that began it if it is, is the one that notes what was learnt. */
+	/** The exchange has settled. What it says is learnt once, by the first call still there, before any call wakes up or can leave. */
 	function settled(entry, outcome) {
 		// Before any call wakes up: a repeat must not join what is over.
 		forget(entry);
-		let lead = true;
-		for (const user of entry.users) {
-			// Added to `since` and not taken from `ends`: in fractions the way back need not give the same number.
-			user.done({ ...outcome, heard: { ...entry.heard }, lead, short: user.since + user.time > entry.ends });
-			lead = false;
+		let given = outcome;
+		const [first] = entry.users;
+		if (first !== undefined && outcome.value !== undefined) {
+			try {
+				first.learn(outcome.value);
+			} catch (error) {
+				// Nobody may be left waiting.
+				given = { error };
+			}
 		}
+		for (const user of entry.users) user.done({ ...given, heard: { ...entry.heard } });
 		entry.users.clear();
 	}
 
-	function begin(key, time, release, start) {
+	function begin(key, ends, release, start) {
 		const controller = new AbortController();
-		const since = clock.now();
 		// `heard` is for `start` to write into what has come in so far: a call that leaves before the end reads it.
-		const entry = { key, controller, since, ends: since + time, heard: {}, users: new Set() };
+		const entry = { key, controller, ends, heard: {}, users: new Set() };
 		if (key !== null) running.set(key, entry);
 		// No closure here may name `start`: it holds the first call, and these two live as long as the exchange.
 		let pending;
@@ -94,16 +101,13 @@ export function createShare({ clock }) {
 		return entry;
 	}
 
-	/**
-	 * One call's wait for an exchange. It ends with the exchange, with the call's signal or with the call's time.
-	 * @param {number} since when this call's wait began
-	 */
-	function join(entry, signal, time, since) {
+	/** One call's wait for an exchange. It ends with the exchange, with the call's signal or, at `until`, with the call's time. */
+	function join(entry, { signal, time, learn }, until) {
 		return new Promise((resolve) => {
 			let timer = null;
 			const leave = (code) => {
 				entry.users.delete(user);
-				user.done({ error: { code }, heard: { ...entry.heard }, lead: false, short: false });
+				user.done({ error: { code }, heard: { ...entry.heard } });
 				if (entry.users.size > 0) return;
 				// The last one has left: the exchange ends in the same tick.
 				forget(entry);
@@ -111,8 +115,7 @@ export function createShare({ clock }) {
 			};
 			const onAbort = () => leave("aborted");
 			const user = {
-				since,
-				time,
+				learn,
 				done(outcome) {
 					if (timer !== null) clock.timers.clear(timer);
 					signal?.removeEventListener("abort", onAbort);
@@ -120,7 +123,7 @@ export function createShare({ clock }) {
 				}
 			};
 			entry.users.add(user);
-			if (user.since + time < entry.ends) timer = clock.timers.set(() => leave("timeout"), time);
+			if (until < entry.ends) timer = clock.timers.set(() => leave("timeout"), time);
 			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 	}
@@ -130,21 +133,22 @@ export function createShare({ clock }) {
 	 * @param {object} options
 	 *   `key` from {@link shareKey}; null: alone.
 	 *   `signal` the call's, or null. `time` how long this call waits at most, in milliseconds.
-	 *   `gate(sends)` everything that belongs to this call: `{ stop }` when it may not ask, else `{ release }`, the place it holds
-	 *   when it is the one that sends.
+	 *   `gate({ sends, whole })` everything that belongs to this call: `{ stop }` when it may not ask, else `{ release }`, the place it
+	 *   holds when it is the one that `sends`. `whole`: the exchange lasts as long as this call would wait.
 	 *   `start(signal, release, heard)` sends the packet. The signal is the exchange's own; `heard` an empty object of the exchange's.
-	 * @returns {Promise<{ stop?: string, joined?: boolean, value?: unknown, error?: unknown, lead?: boolean, short?: boolean, heard?: object }>}
-	 *   `value` or `error` of `start`; an `error` with the code "aborted" or "timeout" when this call left first. `lead`: this call
-	 *   notes what was learnt. `short`: the exchange waited less than this call would have. `heard`: a copy of what `start` had written.
+	 *   `learn(value)` notes what the exchange says. It runs for one call only.
+	 * @returns {Promise<{ stop?: string, joined?: boolean, whole?: boolean, value?: unknown, error?: unknown, heard?: object }>}
+	 *   `value` or `error` of `start`; an `error` with the code "aborted" or "timeout" when this call left first. `heard`: a copy of
+	 *   what `start` had written.
 	 */
-	async function run({ key, signal, time, gate, start }) {
+	async function run({ key, gate, start, ...wait }) {
 		const found = key === null ? undefined : running.get(key);
-		const { stop, release } = gate(found === undefined);
+		const until = clock.now() + wait.time;
+		const whole = found === undefined || until <= found.ends + TICK;
+		const { stop, release } = gate({ sends: found === undefined, whole });
 		if (stop !== undefined) return { stop };
-		const entry = found ?? begin(key, time, release, start);
-		// The call that begins it has waited from its start, however the clock has moved since.
-		const outcome = await join(entry, signal, time, found === undefined ? entry.since : clock.now());
-		return { ...outcome, joined: found !== undefined };
+		const outcome = await join(found ?? begin(key, until, release, start), wait, until);
+		return { ...outcome, joined: found !== undefined, whole };
 	}
 
 	return Object.freeze({ run });
