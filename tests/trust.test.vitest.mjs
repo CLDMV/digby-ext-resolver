@@ -188,6 +188,24 @@ describe("something in a signed zone that isn't signed", () => {
 		expect(said(await world.look(SUB_ZONE))).toBe("insecure null");
 	});
 
+	it("doesn't excuse a record from outside the zone of an unsigned server", async () => {
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: null } }));
+		const found = made(SUB_ZONE);
+		const record = { name: "www.example.net.", type: type.A, class: 1, ttl: 300, data: { address: "10.0.10.9" } };
+		const rrset = { name: record.name, type: record.type, records: [record], ttl: record.ttl, signatures: [] };
+		const out = await world.run((work) => world.trust.set(work, rrset, { found }));
+		expect(said(out)).toBe("bogus missing");
+	});
+
+	it("doesn't call a set final bogus for a signature that names no zone", async () => {
+		const deep = "www.y.sub.example.com.";
+		const after = (records) =>
+			records.flatMap((each) => (signs(each, type.A, deep) ? [{ ...each, data: { ...each.data, signerName: "y.sub.example.com." } }, each] : [each]));
+		const world = await createTrustWorld(chain({ more: { [SUB_ZONE]: "www.y A 10.0.10.7" }, sign: { [SUB_ZONE]: { after } } }));
+		const out = await world.look(deep);
+		expect([said(out), out.value.final]).toEqual(["bogus denial", false]);
+	});
+
 	it("is checked against the signer closest to it where two are named", async () => {
 		const after = (records) =>
 			records.flatMap((each) => (signs(each, type.A, WWW) ? [{ ...each, data: { ...each.data, signerName: EXAMPLE_ZONE } }, each] : [each]));

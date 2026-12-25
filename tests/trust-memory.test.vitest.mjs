@@ -21,7 +21,7 @@
 import { describe, expect, it } from "vitest";
 import { createClock } from "./helpers/clock.mjs";
 import { createStore, usable } from "../src/lib/store.mjs";
-import { COM, EXAMPLE, REAL, SUB, chain, createTrustWorld, crowded, delegate, said, signs, spoil, type } from "./helpers/trusting.mjs";
+import { COM, EXAMPLE, REAL, SUB, chain, createTrustWorld, crowded, delegate, made, said, signedSet, signs, spoil, type, wrong } from "./helpers/trusting.mjs";
 import { createSigner } from "./helpers/sign.mjs";
 
 const EXAMPLE_ZONE = "example.com.";
@@ -36,13 +36,13 @@ const live = (world, kind, name) => world.kept(kind).filter((entry) => entry.key
 const badOnes = (world) => world.kept("bad").map((entry) => [entry.key, entry.origin]);
 
 /** A world in which a row can take the signatures off the keys of sub.example.com. from some moment on. */
-async function stripping(zones = chain()) {
+async function stripping(zones = chain(), options = {}) {
 	const switched = { on: false };
 	const change = (message, { address, type: asked }) =>
 		switched.on && address === SUB && asked === type.DNSKEY
 			? { ...message, answers: message.answers.filter((each) => each.type !== type.RRSIG) }
 			: message;
-	return { switched, world: await createTrustWorld(zones, { tree: { change } }) };
+	return { switched, world: await createTrustWorld(zones, { ...options, tree: { change } }) };
 }
 
 describe("kept keys that don't fit any more", () => {
@@ -257,12 +257,63 @@ describe("on whose word", () => {
 		expect(usable(half, "keys", "a.", { address, origins: ["public", "route#a"] })?.origin).toBe("route#a");
 	});
 
+	it("doesn't note a zone as bad that failed against a DS that came over a route", async () => {
+		const seenAs = (request, found) => (request.name === SUB_ZONE && request.type === type.DS ? { ...found, origin: "route#a" } : found);
+		const { world, switched } = await stripping(chain(), { seenAs });
+		switched.on = true;
+		expect(said(await world.zone(SUB_ZONE))).toBe("bogus missing");
+		expect(badOnes(world)).toEqual([]);
+	});
+
+	it.each([
+		["none", []],
+		["public", [[SUB_ZONE, "public"]]]
+	])("counts sets of origin %s that use up a limit, against kept public keys", async (origin, noted) => {
+		const world = await createTrustWorld(chain());
+		await world.zone(SUB_ZONE);
+		const out = await world.run(async (work) => {
+			const states = [];
+			for (const label of ["a", "b", "c"]) {
+				const record = { name: `${label}.${SUB_ZONE}`, type: type.A, class: 1, ttl: 300, data: { address: "10.0.10.1" } };
+				const set = signedSet(world, SUB_ZONE, [record]);
+				const rrset = { ...set, signatures: wrong(set.signatures[0], 8) };
+				states.push(said({ value: await world.trust.set(work, rrset, { found: made(SUB_ZONE, { origin }) }) }));
+			}
+			return states;
+		});
+		expect(out.value).toEqual(["bogus signature", "bogus signature", "bogus signature"]);
+		expect(badOnes(world)).toEqual(noted);
+	});
+
+	it("notes nothing against an unsigned zone whose proof a limit left unchecked", async () => {
+		const names = ["bad1", "bad2"].map((label) => `${label}.${SUB_ZONE}`);
+		const zones = chain({
+			more: {
+				[SUB_ZONE]: "bad1 A 10.0.10.1\nbad2 A 10.0.10.1",
+				[EXAMPLE_ZONE]: delegate("victim", "ns1.victim", OTHER)
+			},
+			sign: { [SUB_ZONE]: { after: spoil(names) } }
+		});
+		zones["victim.example.com."] = { at: OTHER, zone: "www A 10.0.10.2" };
+		const world = await createTrustWorld(zones);
+		await world.look(WWW);
+		const out = await world.run(async (work, call) => {
+			const states = [];
+			for (const name of [...names, "www.victim.example.com."]) states.push(said({ value: await world.judge(work, call, name) }));
+			return states;
+		});
+		expect(out.value.slice(0, 2)).toEqual(["bogus signature", "bogus signature"]);
+		expect(out.value[2]).toMatch(/^bogus /);
+		expect(badOnes(world)).toEqual([[SUB_ZONE, "public"]]);
+	});
+
 	it("keeps with each entry the addresses its cut depended on", async () => {
 		const zones = chain();
 		zones["."].zone += `\n${delegate("net.", "a.nic.net.", COM)}`;
 		zones["net."] = { at: COM, zone: delegate("example.net.", "ns1.example.net.", OTHER) };
-		zones["example.net."] = { at: OTHER, zone: `ns A ${SUB}` };
-		zones["example.com."].zone = "sub 86400 NS ns.example.net.\nwww A 203.0.113.80";
+		zones["example.net."] = { at: OTHER, zone: `ns A ${EXAMPLE}` };
+		// example.com.'s own server is the one without glue: what lies below it depends on that address.
+		zones["com."].zone = "example.com. 86400 NS ns.example.net.";
 		const world = await createTrustWorld(zones);
 		expect(said(await world.look(WWW))).toBe("secure null");
 		const hosts = (kind) => world.kept(kind).find((entry) => entry.key === SUB_ZONE).said.map((each) => each.host);

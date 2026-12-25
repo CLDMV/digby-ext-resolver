@@ -296,7 +296,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const failed = (reason, own, mem) => bogus(name, reason, { own, rest: mem });
 		if (said.v === "bogus") return failed(said.reason, !said.inherited && !said.limited, said.mem);
 		// We were sent to a zone, or a signature named one, that its parent says isn't there.
-		if (said.v !== "ds") return failed("denial", true, said.mem);
+		// Not final: a signature of one reply named it, and another server's reply needn't.
+		if (said.v !== "ds") return { ...failed("denial", true, said.mem), final: false };
 
 		const found = await dnskey(work, how, name);
 		live(work);
@@ -507,6 +508,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	 */
 	async function missing(work, how, name, from, above) {
 		const done = (state) => (state.state === "bogus" ? { ...state, inherited: true } : state);
+		// A record from outside the zone of the server that sent it: nothing that zone says, or doesn't sign, is about it.
+		if (!within(name, from)) return bogus(from, "missing", { final: false });
 		const zone = await stateOf(work, how, from);
 		if (zone.state !== "secure") return done({ ...zone, ttl: zone.until === undefined ? 0 : leftOf(zone.until) });
 		for (let labels = count(from) + 1; within(name, from) && labels <= count(name) - (above ? 1 : 0); labels++) {
@@ -584,11 +587,14 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	async function proven(work, how, list, zone, origin) {
 		const chosen = list.filter((set) => within(set.name, zone) && signedBy(set, zone).length > 0).slice(0, limits.check.proofs);
 		const good = [];
+		// A set left unchecked by a limit says nothing about the zone that signed it.
+		let limited = false;
 		for (const set of chosen) {
 			const out = await proof(work, how, set, zone, origin);
+			limited ||= out.limited === true;
 			if (out.state === "secure") good.push({ name: set.name, type: set.type, records: set.records, labels: out.labels, ttl: out.ttl, signature: out.signature });
 		}
-		return { any: chosen.length > 0, good };
+		return { any: chosen.length > 0, good, limited };
 	}
 
 	/** One question to denial.mjs, its rounds of hashing counted on the zone that denied. */
@@ -626,10 +632,10 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 			return { ...none, ...pick(state), ttl, inherited: true };
 		}
 		const known = { zone, origin: state.origin };
-		const { good } = await proven(work, how, list, zone, found.origin);
+		const { good, limited } = await proven(work, how, list, zone, found.origin);
 		const referral = found.reply.kind === "referral";
 		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.judge(hashes, { zone, name, type, sets: good, referral }));
-		if (out.verdict === "bogus") return { ...none, ...known, state: "bogus", reason: "denial" };
+		if (out.verdict === "bogus") return { ...none, ...known, state: "bogus", reason: "denial", ...(limited && { limited, final: true }) };
 		const rest = { ...known, reason: null, optout: out.optout, sets: out.used, ttl: lowest(out.used), final: false };
 		if (out.verdict === "insecure") return { ...none, ...rest, state: "insecure" };
 		return { ...rest, state: "secure", verdict: out.verdict, cut: out.cut };
@@ -640,8 +646,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		const none = { optout: false, sets: [], final: false };
 		const state = await stateOf(work, how, zone);
 		if (state.state !== "secure") return { ...none, state: state.state, reason: state.reason, final: state.final };
-		const { any, good } = await proven(work, how, proofSets(found.reply), zone, found.origin);
-		const failed = { ...none, state: "bogus", reason: "denial" };
+		const { any, good, limited } = await proven(work, how, proofSets(found.reply), zone, found.origin);
+		const failed = { ...none, state: "bogus", reason: "denial", final: limited };
 		if (!any) return failed;
 		const out = await reckon(work, how, zone, found.origin, (hashes) => denial.wildcard(hashes, { zone, name, labels, sets: good }));
 		if (out.verdict === "bogus") return failed;
