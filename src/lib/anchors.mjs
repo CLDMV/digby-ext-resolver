@@ -114,12 +114,18 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 
 	const kept = () => store.root.get()?.keys ?? null;
 
-	/** Is the root's key set usable now? The one place that says so. */
+	/** Which signatures of a key set are in date now, and when none is, why. The one place that says so. */
+	function dateCheck(signatures) {
+		const now = time.wall();
+		const out = signatures.map((signature) => dated(signature, now));
+		return { now, good: signatures.filter((signature, i) => out[i] === null), reason: out[0] };
+	}
+
+	/** The key set in hand when it is usable now, or null. */
 	function inDate() {
 		const held = kept();
 		if (held === null) return null;
-		const now = time.wall();
-		const good = held.signatures.filter((signature) => dated(signature, now) === null);
+		const { now, good } = dateCheck(held.signatures);
 		if (good.length === 0) return null;
 		const end = Math.max(...good.map((signature) => near(signature.expiration, now)));
 		return { keys: held.keys, signed: held.signed, ttl: good[0].originalTtl, end };
@@ -258,10 +264,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			}
 			// The time first: the dates of the key set are then judged by a clock that may just have moved.
 			if (soa !== null) prove(found.signatures, soa);
-			const now = time.wall();
-			const out = found.signatures.map((signature) => dated(signature, now));
-			if (!out.includes(null)) {
-				reason = out[0];
+			const { good, reason: why } = dateCheck(found.signatures);
+			if (good.length === 0) {
+				reason = why;
 				return null;
 			}
 			return { good: found };
@@ -344,8 +349,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		if (out.lost) {
 			become("lost", "unmatched");
 			waiting.refuse(LOST);
-		} else if (!(last.state === "lost" && out.reason === "unanswered")) {
-			// Silence says nothing against what was seen.
+		} else if (!(last.state === "lost" && (out.reason === "unanswered" || out.reason === "unmatched"))) {
+			// Neither silence nor one address alone says anything against what two have shown.
 			become("none", out.reason);
 		}
 	}
@@ -435,8 +440,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			if (last.state !== "known") return { ...last, anchors };
 			// The set has ended since the round that brought it.
 			const [signature] = kept().signatures;
-			const now = time.wall();
-			const reason = dated(signature, now);
+			const { now, reason } = dateCheck([signature]);
 			return { state: "none", reason, since: reason === "expired" ? near(signature.expiration, now) : null, anchors };
 		}
 	});

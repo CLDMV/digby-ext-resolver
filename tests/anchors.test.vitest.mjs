@@ -130,6 +130,24 @@ describe("a round", () => {
 		expect(after.error?.code, "K5b: at once").toBe("unready");
 	});
 
+	it("stays lost when only one address answers afterwards", async () => {
+		const world = createAnchorWorld();
+		world.zone.keys = [world.signers.c.key];
+		world.zone.signers = [world.signers.c];
+		await world.start();
+		expect(state(world)[0]).toBe("lost");
+		let answered = false;
+		world.zone.answer = (query, { type: asked }) => {
+			if (asked !== type.DNSKEY) return undefined;
+			if (answered) return null;
+			answered = true;
+			return undefined;
+		};
+		await world.clock.run(20_000);
+		expect(answered, "one address answered").toBe(true);
+		expect(state(world), "still lost").toEqual(["lost", "unmatched"]);
+	});
+
 	it("never says lost on the word of one address", async () => {
 		const world = createAnchorWorld();
 		let first = null;
@@ -188,7 +206,7 @@ describe("a round", () => {
 		expect(state(world)).toEqual(["known", null]);
 	});
 
-	it("leaves out a redirected family before counting its tries", async () => {
+	it("finds the keys over IPv6 when IPv4 is redirected", async () => {
 		const hosts = [1, 2, 3, 4, 5].map((i) => ({ host: `ns${i}.example.net.`, addresses: [`203.0.113.${i}`, `2001:db8:1::${i}`] }));
 		const world = createAnchorWorld({ hosts });
 		world.zone.answer = (query, { address }) => (address.includes(":") ? undefined : hijacked(query));

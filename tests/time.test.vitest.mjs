@@ -192,8 +192,6 @@ async function run(seed, seen, { fault = 0 } = {}) {
 	await made.start({ memory });
 
 	const wrong = [];
-	let newest = made.made.time.status().root;
-	let since = made.real();
 	const line = () => {
 		const machine = clock.wall();
 		clock.shift(-machine);
@@ -230,15 +228,12 @@ async function run(seed, seen, { fault = 0 } = {}) {
 		const { root } = made.made.time.status();
 		// What a restart loads may be older than what ran before, never older than what was stored.
 		if (event === "forged" && root !== before) wrong.push(`${seed}/${i} forged: a forged reply moved the newest signature`);
-		if (root !== null && (newest === null || root > newest)) {
-			newest = root;
-			since = made.real();
-		}
 		const now = line();
 		const stored = memory.value?.start ?? 0;
 		if (now < stored - fault) wrong.push(`${seed}/${i} ${event}: the line is behind what was stored`);
 		if (now < last) wrong.push(`${seed}/${i} ${event}: the line went back`);
-		const bound = Math.max(FLOOR, newest === null ? FLOOR : newest + (made.real() - since) + HOUR / 1000);
+		// Every signature the zone made began before the time it was made at, so the line is never ahead of the true time.
+		const bound = Math.max(FLOOR, made.real());
 		if (now > bound) wrong.push(`${seed}/${i} ${event}: the line is ${now - bound} s ahead of the time that passed`);
 		last = now;
 	}
