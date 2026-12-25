@@ -271,7 +271,7 @@ describe("what ends a check", () => {
 		const world = await network();
 		world.redirect(4, "ra");
 		await signs(world);
-		expect(status(world).redirected).toEqual([4]);
+		expect(status(world).redirected, "rule 4: it stays foreign when the other family opens").toEqual([4]);
 		world.root.stop();
 		let from = world.exchange.calls.length;
 		world.root.start();
