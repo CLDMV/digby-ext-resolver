@@ -99,8 +99,8 @@ export const limits = freeze({
 		bytes: { small: 256, large: 384, edge: 64 },
 		key: 2048
 	},
-	// Reading one reply for its chain: its records of answer and authority, and the labels of the names looked up in it.
-	reply: { work: 2048 },
+	// The most records of answer and authority a reply may have to be read. A count.
+	reply: { records: 2048 },
 	// A referral. The most DS, NSEC, NSEC3 and RRSIG records kept with a cut, together.
 	referral: { records: 32 }
 });

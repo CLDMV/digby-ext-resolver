@@ -6,7 +6,7 @@ So far this is the walk itself (`src/lib/iterate.mjs`). Nothing in the resolver 
 
 ## Why most servers see only part of the name
 
-A server near the root doesn't need the whole name to say who is next. It is asked for the next one or two labels only (`net.`, then `example.net.`), as an ordinary address question. The server at the end gets the real name and type.
+A server near the root doesn't need the whole name to say who is next. It is asked for the next one or two labels only (`net.`, then `example.net.`), as an ordinary address question. The server at the end gets the real name and type. So does a server that says a part of the tree above the name has been moved (`DNAME`).
 
 The first four such questions add one label each. Longer names add several at a time, so that no name takes more than ten. Labels that begin with an underscore, as in `_25._tcp.mail.example.net.`, are added together.
 

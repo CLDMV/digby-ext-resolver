@@ -237,11 +237,16 @@ describe("shortened names", () => {
 		}
 	});
 
-	it("takes a DNAME above the name as the result", async () => {
+	it("asks the whole name at once when a shortened one lies below a DNAME, and takes that reply", async () => {
 		const world = createWorld(basic({ example: "a.b DNAME target.example.org." }));
 		const out = await look(world, "d.c.a.b.example.net.", { type: "TXT" });
 		expect(out.value?.reply.message.answers.map((each) => each.type)).toContain(types.DNAME);
-		expect(asked(world).slice(2)).toEqual([`${EXAMPLE} b.example.net. A`, `${EXAMPLE} a.b.example.net. A`, `${EXAMPLE} c.a.b.example.net. A`]);
+		expect(asked(world).slice(2)).toEqual([
+			`${EXAMPLE} b.example.net. A`,
+			`${EXAMPLE} a.b.example.net. A`,
+			`${EXAMPLE} c.a.b.example.net. A`,
+			`${EXAMPLE} d.c.a.b.example.net. TXT`
+		]);
 	});
 
 	it("goes on past a CNAME at a name in between", async () => {

@@ -449,10 +449,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					visit.full = true;
 					continue;
 				}
-				if (!reply.message.answers.some((record) => redirects(record, full) && domain.within(record.name, cut.zone))) {
-					known = domain.count(asked);
-					continue;
-				}
+				// A DNAME above the name moves it. The reply to the whole name has that DNAME too, and only that one is put to `accept`.
+				if (reply.message.answers.some((record) => redirects(record, full) && domain.within(record.name, cut.zone))) visit.full = true;
+				else known = domain.count(asked);
+				continue;
 			}
 			return {
 				reply,
@@ -501,7 +501,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		},
 
 		/**
-		 * The first reply that settles a name: an answer, a CNAME or DNAME on the way, NODATA or NXDOMAIN.
+		 * The first reply that settles a name: an answer, a CNAME or DNAME on the way, NODATA or NXDOMAIN. It is always a reply to the
+		 * whole name, and one that `accept` took.
 		 * @param {object} call from `run`
 		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean }} request
 		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards

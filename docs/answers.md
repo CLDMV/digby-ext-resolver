@@ -15,7 +15,9 @@ So far this is the answering itself (`src/lib/answer.mjs`). The engine doesn't c
 
 A name can be an alias of another (`CNAME`), and a whole branch of the tree can be moved elsewhere (`DNAME`). The resolver follows these until it reaches a name that has what was asked, or doesn't.
 
-A name server is believed only about its own zone. A reply may carry records for other names; those outside the zone of the server that sent it are dropped, and the name is asked about where it belongs. Where a reply contradicts itself, its whole reply is set aside and another server is asked: two different aliases at one name, two different `DNAME`s at one name, or a `CNAME` that doesn't agree with the `DNAME` above it. The same happens to a reply with so many records that reading it would take more work than one reply gets.
+A name server is believed only about its own zone. A reply may carry records for other names; those outside the zone of the server that sent it are dropped, and the name is asked about where it belongs. Where a reply contradicts itself about the name that was asked, it is set aside and another server is asked: two different aliases at that name, two different `DNAME`s above it, or a `CNAME` that doesn't agree with the `DNAME` above it. Where it contradicts itself about a name further down the chain, that name is asked about by itself. A reply with more than 2,048 records is set aside too.
+
+Below a `DNAME` nothing exists. If a reply has records there all the same, they are ignored and the `DNAME` is followed.
 
 A question for the `CNAME` itself, or for all records of a name (`ANY`), is answered from that name alone. Nothing is followed.
 
