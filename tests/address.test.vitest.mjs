@@ -409,4 +409,30 @@ describe("lookups", () => {
 		expect(cut?.value.whole).toBe(false);
 		await settle(world, held);
 	});
+
+	it("doesn't wait for a lookup that runs deeper than its own would", async () => {
+		// d5.net. has a second name server, which is dead: a walk that may look nothing up waits for it in vain.
+		const world = chain(6, "d5.net. NS own.d5.net.\nown.d5.net. A 203.0.113.99\nx.net. NS ns.d5.net.");
+		world.exchange.silent("203.0.113.99");
+		const later = Promise.withResolvers();
+		const run = world.walk.run({ lan: true, address: () => null }, (call) => {
+			const find = (name) => world.walk.find(call, { name, type: types.A });
+			return Promise.allSettled([find("www.d1.net."), later.promise.then(() => find("www.x.net."))]);
+		});
+		// The first walk is four lookups deep by now, at the dead server.
+		await world.clock.run(100);
+		later.resolve();
+		await settle(world, run);
+		expect(asked(world)).toContain("203.0.113.14 www.x.net. A");
+	});
+
+	it("goes on with the servers it has when a lookup ends busy", async () => {
+		const world = createWorld(glueless({ net: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com." }));
+		let seen = 0;
+		world.exchange.udp.answer("203.0.113.66", (query) =>
+			seen++ === 0 ? null : respond(query, { answers: [a("www.example.net.", "203.0.113.80")] })
+		);
+		world.exchange.fail(HOSTS, "limit");
+		expect(answered(await look(world, "www.example.net."))).toEqual(["203.0.113.80"]);
+	});
 });

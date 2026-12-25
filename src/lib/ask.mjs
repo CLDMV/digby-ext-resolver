@@ -215,6 +215,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		}
 
 		call.exchanges++;
+		how.sent = true;
 		call.repeats.set(repeat, repeats + 1);
 		const full = servers.wait(call, server, transport);
 		const time = Math.min(full, left);
@@ -294,6 +295,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		for (;;) {
 			const out = await once(call, question, server, how);
+			if (how.sent) heard.sent = true;
 			const udp = how.transport === "udp";
 
 			if (out.why !== undefined) {
@@ -434,7 +436,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		// A configured server has no zone that could fail.
 		const internet = list.every(onInternet);
 		if (internet && agreed() && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
-			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`, { resting: true });
+			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`, { unsent: true });
 		}
 
 		/** What happened to a server. A reply from it drops the cut's note under `origin`: under none, when a server differs. */
@@ -506,6 +508,12 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			}
 		};
 
+		/** A question that never left, to any server, says nothing about them: its rejection is marked. */
+		const marked = (err) => {
+			if (err instanceof Error && [...seen.values()].every((facts) => !facts.sent)) err.unsent = true;
+			return err;
+		};
+
 		let lowered = false;
 		try {
 			for (;;) {
@@ -534,10 +542,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			// An aborted call is over: it gives its trials back at once.
 			if (err.aborted) servers.failed.release(call);
 			else evidence();
-			throw err;
+			throw marked(err);
 		}
 		evidence();
-		throw rejection(used([...seen.values()].map((facts) => facts.reasons)), `no server of ${zone} gave a usable reply`);
+		throw marked(rejection(used([...seen.values()].map((facts) => facts.reasons)), `no server of ${zone} gave a usable reply`));
 	}
 
 	return Object.freeze({

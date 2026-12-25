@@ -36,6 +36,8 @@ import { isForwarder } from "./servers.mjs";
 /** The failures that say something about the servers asked, not about this call or this host. */
 const NO_ANSWER = ["timeout", "unreachable", "address", "failed"];
 const unanswered = (err) => NO_ANSWER.includes(err?.code) && err.aborted !== true;
+/** What ends a lookup and not the call: no answer, no room for an exchange, or its own steps used up. */
+const passed = (err) => unanswered(err) || err?.code === "busy" || err?.steps === true;
 
 /** Throws once the call is over, so that a step that is just waking up sends and asks nothing more. */
 function alive(state) {
@@ -167,12 +169,15 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		/** A new lookup of one host, for whoever needs it. */
 		function begin(next) {
 			const child = node();
+			child.depth = depth + 1;
 			started++;
 			state.lookups++;
 			state.looking.set(next.host, child);
 			// Before it runs: a lookup that it begins at once must see that this walk waits for it.
 			self.needs.add(child);
-			child.result = lookup(state, half, cut, next, child, depth + 1).finally(() => state.looking.delete(next.host));
+			child.result = lookup(state, half, cut, next, child, child.depth).finally(() => {
+				if (state.looking.get(next.host) === child) state.looking.delete(next.host);
+			});
 			return child;
 		}
 
@@ -207,6 +212,12 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			running.add(job);
 		}
 
+		/** The lookup of a host that runs already. One that runs deeper than our own would has less room, and isn't taken. */
+		const shared = (host) => {
+			const other = state.looking.get(host);
+			return other !== undefined && other.depth <= depth + 1 ? other : undefined;
+		};
+
 		return async function more() {
 			for (;;) {
 				alive(state);
@@ -217,10 +228,10 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				}
 				for (;;) {
 					// Waiting for a lookup that runs already starts none, so no limit counts for it.
-					const at = visit.pending.findIndex((each) => state.looking.has(each.host) || room());
+					const at = visit.pending.findIndex((each) => shared(each.host) !== undefined || room());
 					if (at < 0) break;
 					const [next] = visit.pending.splice(at, 1);
-					const other = state.looking.get(next.host);
+					const other = shared(next.host);
 					// Two cuts that need each other's hosts end here.
 					if (other !== undefined && waitsFor(other, self)) skipped = self.gave = true;
 					else wait(other ?? begin(next), next);
@@ -254,7 +265,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				// No answer says nothing about the host: it may well have this address, so servers may be missing. What the other
 				// family gives isn't kept then, or this one would never be asked for again.
 				self.gave = missed = true;
-				if (!unanswered(err)) throw err;
+				if (!passed(err)) throw err;
 				continue;
 			}
 			const { answers, authorities } = out.reply.message;
@@ -335,7 +346,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 
 		for (let steps = 1; ; steps++) {
 			alive(state);
-			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`);
+			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`, { steps: true });
 			if (visit === null) {
 				visit = open(state, half, cut, start, depth, self);
 				visits.push(visit);
@@ -362,8 +373,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				// A shortened name that fails: the whole name, at the same cut, at once.
 				if (short) {
 					visit.full = true;
-					// One that a resting cut turned away was never sent, so nothing is known about it.
-					visit.failed = err.resting !== true;
+					// One that never left says nothing about the servers.
+					visit.failed = err.unsent !== true;
 					continue;
 				}
 				if (cut.zone === "." && root.status().intercepted) {

@@ -86,6 +86,19 @@ describe("one address under two names", () => {
 	});
 });
 
+describe("a question that never left", () => {
+	it("is marked so, unlike one that was sent", async () => {
+		const world = createWorld();
+		serve(world, S, rcodeReply(rcodes.REFUSED));
+		const call = world.call();
+		const marks = [];
+		// The same question may go to a server three times in a call.
+		for (let i = 0; i < 4; i++) marks.push((await cut(world, call, [S], { short: true })).error?.unsent);
+		expect(asked(world)).toHaveLength(3);
+		expect(marks).toEqual([undefined, undefined, undefined, true]);
+	});
+});
+
 describe("accept", () => {
 	it("goes to the next server when it says false, and notes nothing about server or cut", async () => {
 		const world = createWorld();
