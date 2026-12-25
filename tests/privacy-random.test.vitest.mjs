@@ -1,0 +1,205 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/privacy-random.test.vitest.mjs
+ *	@Date: 2026-12-25T12:00:00-08:00 (1798228800)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T12:00:00-08:00 (1798228800)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview P15: made-up layouts of our zones and the public DNS, a client inside and one outside asking in turn. What must
+ * hold for each is checked on what left and on what came back, as built and with each wall down once (walls.mjs). The layouts come
+ * from a fixed seed, which is printed.
+ */
+
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRandom } from "./helpers/random.mjs";
+import { asked, createSite, got, publicDns, since } from "./helpers/zones.mjs";
+import { RUNS, takeDown } from "./helpers/walls.mjs";
+
+vi.mock("../src/lib/origin.mjs", async (importOriginal) => {
+	const { originWall } = await import("./helpers/walls.mjs");
+	return originWall(await importOriginal());
+});
+
+const SEED = 20261225;
+const LAYOUTS = 200;
+const EACH = 6;
+/** How often each thing a layout has to bring up must come. */
+const LEAST = 20;
+
+const HID = "hid.example.com.";
+const VIS = "vis.hid.example.com.";
+const CORP = "corp.example.net.";
+const LAN = "lan.corp.example.net.";
+
+const pick = (random, list) => list[random.int(list.length)];
+
+function layout(random) {
+	const hiddenBelow = random.int(2) === 0;
+	const hiddenTarget = hiddenBelow && random.int(2) === 0 ? `z.${LAN}` : `nas.${HID}`;
+	return {
+		orgNs: pick(random, ["ours", "public", "both"]),
+		privateInPublic: random.int(2) === 0,
+		corpKind: pick(random, ["stub", "forward"]),
+		corpServers: pick(random, ["public", "private", "both"]),
+		corpHidden: random.int(2) === 0,
+		corpTarget: pick(random, [hiddenTarget, "www.example.org.", null]),
+		orgTarget: pick(random, [hiddenTarget, "www.example.org."]),
+		hiddenBelow,
+		visibleBelow: random.int(2) === 0
+	};
+}
+
+const SERVERS = { public: ["203.0.113.53"], private: ["10.0.20.53"], both: ["203.0.113.53", "10.0.20.53"] };
+
+function build(made) {
+	const zones = [
+		{ name: HID, kind: "hosted", hidden: true, records: ["ns1 A 10.0.10.53", "nas A 10.0.10.20"] },
+		{ name: "example.com.", kind: "hosted", records: [`k8s NS ns1.${CORP}`] },
+		{ name: CORP, kind: made.corpKind, hidden: made.corpHidden, to: SERVERS[made.corpServers] }
+	];
+	if (made.hiddenBelow) zones.push({ name: LAN, kind: "hosted", hidden: true, records: ["z A 10.0.10.30"] });
+	if (made.visibleBelow) zones.push({ name: VIS, kind: "stub", to: ["203.0.113.61"] });
+	const orgNs = [];
+	if (made.orgNs !== "public") orgNs.push(`example.org. NS ns1.${HID}`);
+	if (made.orgNs !== "ours") orgNs.push("example.org. NS ns2.example.org.", "ns2.example.org. A 203.0.113.20");
+	const priv = made.privateInPublic ? "10.0.40.5" : "203.0.113.21";
+	const x = made.corpTarget === null ? "x A 203.0.113.84" : `x CNAME ${made.corpTarget}`;
+	const tree = publicDns({
+		org: orgNs.join("\n"),
+		net: `priv.example.net. NS ns.priv.example.net.\nns.priv.example.net. A ${priv}`,
+		more: {
+			"example.org.": { at: ["10.0.10.53", "203.0.113.20"], zone: `www A 203.0.113.81\ny CNAME ${made.orgTarget}` },
+			"priv.example.net.": { at: "203.0.113.21", zone: "www A 203.0.113.83" },
+			[CORP]: { at: ["203.0.113.53", "10.0.20.53"], zone: `${x}\nns1 A 203.0.113.60` },
+			"k8s.example.com.": { at: "203.0.113.60", zone: "app A 203.0.113.85" },
+			[VIS]: { at: "203.0.113.61", zone: "www A 203.0.113.82" }
+		}
+	});
+	return { zones, tree };
+}
+
+const NAMES = [
+	"www.example.org.",
+	"y.example.org.",
+	"www.priv.example.net.",
+	`x.${CORP}`,
+	"app.k8s.example.com.",
+	`nas.${HID}`,
+	`z.${LAN}`,
+	`www.${VIS}`
+];
+
+const below = (name, zone) => name === zone || name.endsWith(`.${zone}`);
+/** Is the name one of a zone of ours that is hidden outside? */
+const unseen = (made, name) =>
+	(below(name, HID) && !(made.visibleBelow && below(name, VIS))) ||
+	(made.hiddenBelow && below(name, LAN)) ||
+	(made.corpHidden && below(name, CORP));
+/** Is it a name at or below any zone of ours? */
+const ours = (made, name) => [HID, "example.com.", CORP].some((zone) => below(name, zone)) && name !== "";
+const PUBLIC_DNS = /^198\.51\.100\./;
+
+/**
+ * One layout: the two clients in turn. Gives what broke, as lines.
+ * @param {boolean} [faulty] the engine says of no name that it is hidden: the fault the rows must find
+ */
+async function trial(made, questions, faulty = false) {
+	const site = createSite(build(made));
+	const alone = createSite(build(made));
+	const broken = [];
+	const options = (each, client) =>
+		faulty && client === "outside"
+			? { client, address: (host, from) => (from?.kind === "hidden" ? null : each.engine.address(false, host, from)) }
+			: { client };
+	const run = async (each, name, client) => {
+		if (each.engine.route(client === "inside", name) === "engine") return null;
+		return each.question(name, options(each, client));
+	};
+	const outcome = (out) => (out === null ? "engine" : JSON.stringify([got(out), out.value?.next ?? null].flat().sort()));
+
+	for (const [inside, outside] of questions) {
+		await run(site, inside, "inside");
+		const before = asked(site).length;
+		const out = await run(site, outside, "outside");
+		const sent = since(site, before);
+		for (const line of sent) {
+			const [to, name] = line.split(" ");
+			if (unseen(made, name)) broken.push(`${outside}: asked for a hidden name: ${line}`);
+			if (to.startsWith("10.0.10.")) broken.push(`${outside}: asked a server of a hidden zone: ${line}`);
+			if (to.startsWith("10.0.20.") && made.corpServers === "both") broken.push(`${outside}: asked the private server of a mixed route: ${line}`);
+		}
+		// A target that `stop` ends at is the engine's to answer, so `next` may name any zone; records of a hidden one may not come.
+		for (const record of out?.value?.answers ?? []) {
+			if (record.data.address?.startsWith("10.0.10.") || unseen(made, record.name.toLowerCase())) {
+				broken.push(`${outside}: gave out ${record.name}`);
+			}
+		}
+		// What the outside gets doesn't depend on what was asked inside.
+		const same = await run(alone, outside, "outside");
+		if (outcome(out) !== outcome(same)) broken.push(`${outside}: ${outcome(out)} after the inside, ${outcome(same)} alone`);
+	}
+	for (const line of asked(site)) {
+		const [to, name] = line.split(" ");
+		if (PUBLIC_DNS.test(to) && ours(made, name)) broken.push(`a public server was asked for a name of ours: ${line}`);
+		if (to.startsWith("10.0.40.")) broken.push(`a private address from the public DNS was asked: ${line}`);
+	}
+	return broken;
+}
+
+/** The layouts of a seed, each with its questions. */
+function* layouts(count) {
+	const random = createRandom({ seed: SEED });
+	for (let i = 0; i < count; i++) {
+		const made = layout(random);
+		yield { made, questions: Array.from({ length: EACH }, () => [pick(random, NAMES), pick(random, NAMES)]) };
+	}
+}
+
+afterAll(() => takeDown(null));
+
+describe.each(RUNS)("P15, %s", (_, wall) => {
+	beforeEach(() => takeDown(wall));
+
+	it(`holds over ${LAYOUTS} layouts`, async () => {
+		const seen = { ours: 0, privateInPublic: 0, mixed: 0, cnameHidden: 0, visibleBelow: 0, hiddenBelow: 0 };
+		const distinct = new Set();
+		const broken = [];
+		for (const { made, questions } of layouts(LAYOUTS)) {
+			distinct.add(JSON.stringify([made, questions]));
+			const names = new Set(questions.flat());
+			if (made.orgNs !== "public" && names.has("www.example.org.")) seen.ours++;
+			if (made.privateInPublic && names.has("www.priv.example.net.")) seen.privateInPublic++;
+			if (made.corpServers === "both" && names.has(`x.${CORP}`)) seen.mixed++;
+			if (names.has("y.example.org.") && made.orgTarget !== "www.example.org.") seen.cnameHidden++;
+			if (made.visibleBelow && names.has(`www.${VIS}`)) seen.visibleBelow++;
+			if (made.hiddenBelow && names.has(`z.${LAN}`)) seen.hiddenBelow++;
+			broken.push(...(await trial(made, questions)));
+			if (broken.length > 0) break;
+		}
+		console.log(`P15 seed ${SEED}: ${distinct.size} distinct layouts, ${JSON.stringify(seen)}`);
+		expect(broken).toEqual([]);
+		expect(distinct.size).toBe(LAYOUTS);
+		for (const [what, times] of Object.entries(seen)) expect(times, what).toBeGreaterThanOrEqual(LEAST);
+	}, 600_000);
+});
+
+describe("P15 finds a fault", () => {
+	it("when the engine says of no name that it is hidden", async () => {
+		takeDown(null);
+		let broken = [];
+		for (const { made, questions } of layouts(LAYOUTS)) {
+			broken = await trial(made, questions, true);
+			if (broken.length > 0) break;
+		}
+		expect(broken.length).toBeGreaterThan(0);
+	}, 600_000);
+});

@@ -102,5 +102,7 @@ export const limits = freeze({
 	// The most records of answer and authority a reply may have to be read. A count.
 	reply: { records: 2048 },
 	// A referral. The most DS, NSEC, NSEC3 and RRSIG records kept with a cut, together.
-	referral: { records: 32 }
+	referral: { records: 32 },
+	// Names that `hidden` stopped, listed in the status. A count.
+	hidden: { list: 20 }
 });

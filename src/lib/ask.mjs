@@ -17,7 +17,7 @@
  * @fileoverview One question to one server, and one question to the servers of one cut. The only file that sends.
  *
  * Nothing leaves without `may`, which is asked right before every single exchange with the question that then goes out. There is
- * no second way to the network in here.
+ * no second way to the network in here. Its `"loop"` says that the server is Digby itself.
  */
 
 import { wire } from "./codec.mjs";
@@ -138,7 +138,7 @@ function classify(message, question, zone, server) {
 
 /**
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
- *   server: only `true` is yes. None of the three may be left out.
+ *   server: only `true` is yes, `"loop"` that the server is ourselves. None of the three may be left out.
  */
 export function createAsk({ exchange, clock, random, servers, may }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
@@ -201,17 +201,17 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 
 		const release = servers.place(server);
 		if (release === null) return { why: "limit", mismatched: 0, caseSeen: false };
-		let allowed = false;
+		let verdict = false;
 		try {
 			const name = how.lower ? question.name.toLowerCase() : question.name;
-			allowed = may({ name, type: question.type }, server, call) === true;
+			verdict = may({ name, type: question.type }, server, call);
 		} catch {
-			allowed = false;
+			verdict = false;
 		}
-		if (!allowed || call.signal?.aborted) {
+		if (verdict !== true || call.signal?.aborted) {
 			release();
 			if (call.signal?.aborted) throw aborted();
-			return { why: "may", mismatched: 0, caseSeen: false };
+			return { why: verdict === "loop" ? "loop" : "may", mismatched: 0, caseSeen: false };
 		}
 
 		call.exchanges++;
@@ -407,7 +407,10 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		if (reasons.some((set) => only(set, "limit"))) return "busy";
 		if (reasons.some((set) => set.has("timeout") || set.has("clipped") || set.has("tcp"))) return "timeout";
 		if (reasons.every((set) => only(set, "unreachable"))) return "unreachable";
-		if (reasons.every((set) => only(set, "may"))) return "address";
+		// No server may be asked. Where one of them is Digby itself, that is the reason told.
+		if (reasons.every((set) => set.size > 0 && [...set].every((why) => why === "may" || why === "loop"))) {
+			return reasons.some((set) => set.has("loop")) ? "loop" : "address";
+		}
 		return "failed";
 	}
 
