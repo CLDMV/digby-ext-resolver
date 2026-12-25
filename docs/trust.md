@@ -34,6 +34,8 @@ With checking **on**, every record handed out has been checked: each CNAME and D
 
 A reply that doesn't hold is asked for once more, from another server or, where there is only one, over TCP. If that doesn't hold either, the client gets the error "bogus" with the zone and the reason of the first reply. The times to live are never longer than what the signature allows. Where the proof and the server's reply code disagree about whether a name exists, the proof decides.
 
+A client outside is not given records whose owner is a name hidden from it. Where such a record was part of a proof that a name or type doesn't exist, the answer is still marked authenticated, since Digby has checked the whole proof and what is sent is genuine. A client that validates for itself can't complete such a proof.
+
 With **permissive**, what would be refused is handed out as the first reply had it, not marked authenticated. So is a reply whose check couldn't be finished (a limit, or no reply to a question about keys). With **off**, nothing is checked. A client that sets "checking disabled" gets its answer unchecked in every mode.
 
 A CNAME a server sends beside its DNAME is neither checked nor handed out: the DNAME is what is checked, and the CNAME it gives is made here, without a signature of its own.
