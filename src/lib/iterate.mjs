@@ -157,23 +157,23 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 	function further(state, half, cut, visit, depth, self) {
 		const running = new Set();
 		const found = [];
-		// What the call has spent on this cut, however often it comes to it.
+		// The hosts of this cut that the call has looked up, however often it comes to it. One of them may be looked up again.
 		const key = JSON.stringify([cut.origin, wire().domain.key(cut.zone)]);
-		const tally = state.cuts.get(key) ?? { started: 0, why: null };
+		const tally = state.cuts.get(key) ?? { hosts: new Set(), why: null };
 		state.cuts.set(key, tally);
 		let skipped = false;
 		let broken = null;
-		const room = () =>
+		const room = (host) =>
 			depth < limits.lookup.depth &&
 			running.size < limits.lookup.together &&
-			tally.started < limits.lookup.cut &&
+			(tally.hosts.has(host) || tally.hosts.size < limits.lookup.cut) &&
 			state.lookups < limits.lookup.call;
 
 		/** A new lookup of one host, for whoever needs it. */
 		function begin(next) {
 			const child = node();
 			child.depth = depth + 1;
-			tally.started++;
+			tally.hosts.add(next.host);
 			state.lookups++;
 			state.looking.set(next.host, child);
 			// Before it runs: a lookup that it begins at once must see that this walk waits for it.
@@ -232,7 +232,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				}
 				for (;;) {
 					// Waiting for a lookup that runs already starts none, so no limit counts for it.
-					const at = visit.pending.findIndex((each) => shared(each.host) !== undefined || room());
+					const at = visit.pending.findIndex((each) => shared(each.host) !== undefined || room(each.host));
 					if (at < 0) break;
 					const [next] = visit.pending.splice(at, 1);
 					const other = shared(next.host);

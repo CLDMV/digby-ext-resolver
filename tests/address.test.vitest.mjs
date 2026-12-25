@@ -461,4 +461,19 @@ describe("lookups", () => {
 		});
 		expect(looked(world).size).toBe(4);
 	});
+
+	it("W7: looks a host of a cut up again when its address couldn't be kept", async () => {
+		const net = "example.net. NS ha.example.com.\nexample.net. NS hb.example.com.";
+		const world = createWorld(glueless({ hosts: `ha A ${EXAMPLE}\nhb A ${EXAMPLE}`, net }));
+		// What a server says that `address` gave is kept nowhere, so every visit of the cut looks its hosts up anew.
+		const address = (host) => (host === "ns1.example.com." ? { addresses: [HOSTS] } : null);
+		const codes = await world.walk.run({ lan: true, address }, async (call) => {
+			const out = [];
+			for (const name of ["www.example.net.", "ftp.example.net.", "mail.example.net."]) {
+				out.push(await world.walk.find(call, { name, type: types.A }).then(() => "answer", (error) => error.code));
+			}
+			return out;
+		});
+		expect(codes).toEqual(["answer", "answer", "answer"]);
+	});
 });
