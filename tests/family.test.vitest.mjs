@@ -5,7 +5,7 @@
 
 import { getEventListeners } from "node:events";
 import { describe, expect, it } from "vitest";
-import { decode, types } from "./helpers/asking.mjs";
+import { decode, record, types } from "./helpers/asking.mjs";
 import { packet, rootServer, watch } from "./helpers/root.mjs";
 import {
 	COM,
@@ -193,6 +193,37 @@ describe("a check holds the family", () => {
 		expect(lines(world).slice(6)).toEqual([`${EXAMPLE_ORG[1]} ${WWW} A`]);
 	});
 
+	it("rule 3: two signs while a check of rule 8 runs: that check decides, and no second one starts beside it", async () => {
+		const world = await network();
+		world.real.udp.answer(COM[0], (query) => packet(query, { aa: false, ra: true }));
+		world.router(NAME);
+		const check = hold(world.real, ROOT4);
+		ask(world, COM[0], { name: "www.example.com.", cut: "com." });
+		await world.clock.run(0);
+		await signs(world);
+		const waits = ask(world, EXAMPLE_COM, { name: "www.example.com.", cut: "example.com." });
+		await world.clock.run(0);
+		expect([of(world, 4).filter((line) => line === "R4 . NS").length, waits.done], "rule 3: one check, and it holds").toEqual([2, false]);
+		check.release();
+		await world.clock.run(0);
+		expect(waits.value?.reply, "rule 3: it lets them go").toBeDefined();
+		expect([world.root.family.shut(4), status(world).redirected]).toEqual([false, []]);
+	});
+
+	it("rule 3: the root's names without an address shut no family that was open, and open none", async () => {
+		const world = await network();
+		const bare = (query) => packet(query, { answers: [record(".", types.NS, { target: "a.root-servers.net." })] });
+		for (const address of ROOT4) world.real.udp.answer(address, bare);
+		world.real.udp.answer(COM[0], (query) => packet(query, { aa: false, ra: true }));
+		ask(world, COM[0], { name: "www.example.com.", cut: "com." });
+		await world.clock.run(0);
+		expect(status(world).redirected, "rule 3: nobody else answered").toEqual([]);
+		expect(world.root.family.shut(4)).toBe(false);
+		world.router(NAME);
+		await signs(world);
+		expect([world.root.family.shut(4), status(world).redirected], "rule 3: without a set it isn't open").toEqual([true, []]);
+	});
+
 	it("rule 1: an old sign and a new one lead to a check, not to the state, and a root never started sets no timer", async () => {
 		const world = createNetwork({ start: false });
 		world.router(NAME);
@@ -267,6 +298,23 @@ describe("what ends a check", () => {
 		expect(world.root.family.shut(4), "rule 9: `start` checked it at once").toBe(false);
 	});
 
+	it("rule 4: `stop` while held, and redirected after `start`: the other family is held and checked too", async () => {
+		const world = await network();
+		world.router(NAME);
+		const check = hold(world.real, ROOT4);
+		await signs(world);
+		world.root.stop();
+		check.release();
+		world.redirect(4, "ra");
+		const from = world.exchange.calls.length;
+		world.root.start();
+		await world.clock.run(0);
+		expect(status(world).redirected).toEqual([4]);
+		// One of IPv6's three is the round's.
+		expect(listed(world, from), "rule 4: a check of IPv6").toEqual([...times(2, "R4 . NS"), ...times(3, "R6 . NS")].sort());
+		expect(world.root.family.shut(6)).toBe(false);
+	});
+
 	it("rule 9: `stop` and `start` with a redirected family check it again at once", async () => {
 		const world = await network();
 		world.redirect(4, "ra");
@@ -326,8 +374,12 @@ describe("a top-level domain's server", () => {
 		const out = ask(world, COM[0], { name: "www.example.com.", cut: "com." });
 		await world.clock.run(0);
 		expect(out.value?.next).toBe("lame");
-		expect(status(world), "rule 8: IPv4 is checked, and IPv6 isn't held").toMatchObject({ intercepted: false, redirected: [4] });
-		expect(lines(world, from)).toEqual([`${COM[0]} www.example.com. A`, "R4 . NS", "R4 . NS"]);
+		expect(status(world), "rule 8: IPv4 is checked, not what a round asks").toMatchObject({ intercepted: false, redirected: [4] });
+		expect(lines(world, from), "rule 4: and then IPv6").toEqual([
+			`${COM[0]} www.example.com. A`,
+			...times(2, "R4 . NS"),
+			...times(2, "R6 . NS")
+		]);
 	});
 
 	it("rule 8: one lame server in a good network: a check a minute at most, and nobody waits", async () => {

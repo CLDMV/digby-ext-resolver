@@ -99,6 +99,31 @@ describe("one family is redirected", () => {
 		).toEqual([]);
 	});
 
+	it("rule 13: a family shut while a lookup runs: the name server's other address is looked up then, and answers", async () => {
+		// The referral has only the A record of the name server. Its AAAA record stands in a zone of its own.
+		const servers = "servers.org. NS b.servers.org.\nb.servers.org. A 203.0.113.40\nb.servers.org. AAAA 2001:db8:1::40";
+		const zones = {
+			...ZONES,
+			"org.": { at: ORG, zone: `example.org. NS a.servers.org.\na.servers.org. A ${EXAMPLE_ORG[0]}\n${servers}` },
+			"servers.org.": { at: ["203.0.113.40", "2001:db8:1::40"], zone: `a A ${EXAMPLE_ORG[0]}\na AAAA ${EXAMPLE_ORG[1]}` }
+		};
+		const world = await network({ zones });
+		// The question has to be put once more, over TCP, and by then the family is shut.
+		world.real.udp.answer(EXAMPLE_ORG[0], (query) => packet(query, { tc: true }));
+		const slow = world.real.hold(EXAMPLE_ORG[0]);
+		const lookup = world.find("www.example.org.");
+		await world.clock.run(0);
+		expect(lines(world).at(-1)).toBe(`${EXAMPLE_ORG[0]} www.example.org. A`);
+		world.redirect(4, "ra");
+		await look(world, "www.example.com.");
+		expect(status(world).redirected).toEqual([4]);
+		const from = world.exchange.calls.length;
+		slow.release();
+		await done(world, lookup);
+		expect(answered(lookup), "rule 13: answered over IPv6").toEqual(["203.0.113.85"]);
+		expect(of(world, 4, from), "rule 13: nothing over IPv4").toEqual([]);
+	});
+
 	it("rule 5: `. NS` dropped over IPv4 and names answered there: IPv4 is silent and stays shut", async () => {
 		const world = await network();
 		world.redirect(4, "ra", { drop: true });

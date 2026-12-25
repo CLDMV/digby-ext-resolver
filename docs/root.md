@@ -15,7 +15,7 @@ The package carries the 13 root server names with their 26 addresses, copied fro
 
 ## "This network redirects DNS questions"
 
-Some networks send DNS questions to a resolver of their own, wherever they were addressed. The replies look like answers from the root, but come from somebody else. The resolver notices two signs in a reply from a root address: it offers recursion without being the authority, or it carries data the root doesn't have, such as an address for a name in somebody's house.
+Some networks send DNS questions to a resolver of their own, wherever they were addressed. The replies look like answers from the root, but come from somebody else. The resolver notices three signs in a reply from a root address: it offers recursion without being the authority, it carries data the root doesn't have, such as an address for a name in somebody's house, or it answers the question for the root's own name servers with authority and names none.
 
 This is judged for IPv4 and for IPv6 separately, since a network often redirects only one of them.
 
@@ -31,7 +31,7 @@ Names that go to servers of your own are not affected by any of this.
 
 The fix is on the network: turn off the router's or the provider's DNS redirection.
 
-A router that answers "no such name" in place of the root, without either sign, is not noticed this way.
+A router that answers "no such name" in place of the root, without any of these signs, is not noticed this way.
 
 ## For the code that calls this
 

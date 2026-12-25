@@ -70,13 +70,16 @@ function isProof(record, types) {
 	return record.type === types.RRSIG && (record.data.typeCovered === types.DS || record.data.typeCovered === types.NSEC);
 }
 
+/** Is this one of the root's own name server records? */
+const isRootServer = (record, types) => record.type === types.NS && wire().domain.key(record.name) === "";
+
 /**
  * Is this reply really the root's? For a cut of a top-level domain only the first sign counts.
- * @param {{ name: string, cut: string, rcode: number, aa: boolean, ra: boolean, message: object }} reply what was asked, the zone
- *   whose server was asked, and what came back
+ * @param {{ name: string, type?: number, cut: string, rcode: number, aa: boolean, ra: boolean, message: object }} reply what was
+ *   asked, the zone whose server was asked, and what came back
  * @returns {"yes"|"no"|"useless"} "no": a resolver in between answered. "useless": says nothing about the root's servers
  */
-export function genuine({ name, cut, rcode, aa, ra, message }) {
+export function genuine({ name, type, cut, rcode, aa, ra, message }) {
 	const { key, within } = wire().domain;
 	const rcodes = wire().constants.rcode();
 	const types = wire().constants.type();
@@ -85,17 +88,24 @@ export function genuine({ name, cut, rcode, aa, ra, message }) {
 	// The root has data of its own only for itself, arpa and its servers' names.
 	const foreign = key(cut) === "" && aa && key(name) !== "" && !within(name, "arpa.") && !within(name, "root-servers.net.");
 	if (foreign && message.answers.some((record) => !isProof(record, types))) return "no";
+	// The root always has name servers of its own to name. A reply that was cut short may just not carry them.
+	if (key(cut) === "" && key(name) === "" && type === types.NS && aa && !message.flags.tc) {
+		if (rcode === rcodes.NXDOMAIN) return "no";
+		if (rcode === rcodes.NOERROR && !message.answers.some((record) => isRootServer(record, types))) return "no";
+	}
 	if (rcode !== rcodes.NOERROR && rcode !== rcodes.NXDOMAIN) return "useless";
 	if (!aa && key(name) === "") return "useless";
 	return "yes";
 }
 
-/** Is this reply, to a question about the root itself, the root's? */
-const fromRoot = ({ rcode, aa, ra, message }) => genuine({ name: ".", cut: ".", rcode, aa, ra, message }) === "yes";
+/** Is this reply, to `. NS`, the root's? */
+const fromRoot = ({ rcode, aa, ra, message }) =>
+	genuine({ name: ".", type: wire().constants.type().NS, cut: ".", rcode, aa, ra, message }) === "yes";
 
 /**
  * The root's set from a priming reply, or null when the reply isn't good: the root's own NOERROR with the authority's flag, at
- * least one NS at the root and the address of at least one of them.
+ * least one NS at the root and the address of at least one of them. null doesn't mean that somebody else answered: that is
+ * `genuine`'s to say.
  * @returns {{ cut: object, ttl: number } | null} `ttl` is the NS set's, in seconds
  */
 function rootSet(reply) {
@@ -107,7 +117,7 @@ function rootSet(reply) {
 	const hosts = new Map();
 	let ttl = Infinity;
 	for (const record of message.answers) {
-		if (record.type !== types.NS || key(record.name) !== "") continue;
+		if (!isRootServer(record, types)) continue;
 		const host = canonical(record.data.target);
 		hosts.set(key(host), host);
 		ttl = Math.min(ttl, record.ttl);
@@ -269,11 +279,10 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 	/**
 	 * Does the root answer at these addresses? `together` of them are asked at once, then the next. It ends with the first set the
 	 * root's reply makes, with foreign replies from `prime.signs` addresses, or with no address left to ask. A reply is foreign when
-	 * the hook dropped it, or when it speaks with authority and yet gives no set: the root always has one.
+	 * the hook dropped it (`genuine`). One that is the root's and gives no set settles nothing.
 	 * @returns {Promise<"open"|"foreign"|"silent">}
 	 */
 	async function reaches(call, addresses, together) {
-		const { NOERROR, NXDOMAIN } = wire().constants.rcode();
 		const foreign = new Set();
 		let thrown = false;
 		for (let at = 0; at < addresses.length && !thrown; at += together) {
@@ -285,8 +294,7 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 					askRoot(call, address)
 						.then(({ reply, next }) => {
 							if (reply !== undefined && rootSet(reply) !== null) return resolve("open");
-							const other = reply === undefined ? next === "foreign" : reply.aa && (reply.rcode === NOERROR || reply.rcode === NXDOMAIN);
-							if (other) foreign.add(address);
+							if (next === "foreign") foreign.add(address);
 							if (foreign.size >= prime.signs) resolve("foreign");
 						})
 						.catch(() => {
@@ -421,13 +429,14 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		family.check = null;
 		family.ended = clock.now();
 		if (verdict === "open") return open(family.number);
-		const waited = family.state === "held";
+		const before = family.state;
 		// Silence changes nothing about a family that was open or shut.
 		if (verdict === "foreign") become(family, "foreign");
-		else if (waited) become(family, "silent");
+		else if (before === "held") become(family, "silent");
 		else plan();
-		// A network that redirects one family may redirect the other: it has shown nothing until its own check.
-		if (waited) for (const other of families.values()) if (other.state === "open") hold(other);
+		// A network that redirects one family may redirect the other: it has shown nothing until its own check. That holds however this
+		// one came to be shut: held, found by a check nobody waited for, or silent since a `stop` and only now seen to be redirected.
+		if (family.state !== before) for (const other of families.values()) if (other.state === "open") hold(other);
 	}
 
 	/** A good set ends everything that went wrong before it, and goes to whoever waited. */
@@ -591,8 +600,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		 * of one family start its check. An isolated call drops the reply and changes nothing.
 		 * @returns {boolean} false: drop the reply
 		 */
-		notice({ server, name, cut, rcode, aa, ra, message }, call) {
-			const verdict = genuine({ name, cut, rcode, aa, ra, message });
+		notice({ server, name, type, cut, rcode, aa, ra, message }, call) {
+			const verdict = genuine({ name, type, cut, rcode, aa, ra, message });
 			const key = wire().domain.key(cut);
 			if (key === "" && isRoot(server.address)) {
 				const address = server.address.toLowerCase();
