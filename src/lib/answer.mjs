@@ -414,8 +414,9 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			if (type === types.ANY && found.length > limits.check.set) throw rejection("limit", "too many types to check");
 			const part = { end: [], proofs: [], checks: [] };
 			for (const set of found) {
-				// Signatures aren't signed: there is nothing to check.
+				// Signatures aren't signed: there is nothing to check. Under ANY one that covers nothing here is left out.
 				if (set.type === types.RRSIG) {
+					if (type !== types.RRSIG) continue;
 					part.end.push(...set.records);
 					part.checks.push(UNCHECKED);
 					continue;
