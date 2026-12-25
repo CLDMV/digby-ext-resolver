@@ -33,6 +33,7 @@ import {
 	createRootWorld,
 	cutOf,
 	gaps,
+	packet,
 	primingReply,
 	questions,
 	refuseAll,
@@ -172,6 +173,7 @@ describe("priming", () => {
 	});
 
 	it("rule 3: goes on after a reply without AA", async () => {
+		// `ask.mjs` drops such a reply itself (lame), so this row is about the round going on; `genuine` has its own rows.
 		const world = await second((query) => primingReply(query, { aa: false, hosts: HOSTS.slice(0, 1) }));
 		expect(world.root.cut(), "rule 3: a reply without AA isn't taken").toEqual(cutOf(HOSTS));
 	});
@@ -393,6 +395,7 @@ describe("probing a family", () => {
 	});
 
 	it("rule 11: gives false after two addresses without a genuine reply", async () => {
+		// `ask.mjs` ends a SERVFAIL itself (rcode), so this row is about the count of addresses; `genuine` has its own rows.
 		const world = createRootWorld();
 		serveAll(world, HINTED, (query) => primingReply(query, { rcode: 2 }));
 		const probe = watch(world.root.probe(4));
@@ -420,6 +423,34 @@ describe("probing a family", () => {
 });
 
 describe("stopping", () => {
+	it("rule 12: a round that was stopped changes nothing about the one begun after it", async () => {
+		const tld = { address: "203.0.113.200", port: 53, origin: "public", route: null };
+		const world = await primed({}, (query) => primingReply(query, { ttl: 3_600 }));
+		silenceAll(world, [...HINTED, ...addressesOf(HOSTS)]);
+		serveAll(world, [tld.address], (query) => packet(query, { aa: false, ra: true }));
+		// The renewal's round is waiting for its reply.
+		await world.clock.run(2_700_000);
+		const ended = world.count.end;
+		world.root.stop();
+		world.root.start();
+		await world.clock.run(0);
+		// The new round is running: a sign from a top-level domain's server starts no second one beside it.
+		const from = world.exchange.calls.length;
+		const at = world.clock.now();
+		watch(world.ask.one(world.call(), { name: "nas.lan.example.com.", type: types.A, server: tld, cut: "com." }));
+		await world.clock.run(0);
+		const beside = world.exchange.calls.slice(from).filter((call) => call.at === at && call.to.address !== tld.address);
+		expect(beside.length, "rule 12: no second round beside the running one").toBe(0);
+		// The stopped round and the new one have ended.
+		for (let i = 0; i < 100 && world.count.end < ended + 2; i++) await world.clock.run(100);
+		expect(world.count.end).toBe(ended + 2);
+		const sent = world.exchange.calls.length;
+		await world.clock.run(59_000);
+		expect(world.exchange.calls.length).toBe(sent);
+		await world.clock.run(1_100);
+		expect(world.exchange.calls.length > sent, "rule 12: the next try a minute after the new round failed").toBe(true);
+	});
+
 	it("rule 12: ends the running round and the probe, and leaves no timer and nothing running", async () => {
 		const world = createRootWorld();
 		silenceAll(world, HINTED);
