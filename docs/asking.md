@@ -59,7 +59,7 @@ Such a server is never put aside for refusing or failing, and its zone never fai
 
 ## What is remembered
 
-Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. What the checks of your own servers showed is held apart, for both sides together, and goes after a day without use. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
+Response times, silences and the notes above are kept in the resolver's memory (see `memory.md`), separately for clients inside and outside and for each source. A server's record is dropped 15 minutes after it was last used, so a note about it can be gone sooner than the hour. What the checks of your own servers showed is held apart, for both sides together. What went unused for a day is dropped when another of your servers is first checked. When a server's address was learnt through your own servers in a way that does not belong to one route, nothing about it is kept. A restart empties it all.
 
 A lookup that may leave no trace reads this and changes nothing.
 
