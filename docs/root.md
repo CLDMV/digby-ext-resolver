@@ -28,6 +28,6 @@ A router that answers "no such name" in place of the root, without either sign, 
 
 ## For the code that calls this
 
-`createRoot({ ask, clock, random, store, hints, ipv6 })` needs `createServers({ probe: (family) => root.probe(family) })` and `createAsk({ notice: (info, call) => root.notice(info, call) })`. `start()` asks at once and then by the clock, `stop()` ends what runs and keeps the list. After a `stop`, whoever starts it again also has to call `servers.families.addresses(…)`, since the probes answered "no" meanwhile. `ready({ deadline, signal })` gives the list or rejects with code `unready`, `cut()` gives it or `null`, `status()` gives `{ ready, intercepted, since }`.
+`createRoot({ ask, clock, random, store, hints, ipv6 })` needs `createServers({ probe: (family) => root.probe(family) })` and `createAsk({ notice: (info, call) => root.notice(info, call) })`. `start()` asks at once and then by the clock, `stop()` ends what runs and keeps the list. After a `stop`, whoever starts it again also has to call `servers.families.addresses(…)`, since the probes answered "no" meanwhile. That call has to come later than the `stop`, not in the same run of code: a probe that was stopped has to have ended first, or no new one is sent for its address family. `ready({ deadline, signal })` gives the list or rejects with code `unready`, `cut()` gives it or `null`, `status()` gives `{ ready, intercepted, since }`.
 
 The list is kept in the store's root entry beside whatever else is there, so it is one for clients inside and outside.

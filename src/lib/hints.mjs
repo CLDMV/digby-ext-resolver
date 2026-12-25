@@ -307,7 +307,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 
 	return Object.freeze({
 		/** Primes at once, then by the clock. A second start does nothing. Whoever starts it again after `stop` (R17) also has to
-		 * call `servers.families.addresses(…)`, since the probes said `false` meanwhile. */
+		 * call `servers.families.addresses(…)`, since the probes said `false` meanwhile, and not in the same tick as the `stop`: a
+		 * probe that was stopped has to have ended, or no new one is sent for its family. */
 		start() {
 			if (started) return;
 			started = true;
