@@ -61,17 +61,20 @@ export const limits = freeze({
 	},
 	// How long something is kept. Seconds, like a TTL.
 	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
-	// Priming the root. Milliseconds: `empty` between rounds while there is no set; `pause` after a failed round with one, and
-	// `pause.first` is also the minute between rounds while the network is intercepted and between rounds started by a reply.
-	// `renew` is a percentage of the NS TTL, which counts as at least `life.least` and at most `life.most` seconds. Counts: `probes`
-	// addresses of one family a probe asks, `signs` addresses with a sign that make a network an intercepting one.
+	// Priming the root. Milliseconds: `empty` between rounds while there is no set, and between checks of a shut family while no
+	// family is seen to be redirected; `pause` after a failed round with a set, and `pause.first` is also the minute between checks of
+	// a shut family and between checks started by a reply of a top-level domain's server; `check` is the time of one check of a
+	// family. `renew` is a percentage of the NS TTL, which counts as at least `life.least` and at most `life.most` seconds. Counts:
+	// `probes` addresses of one family a probe asks; `signs` addresses with a sign that start the check of a family, also the number
+	// of addresses a check asks at once, and of foreign replies that shut a family or take it out of one question.
 	prime: {
 		empty: 5_000,
 		pause: { first: 60_000, most: 3_600_000 },
 		renew: 75,
 		life: { least: 3_600, most: 604_800 },
 		probes: 2,
-		signs: 2
+		signs: 2,
+		check: 2_000
 	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },

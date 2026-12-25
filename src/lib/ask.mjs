@@ -24,7 +24,7 @@ import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { delegation, referral } from "./referral.mjs";
-import { idOf, isForwarder, onInternet } from "./servers.mjs";
+import { familyOf, idOf, isForwarder, onInternet } from "./servers.mjs";
 
 const HEADER = 12;
 const isLetter = (octet) => (octet | 0x20) >= 0x61 && (octet | 0x20) <= 0x7a;
@@ -34,8 +34,6 @@ const evidential = (type) => type === wire().constants.type().A || type === wire
 /** Does silence count, against a server or a cut? Not for a configured one, and never for a shortened name. */
 const silenceCounts = (internet, short, type) => internet && !short && evidential(type);
 
-/** A call without IPv6 asks no server that only has such an address. */
-export const barred = (call, server) => call.ipv6 === "off" && server.address.includes(":");
 /** Are the letters of a question to this server mixed? `notes` is what has been noted about it. */
 const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mix;
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
@@ -143,8 +141,12 @@ function classify(message, question, zone, server) {
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
  *   server: only `true` is yes. None of the three may be left out. `notice(info, call)`, optional, hears every reply of a server of
  *   the internet before anything is noted from what it says: `false` or a throw drops the reply.
+ *
+ * `gate`, optional, is `{ shut(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the internet of a shut
+ * family, and `settled` resolves when no check holds the family any more. Without it no family is ever shut. The root's own question
+ * (a call begun with `through`) is neither held nor barred by it.
  */
-export function createAsk({ exchange, clock, random, servers, may, notice }) {
+export function createAsk({ exchange, clock, random, servers, may, notice, gate }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
@@ -177,15 +179,38 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 	const aborted = () => rejection("timeout", "the call was aborted", { aborted: true });
 
 	/**
+	 * Why no server of this family may be asked for this call, or null. The one place that reads the setting and the gate, and it reads
+	 * the gate each time: calls that already run stop too.
+	 * @returns {"setting"|"shut"|null} `internet`: is it a server of the internet? Only those are barred by the gate
+	 */
+	function refusal(call, family, internet) {
+		if (family === 6 && call.ipv6 === "off") return "setting";
+		return internet && !call.through && gate?.shut(family) === true ? "shut" : null;
+	}
+	const why = (call, server) => refusal(call, familyOf(server.address), onInternet(server));
+	/** May this server not be asked? A call without IPv6 asks no server that only has such an address. */
+	const barred = (call, server) => why(call, server) !== null;
+	/** May no server of the internet of this family be asked? */
+	const bars = (call, family) => refusal(call, family, true) !== null;
+	/** Is that because the family is shut, and not because of the setting? */
+	const shuts = (call, family) => refusal(call, family, true) === "shut";
+
+	/** How long the call has left. Throws once it is over. */
+	function timeLeft(call) {
+		if (call.signal?.aborted) throw aborted();
+		const left = call.deadline - clock.now();
+		if (left < limits.call.margin) throw rejection("timeout", "no time is left");
+		return left;
+	}
+
+	/**
 	 * One exchange, or why there was none. Rejections of the whole call are thrown.
 	 * @returns {Promise<{ why?: string, clipped?: boolean, data?: Uint8Array, packet?: Uint8Array, mixed?: boolean, mismatched: number,
 	 *   caseSeen: boolean, elapsed?: number }>}
 	 */
 	async function once(call, question, server, how) {
 		const { transport } = how;
-		if (call.signal?.aborted) throw aborted();
-		const left = call.deadline - clock.now();
-		if (left < limits.call.margin) throw rejection("timeout", "no time is left");
+		const left = timeLeft(call);
 		if (call.exchanges >= limits.call.exchanges) throw rejection("limit", "this question needs too many exchanges");
 		const repeat = `${wire().domain.key(question.name)} ${question.type} ${idOf(server)} ${transport}`;
 		const repeats = call.repeats.get(repeat) ?? 0;
@@ -270,12 +295,12 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 	/**
 	 * One question to one server, with what that takes: TCP after TC, mismatches or a changed case, once without EDNS, once in lower
 	 * case before an unsigned NXDOMAIN.
-	 * @returns {Promise<{ reply: object } | { next: string, clipped?: true }>} clipped: a timeout after less than the server's own wait
+	 * @returns {Promise<{ reply: object } | { next: string, clipped?: true, shut?: true }>} clipped: a timeout after less than the
+	 *   server's own wait. shut: nothing went out because the server's family is shut
 	 */
 	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }, heard = {}) {
 		if (transport !== "udp" && transport !== "tcp") throw new TypeError("ask: transport is udp or tcp");
 		if (size !== limits.edns.size && size !== limits.edns.large) throw new TypeError("ask: size is edns.size or edns.large");
-		if (barred(call, server)) return { next: "off" };
 
 		const rcodes = wire().constants.rcode();
 		const rrsig = wire().constants.type().RRSIG;
@@ -298,6 +323,15 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 		let nxdomain = false;
 
 		for (;;) {
+			// Before every packet. While the family is checked, the packet waits. From the look at the gate to the packet there is no
+			// await, so that nothing changes in between.
+			if (gate !== undefined && internet && !call.through) {
+				await gate.settled(familyOf(server.address), { deadline: call.deadline, signal: call.signal });
+				// The time or the signal ended the wait: nothing was sent and nothing is noted.
+				timeLeft(call);
+			}
+			const refused = why(call, server);
+			if (refused !== null) return refused === "shut" ? { next: "off", shut: true } : { next: "off" };
 			const out = await once(call, question, server, how);
 			if (how.sent) heard.sent = true;
 			const udp = how.transport === "udp";
@@ -422,7 +456,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 		if (reasons.some((set) => only(set, "limit"))) return "busy";
 		if (reasons.some((set) => set.has("timeout") || set.has("clipped") || set.has("tcp"))) return "timeout";
 		if (reasons.every((set) => only(set, "unreachable"))) return "unreachable";
-		if (reasons.every((set) => only(set, "may"))) return "address";
+		if (reasons.every((set) => only(set, "may") || only(set, "off"))) return "address";
 		return "failed";
 	}
 
@@ -443,7 +477,21 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 		const origin = own ?? origins.fact(...list.map((server) => server.origin));
 		/** A shortened name goes to each address once, however many names lead there. */
 		const twin = (server, among) => short && among.some((each) => idOf(each) === idOf(server));
-		const usable = list.filter((server) => !barred(call, server)).filter((server, i, every) => !twin(server, every.slice(0, i)));
+		/** `more` left servers out, or one was left out because its family is shut. */
+		let left = false;
+		/**
+		 * For each family the addresses that gave this question a foreign reply. Whoever answers in place of the root does so for each
+		 * of its addresses, so after `prime.signs` of one family the question goes to no further server of it.
+		 */
+		const foreign = new Map();
+		const over = (server) => onInternet(server) && (foreign.get(familyOf(server.address))?.size ?? 0) >= limits.prime.signs;
+		/** May the question go to this server? One left out because its family is shut shows nothing against the cut. */
+		function allowed(server) {
+			const refused = why(call, server);
+			if (refused === "shut") left = true;
+			return refused === null && !over(server);
+		}
+		const usable = list.filter(allowed).filter((server, i, every) => !twin(server, every.slice(0, i)));
 		if (usable.length === 0 && more === null) throw rejection("address", "no server has a usable address");
 		/** Every server of the question, those of `more` included. */
 		const all = [...list];
@@ -468,13 +516,11 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 		const tries = new Map();
 		/** `more`, until it has said null or false. */
 		let further = more;
-		/** `more` left servers out. */
-		let left = false;
 
 		/** A server that came later takes part like the others. */
 		function join(server) {
 			all.push(server);
-			if (barred(call, server) || twin(server, usable)) return;
+			if (!allowed(server) || twin(server, usable)) return;
 			seen.set(server, blank());
 			usable.push(server);
 			pool.push(server);
@@ -490,6 +536,12 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 				if (pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 				return null;
 			}
+			if (out.shut) left = true;
+			if (out.next === "foreign" && onInternet(server)) {
+				const family = familyOf(server.address);
+				foreign.set(family, (foreign.get(family) ?? new Set()).add(server.address.toLowerCase()));
+				for (let i = pool.length - 1; i >= 0; i--) if (over(pool[i])) pool.splice(i, 1);
+			}
 			// A repeat that was not allowed says nothing new, but for a server that stayed silent the call ends as timed out.
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
 			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
@@ -503,6 +555,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 			const refused = usable.filter((server) => last(server).some((why) => why === "refused" || why === "formerr"));
 			const silent = usable.filter((server) => !refused.includes(server) && last(server).includes("timeout"));
 			for (const server of [...refused, ...silent].filter((each) => asked.has(each)).slice(0, limits.health.lower)) {
+				if (over(server)) continue;
 				const reply = await put(server, true);
 				if (reply === null) continue;
 				if (unproven(servers.notes(call, server))) servers.note(call, server, "case");
@@ -565,9 +618,10 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 
 	return Object.freeze({
 		/**
-		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `timeout` is the setting.
+		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `timeout` is the setting;
+		 *   `through` only true for the root's own question `. NS`.
 		 */
-		begin({ lan, isolated, checking, deadline, signal, timeout, ipv6 = "auto" } = {}) {
+		begin({ lan, isolated, checking, deadline, signal, timeout, ipv6 = "auto", through } = {}) {
 			const alone = Boolean(isolated);
 			return {
 				lan: lan === true,
@@ -577,6 +631,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 				signal: signal ?? null,
 				timeout: timeout ?? limits.wait.most,
 				ipv6,
+				through: through === true,
 				ranks: servers.families.ranks({ isolated: alone, ipv6 }),
 				exchanges: 0,
 				repeats: new Map(),
@@ -594,6 +649,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice }) {
 			servers.failed.release(call);
 		},
 		one: (call, options) => one(call, options),
-		cut
+		cut,
+		barred,
+		bars,
+		shuts
 	});
 }

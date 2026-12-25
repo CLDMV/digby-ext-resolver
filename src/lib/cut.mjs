@@ -176,13 +176,15 @@ export function createCuts({ ranges, clock, random }) {
 
 	/**
 	 * Note that the servers of a cut want full names. The entry is put again for the time it has left, so its life never grows.
+	 * A cut of at most one label is left as it is: the servers of the root and of top-level domains are made for short names, so a
+	 * failure there is an outage, and the note would show them every full name for up to a day.
 	 * It goes below itself: that brings its `said`, with the questions of the cuts above, and the store refuses it on the other side.
 	 * @returns {object} the new entry, or the old one
 	 */
 	function whole(half, entry) {
 		const left = entry.end - clock.now();
 		// With less than the least left the store would lengthen it.
-		if (entry.value.whole || left < limits.keep.least * 1000) return entry;
+		if (entry.value.whole || left < limits.keep.least * 1000 || wire().domain.count(entry.value.zone) <= 1) return entry;
 		const value = { ...entry.value, whole: true };
 		return half.put("cut", entry.key, { origin: entry.origin, value, ttl: left / 1000, under: entry }) ?? entry;
 	}
