@@ -43,6 +43,9 @@ const unproven = (notes) => !notes.mixed;
 /** A rejection: `code` is one of the design's section 3.4. */
 export const rejection = (code, message, more = {}) => Object.assign(new Error(`resolver: ${message}`), { code, ...more });
 
+/** When a call ends that names no deadline. */
+export const lastsUntil = (clock) => clock.now() + limits.call.time;
+
 /**
  * Does a packet answer the question in `sent`? Never throws.
  * @param {unknown} data the packet that came
@@ -138,9 +141,10 @@ function classify(message, question, zone, server) {
 
 /**
  * @param {object} options `exchange` is rummage's upstream exchange, `may(question, server, call)` decides whether a name may go to a
- *   server: only `true` is yes. None of the three may be left out.
+ *   server: only `true` is yes. None of the three may be left out. `notice(info, call)`, optional, hears every reply of a server of
+ *   the internet before anything is noted from what it says: `false` or a throw drops the reply.
  */
-export function createAsk({ exchange, clock, random, servers, may }) {
+export function createAsk({ exchange, clock, random, servers, may, notice }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
@@ -344,6 +348,17 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				how.edns = false;
 				how.bare = false;
 				continue;
+			}
+			// A reply that somebody else may have made is dropped before anything is noted from what it says.
+			if (internet && notice !== undefined) {
+				let take;
+				try {
+					const { rcode, flags } = message;
+					take = notice({ server, name, type, cut, rcode, aa: flags.aa, ra: flags.ra, message }, call) !== false;
+				} catch {
+					take = false;
+				}
+				if (!take) return { next: "foreign" };
 			}
 
 			servers.good(call, server);
@@ -558,7 +573,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 				lan: lan === true,
 				isolated: alone,
 				checking: checking === true,
-				deadline: deadline ?? clock.now() + limits.call.time,
+				deadline: deadline ?? lastsUntil(clock),
 				signal: signal ?? null,
 				timeout: timeout ?? limits.wait.most,
 				ipv6,
