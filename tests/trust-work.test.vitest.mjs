@@ -88,13 +88,15 @@ describe("a set of a denial", () => {
 		const name = `ftp.${SUB_ZONE}`;
 		const authorities = world.tree.signed(SUB_ZONE).filter((each) => each.type === type.NSEC || (each.type === type.RRSIG && each.data.typeCovered === type.NSEC));
 		const found = made(SUB_ZONE, { authorities });
-		await world.run(async (work) => {
+		const out = await world.run(async (work) => {
 			await world.trust.denies(work, { name, type: type.AAAA, found });
 			const first = world.checked(type.NSEC);
 			await world.trust.denies(work, { name, type: type.AAAA, found });
-			expect(world.checked(type.NSEC)).toBe(first);
-			expect(first).toBeGreaterThan(0);
-		}).then((out) => expect(out.error).toBeUndefined());
+			return [first, world.checked(type.NSEC)];
+		});
+		const [first, both] = out.value;
+		expect(first).toBeGreaterThan(0);
+		expect(both).toBe(first);
 	});
 });
 

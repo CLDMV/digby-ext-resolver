@@ -30,7 +30,7 @@ const WWW = "www.sub.example.com.";
 const MAIL = "mail.sub.example.com.";
 const OTHER = "203.0.113.7";
 
-const asksFor = (world, kind, name) => world.asked().filter((line) => line.endsWith(`${name} ${kind}`));
+const asksFor = (world, kind, name) => world.asked().filter((line) => line.endsWith(` ${name} ${kind}`));
 /** The entries of one kind and name that are still in date. */
 const live = (world, kind, name) => world.kept(kind).filter((entry) => entry.key === name && entry.end > world.clock.now());
 const badOnes = (world) => world.kept("bad").map((entry) => [entry.key, entry.origin]);
