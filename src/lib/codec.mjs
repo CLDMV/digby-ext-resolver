@@ -43,7 +43,12 @@ const REQUIRED = [
 	"address.private",
 	"address.inner",
 	"address.range",
-	"address.holds"
+	"address.holds",
+	"rdata.canonical",
+	"domain.octets",
+	"key.tag",
+	"domain.compare",
+	"base32.decode"
 ];
 
 /** The captured surface, or null before the first capture. */

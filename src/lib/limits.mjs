@@ -78,7 +78,7 @@ export const limits = freeze({
 	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
-	// DNSSEC checking. Counts; `tolerance` is in seconds.
+	// DNSSEC checking. Counts; `tolerance` is in seconds. `covers`: NSEC records looked at that cover the same name.
 	check: {
 		signatures: 100,
 		failed: 16,
@@ -90,10 +90,13 @@ export const limits = freeze({
 		rounds: 2_000,
 		iterations: 50,
 		pause: 8,
-		tolerance: 300
+		tolerance: 300,
+		covers: 4
 	},
-	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets.
-	rsa: { bits: { least: 1024, most: 4096 }, exponent: 4 },
+	// RSA keys. `bits` are bits of the modulus, `exponent` is in octets. 5, because BIND's old "large exponent"
+	// 4294967297 has 5 octets, and a zone whose DS records name only such a key would fail its check. A longer one is
+	// still refused: a large exponent makes every check with the key expensive.
+	rsa: { bits: { least: 1024, most: 4096 }, exponent: 5 },
 	// Entries in a lookup's trace.
 	trace: { steps: 200 },
 	// The memory. `outside` is the percentage of its size that the outside may hold, `top` the percentage of a side up to which the
