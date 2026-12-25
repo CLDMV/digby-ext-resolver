@@ -24,3 +24,13 @@
  * @returns {number}
  */
 export const negative = (soa) => Math.min(soa.ttl, soa.data.minimum);
+
+/**
+ * How long a signed set may be handed out or kept (RFC 4035 5.3.3): the set's TTL, the RRSIG record's, its original TTL and the
+ * time left until the signature ends.
+ * @param {{ ttl: number, signature: object, until: number }} set - `signature` is the RRSIG record found good, `until` its end in
+ *   Unix seconds
+ * @param {number} wall - Unix seconds
+ * @returns {number} seconds, never below 0
+ */
+export const signed = ({ ttl, signature, until }, wall) => Math.max(0, Math.floor(Math.min(ttl, signature.ttl, signature.data.originalTtl, until - wall)));

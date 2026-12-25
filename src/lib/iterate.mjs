@@ -402,11 +402,14 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		if (value === null) throw rejection("failed", "a referral could not be read");
 		const origin = originOf(visit);
 		const entry = cuts.keep(half, value, { origin, said: visit.said, under: cut.entry });
-		return { zone: value.zone, names: value.names, glue: value.glue, origin, entry, whole: false };
+		return { zone: value.zone, names: value.names, glue: value.glue, ds: value.ds, origin, entry, whole: false };
 	}
 
-	/** The walk for one name. Beside what `find` gives it has `said`: every `address` question asked on the way. */
-	async function walk(state, { name, type, start = null, accept }, depth, self) {
+	/**
+	 * The walk for one name. `said` is every `address` question asked on the way, `cuts` the cuts it stood at, from the first to the
+	 * last. In a walk that is `apart` their origins say none: what is read there mustn't be filed as public.
+	 */
+	async function walk(state, { name, type, start = null, accept, apart, again }, depth, self) {
 		alive(state);
 		const { call } = state;
 		const { domain, constants } = wire();
@@ -420,7 +423,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			const list = start.list.map((server) => ({ ...server, from: server.from ?? start.from ?? null }));
 			const out = await ask.cut(call, { name: full, type, list, cut: start.zone, origin: start.origin, accept });
 			const { reply, server } = out;
-			return { reply, server, zone: start.zone, origin: start.origin, entry: undefined, from: server.from, said: [] };
+			return { reply, server, zone: start.zone, origin: start.origin, entry: undefined, from: server.from, said: [], cuts: [] };
 		}
 
 		let cut;
@@ -446,6 +449,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		const plain = !state.minimise || (start !== null && start.list.some(isForwarder));
 		const allowed = limits.call.steps + count;
 		const visits = [];
+		const stood = [cut];
 		let known = domain.count(cut.zone);
 		let step = 0;
 		let visit = null;
@@ -473,6 +477,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					origin: visit.origin,
 					more: visit.more,
 					short,
+					signed: cut.ds?.records.some((record) => record.type === types.DS) === true,
+					again: short ? undefined : again,
 					accept: short ? undefined : accept
 				});
 			} catch (err) {
@@ -496,6 +502,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			const { reply, server } = out;
 			if (reply.kind === "referral") {
 				cut = referred(state, half, cut, visit, asked, out);
+				stood.push(cut);
 				known = domain.count(cut.zone);
 				visit = null;
 				continue;
@@ -518,7 +525,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				origin: origins.fact(cut.origin, ...visits.map(originOf)),
 				entry: cut.entry,
 				from: server.from ?? null,
-				said: visits.flatMap((each) => each.said)
+				said: visits.flatMap((each) => each.said),
+				cuts: stood.map(({ zone, ds, origin, entry }) => ({ zone, ds: ds ?? null, origin: apart === true ? "none" : origin, entry }))
 			};
 		}
 	}
@@ -561,15 +569,19 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		 * The first reply that settles a name: an answer, a CNAME or DNAME on the way, NODATA or NXDOMAIN. It is always a reply to the
 		 * whole name, and one that `accept` took.
 		 * @param {object} call from `run`
-		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean }} request
-		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards
+		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean,
+		 *   apart?: boolean, again?: { server: object } }} request
+		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards. `again`: the
+		 *   reply of this server was of no use (ask.cut)
 		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
-		 *   from: object | null }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
+		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
+		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
 		 */
 		async find(call, request) {
-			// eslint-disable-next-line no-unused-vars
-			const { said, ...found } = await walk(states.get(call), request, 0, node());
-			return found;
-		}
+			return walk(states.get(call), request, 0, node());
+		},
+
+		/** The call's `address` function, guarded: it throws once the call is over. */
+		question: (call) => states.get(call)?.question
 	});
 }

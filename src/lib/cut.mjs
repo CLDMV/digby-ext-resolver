@@ -26,10 +26,10 @@ import { limits } from "./limits.mjs";
 import { below } from "./origin.mjs";
 import { delegation, referral } from "./referral.mjs";
 import { sets } from "./sets.mjs";
-import { still } from "./store.mjs";
+import { usable } from "./store.mjs";
 
 /** A name in the codec's text form, in small letters. */
-const fold = (name) => wire().domain.canonical(name).toLowerCase();
+export const fold = (name) => wire().domain.canonical(name).toLowerCase();
 /** The key a name is filed under. The text form, not `domain.key`: the store tells a top-level name by its dots. */
 const keyOf = (name) => fold(name);
 
@@ -48,15 +48,6 @@ function shuffle(list, random) {
 		[list[i], list[j]] = [list[j], list[i]];
 	}
 	return list;
-}
-
-/** The first entry of an origin in `origins` that may be used, asked one origin at a time: one that doesn't hold hides no other. */
-function usable(half, kind, key, { address, origins }) {
-	for (const origin of origins) {
-		const entry = half.get(kind, key, { origins: [origin] });
-		if (entry !== null && still(entry, address)) return entry;
-	}
-	return null;
 }
 
 /**

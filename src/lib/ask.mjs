@@ -471,9 +471,11 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 	 * that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
 	 * try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
 	 * pause of the cut is read and noted only when every server's origin is that one.
+	 * With `again` this server's reply was of no use: it is left out while another usable one is there, and when none is left it is
+	 * asked once more, over TCP.
 	 * @returns {Promise<{ reply: object, server: object }>}
 	 */
-	async function cut(call, { name, type, list, cut: zone, short = false, signed = false, accept, more = null, origin: own }) {
+	async function cut(call, { name, type, list, cut: zone, short = false, signed = false, accept, more = null, origin: own, again }) {
 		if (call.signal?.aborted) throw aborted();
 		if (list.length === 0 && more === null) throw rejection("address", "there is no server to ask");
 		const cutKey = wire().domain.key(zone);
@@ -494,8 +496,19 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 			if (refused === "shut") left = true;
 			return refused === null && !over(server);
 		}
-		const usable = list.filter(allowed).filter((server, i, every) => !twin(server, every.slice(0, i)));
-		if (usable.length === 0 && more === null) throw rejection("address", "no server has a usable address");
+		/** The server of `again`, held back until nothing else is left. */
+		let shelved = null;
+		let retried = null;
+		const shunned = (server) => {
+			if (again === undefined || idOf(server) !== idOf(again.server)) return false;
+			shelved = server;
+			return true;
+		};
+		const usable = list
+			.filter(allowed)
+			.filter((server) => !shunned(server))
+			.filter((server, i, every) => !twin(server, every.slice(0, i)));
+		if (usable.length === 0 && shelved === null && more === null) throw rejection("address", "no server has a usable address");
 		/** Every server of the question, those of `more` included. */
 		const all = [...list];
 		const agreed = () => all.every((server) => server.origin === origin);
@@ -523,7 +536,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 		/** A server that came later takes part like the others. */
 		function join(server) {
 			all.push(server);
-			if (!allowed(server) || twin(server, usable)) return;
+			if (!allowed(server) || shunned(server) || twin(server, usable)) return;
 			seen.set(server, blank());
 			usable.push(server);
 			pool.push(server);
@@ -532,7 +545,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
-			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
+			const out = await one(call, { name, type, server, cut: zone, short, lower, transport: server === retried ? "tcp" : "udp" }, facts);
 			if (out.reply !== undefined) {
 				if (accept === undefined || accept(out.reply, server, zone) !== false) return out.reply;
 				facts.reasons.add("failed");
@@ -572,7 +585,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 		 * or unreachable, and one at least was silent. Not while further servers may still come.
 		 */
 		const evidence = () => {
-			if (!silenceCounts(internet, short, type) || further !== null || left || !agreed()) return;
+			// A server that replied and is asked `again` isn't silent, and the cut neither.
+			if (!silenceCounts(internet, short, type) || further !== null || left || again !== undefined || !agreed()) return;
 			const each = [...seen.values()];
 			if (each.every((facts) => !facts.spoke && (facts.quiet || facts.unreachable)) && each.some((facts) => facts.quiet)) {
 				servers.failed.note(call, cutKey, origin, wire().domain.key(name));
@@ -603,7 +617,12 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate 
 					const found = await lowercase();
 					if (found !== null) return found;
 				}
-				if (pool.length === 0) break;
+				if (pool.length === 0) {
+					if (shelved === null || retried !== null) break;
+					retried = shelved;
+					seen.set(shelved, blank());
+					pool.push(shelved);
+				}
 				const server = servers.choose(call, pool, tries, signed, cutKey);
 				tries.set(server, (tries.get(server) ?? 0) + 1);
 				const reply = await put(server, false);

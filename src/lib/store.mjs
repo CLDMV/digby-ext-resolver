@@ -175,6 +175,20 @@ export function still(entry, address) {
 }
 
 /**
+ * The entry that may be used: the first of these origins that has one which `address` says nothing about. The only `get` for
+ * anything that has a `said`.
+ * @param {{ get: Function }} half from `store.for`
+ * @returns {object | null}
+ */
+export function usable(half, kind, key, { address, origins }) {
+	for (const origin of origins) {
+		const entry = half.get(kind, key, { origins: [origin] });
+		if (entry && still(entry, address)) return entry;
+	}
+	return null;
+}
+
+/**
  * @param {{ clock: { now: () => number }, size: number }} options `clock.now()` is monotonic milliseconds, `size` is in octets
  */
 export function createStore({ clock, size }) {
