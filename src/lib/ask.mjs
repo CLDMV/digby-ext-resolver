@@ -424,7 +424,9 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		if (list.length === 0 && more === null) throw rejection("address", "there is no server to ask");
 		const cutKey = wire().domain.key(zone);
 		const origin = own ?? origins.fact(...list.map((server) => server.origin));
-		const usable = list.filter((server) => !barred(call, server));
+		/** A shortened name goes to each address once, however many names lead there. */
+		const twin = (server, among) => short && among.some((each) => idOf(each) === idOf(server));
+		const usable = list.filter((server) => !barred(call, server)).filter((server, i, every) => !twin(server, every.slice(0, i)));
 		if (usable.length === 0 && more === null) throw rejection("address", "no server has a usable address");
 		/** Every server of the question, those of `more` included. */
 		const all = [...list];
@@ -432,11 +434,17 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		// A configured server has no zone that could fail.
 		const internet = list.every(onInternet);
 		if (internet && agreed() && !servers.failed.enter(call, cutKey, origin, evidential(type))) {
-			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`);
+			throw rejection("timeout", `the servers of ${zone} stayed silent a short while ago`, { resting: true });
 		}
 
-		/** What happened to each server. */
-		const seen = new Map(usable.map((server) => [server, { reasons: new Set(), origin }]));
+		/** What happened to a server. A reply from it drops the cut's note under `origin`: under none, when a server differs. */
+		const blank = () => ({
+			reasons: new Set(),
+			get origin() {
+				return agreed() ? origin : "none";
+			}
+		});
+		const seen = new Map(usable.map((server) => [server, blank()]));
 		/** The servers that got a question with mixed case. */
 		const asked = new Set();
 		const pool = [...usable];
@@ -449,8 +457,8 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 		/** A server that came later takes part like the others. */
 		function join(server) {
 			all.push(server);
-			if (barred(call, server)) return;
-			seen.set(server, { reasons: new Set(), origin });
+			if (barred(call, server) || twin(server, usable)) return;
+			seen.set(server, blank());
 			usable.push(server);
 			pool.push(server);
 		}

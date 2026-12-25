@@ -100,10 +100,11 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			}
 			if (given !== null) {
 				// It depends on one of our own entries: a failure counts only where it would count for everybody.
-				visit.origin = "none";
+				const origin = origins.server(cut.origin, given, cut.origin);
+				visit.origin = origin;
 				self.ours = true;
 				// A route's way is R6's: until then such a host is left out.
-				for (const address of given.addresses ?? []) visit.servers.push(serverOf(address, "none", { kind: "server", name: host }));
+				for (const address of given.addresses ?? []) visit.servers.push(serverOf(address, origin, { kind: "server", name: host }));
 				return;
 			}
 			visit.said.push({ host, from });
@@ -214,8 +215,11 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 					visit.servers.push(...batch);
 					return batch;
 				}
-				while (visit.pending.length > 0 && room()) {
-					const next = visit.pending.shift();
+				for (;;) {
+					// Waiting for a lookup that runs already starts none, so no limit counts for it.
+					const at = visit.pending.findIndex((each) => state.looking.has(each.host) || room());
+					if (at < 0) break;
+					const [next] = visit.pending.splice(at, 1);
 					const other = state.looking.get(next.host);
 					// Two cuts that need each other's hosts end here.
 					if (other !== undefined && waitsFor(other, self)) skipped = self.gave = true;
@@ -247,7 +251,9 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 			try {
 				out = await walk(state, { name: host, type }, depth, self);
 			} catch (err) {
-				missed = true;
+				// No answer says nothing about the host: it may well have this address, so servers may be missing. What the other
+				// family gives isn't kept then, or this one would never be asked for again.
+				self.gave = missed = true;
 				if (!unanswered(err)) throw err;
 				continue;
 			}
@@ -275,11 +281,9 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				.filter((address) => ranges.follow(address, { by: out.server.address, lan: state.call.lan }))
 				.slice(0, limits.lookup.addresses);
 			if (addresses.length === 0) continue;
-			keep(addresses, set.ttl);
+			if (!missed) keep(addresses, set.ttl);
 			return { addresses, found, said };
 		}
-		// No answer says nothing about the host: it may well have an address, so servers may be missing.
-		if (missed) self.gave = true;
 		return null;
 	}
 
@@ -358,7 +362,8 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 				// A shortened name that fails: the whole name, at the same cut, at once.
 				if (short) {
 					visit.full = true;
-					visit.failed = true;
+					// One that a resting cut turned away was never sent, so nothing is known about it.
+					visit.failed = err.resting !== true;
 					continue;
 				}
 				if (cut.zone === "." && root.status().intercepted) {

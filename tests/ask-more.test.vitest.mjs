@@ -76,6 +76,16 @@ describe("a shortened name", () => {
 	});
 });
 
+describe("one address under two names", () => {
+	it("gets a shortened name once, also when it came later", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		const out = await cut(world, world.call(), [S, { ...S }], { short: true, more: batches([{ ...S }]) });
+		expect(out.error?.code).toBe("timeout");
+		expect(asked(world)).toEqual([S.address]);
+	});
+});
+
 describe("accept", () => {
 	it("goes to the next server when it says false, and notes nothing about server or cut", async () => {
 		const world = createWorld();
@@ -178,6 +188,19 @@ describe("origin", () => {
 		serve(world, NONE, answer);
 		const out = await cut(world, world.call(), [S, NONE], { origin: "public" });
 		expect(out.value?.reply.kind).toBe("answer");
+	});
+});
+
+describe("a reply from a server that differs", () => {
+	it("leaves the cut's note as it is", async () => {
+		const world = createWorld();
+		serve(world, S, silent);
+		serve(world, NONE, answer);
+		await cut(world, world.call(), [S]);
+		expect(entriesOf(world, "failed")).toHaveLength(1);
+		const out = await cut(world, world.call(), [S], { more: batches([NONE]), origin: "public" });
+		expect(out.value?.server).toBe(NONE);
+		expect(entriesOf(world, "failed")).toHaveLength(1);
 	});
 });
 

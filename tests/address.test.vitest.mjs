@@ -20,6 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 import { settle } from "./helpers/asking.mjs";
+import { wire } from "./helpers/codec.mjs";
 import { answered, asked, basic, createWorld, kept, look, qname, respond, route, types } from "./helpers/walking.mjs";
 
 const ROOT = "198.51.100.1";
@@ -31,6 +32,7 @@ const record = (name, type, data, ttl = 300) => ({ name, type, class: 1, ttl, da
 const a = (name, address) => record(name, types.A, { address });
 const soa = (zone) => record(zone, types.SOA, { mname: `ns.${zone}`, rname: `hostmaster.${zone}`, serial: 1, refresh: 3600, retry: 600, expire: 86400, minimum: 300 });
 const to = (world, address) => asked(world).filter((line) => line.startsWith(`${address} `));
+const asksA = (query) => wire.decode(query).questions[0].type === types.A;
 const COMS = "com. NS a.nic.com.\na.nic.com. A 198.51.100.7";
 /** example.net. has one name server without glue, ns.example.com. */
 const glueless = ({ hosts = `ns A ${EXAMPLE}`, net = "example.net. NS ns.example.com." } = {}) => ({
@@ -45,6 +47,20 @@ const recorded = () => {
 	return { seen, address };
 };
 const WWW = `${EXAMPLE} www.example.net. A`;
+
+/** d1.net. to d<count>.net., the name server of each in the next one; only the last has glue. */
+function chain(count, more = "") {
+	const served = (i) => `203.0.113.${10 + i}`;
+	const net = [];
+	const zones = { ...basic() };
+	for (let i = 1; i <= count; i++) {
+		const last = i === count;
+		net.push(last ? `d${i}.net. NS own.d${i}.net.\nown.d${i}.net. A ${served(i)}` : `d${i}.net. NS ns.d${i + 1}.net.`);
+		zones[`d${i}.net.`] = { at: served(i), zone: [i === 1 ? "www A 203.0.113.80" : "", i > 1 ? `ns A ${served(i - 1)}` : ""].join("\n") };
+	}
+	zones["net."] = { at: NET, zone: [...net, more].join("\n") };
+	return createWorld(zones);
+}
 
 describe("address first", () => {
 	it("is asked for every name before glue and memory, each time, and never for the root's", async () => {
@@ -224,20 +240,6 @@ describe("lookups", () => {
 		expect(asked(world).length).toBeLessThan(20);
 	});
 
-	/** d1.net. to d<count>.net., the name server of each in the next one; only the last has glue. */
-	function chain(count) {
-		const served = (i) => `203.0.113.${10 + i}`;
-		const net = [];
-		const zones = { ...basic() };
-		for (let i = 1; i <= count; i++) {
-			const last = i === count;
-			net.push(last ? `d${i}.net. NS own.d${i}.net.\nown.d${i}.net. A ${served(i)}` : `d${i}.net. NS ns.d${i + 1}.net.`);
-			zones[`d${i}.net.`] = { at: served(i), zone: [i === 1 ? "www A 203.0.113.80" : "", i > 1 ? `ns A ${served(i - 1)}` : ""].join("\n") };
-		}
-		zones["net."] = { at: NET, zone: net.join("\n") };
-		return createWorld(zones);
-	}
-
 	it("goes four lookups deep and no further", async () => {
 		expect(answered(await look(chain(5), "www.d1.net."))).toEqual(["203.0.113.80"]);
 		expect((await look(chain(6), "www.d1.net.")).error?.code).toBe("address");
@@ -358,5 +360,53 @@ describe("lookups", () => {
 		for (const address of ["203.0.113.66", HOSTS]) world.exchange.silent(address);
 		for (const name of ["www.example.net.", "ftp.example.net."]) expect((await look(world, name)).error?.code).toBe("timeout");
 		expect(kept(world, "failed").filter((entry) => entry.includes("net"))).toEqual([]);
+	});
+
+	it("counts nothing and keeps no address when one family of a name server got no answer", async () => {
+		const world = createWorld(glueless({ net: "example.net. NS ns1.example.net.\nns1.example.net. A 203.0.113.66\nexample.net. NS ns.example.com." }));
+		for (const address of ["203.0.113.66", "2001:db8::5"]) world.exchange.silent(address);
+		world.exchange.udp.answer(HOSTS, (query) =>
+			asksA(query) ? null : respond(query, { answers: [record("ns.example.com.", types.AAAA, { address: "2001:db8::5" })] })
+		);
+		const out = await look(world, "www.example.net.", { deadline: world.clock.now() + 60_000 });
+		expect(out.error?.code).toBe("timeout");
+		expect(to(world, "2001:db8::5").length).toBeGreaterThan(0);
+		expect(kept(world, "address")).toEqual([]);
+		expect(kept(world, "failed").filter((entry) => entry.includes("net"))).toEqual([]);
+	});
+
+	it("waits for a lookup that runs already, where no other lookup may start", async () => {
+		const world = chain(6, "x.net. NS ns.d6.net.");
+		// The name server of d6.net. answers late, so the lookup for x.net. still runs when the other walk reaches the limit.
+		world.exchange.delay("203.0.113.16", 500);
+		const run = world.walk.run({ lan: true, address: () => null }, (call) =>
+			Promise.allSettled(["www.x.net.", "www.d1.net."].map((name) => world.walk.find(call, { name, type: types.A })))
+		);
+		const out = await settle(world, run);
+		expect(out.value?.[1].value?.reply.message.answers.map((each) => each.data.address)).toEqual(["203.0.113.80"]);
+	});
+
+	it("doesn't note a cut for whole names after a shortened one that it never sent", async () => {
+		const world = createWorld(basic());
+		let dead = false;
+		world.exchange.udp.answer(EXAMPLE, (query) =>
+			dead || qname(query) === "held.example.net." ? null : respond(query, { answers: [a("www.example.net.", "203.0.113.80")] })
+		);
+		await look(world, "www.example.net.");
+		dead = true;
+		for (const name of ["a.example.net.", "b.example.net."]) await look(world, name);
+		expect(kept(world, "failed")).toHaveLength(1);
+		await world.clock.run(6_000);
+		dead = false;
+		// This call holds the trial of the cut that rested.
+		const first = world.walk.run({ lan: true, address: () => null }, (call) =>
+			world.walk.find(call, { name: "held.example.net.", type: types.A })
+		);
+		const held = first.catch((error) => error.code);
+		await world.clock.run(0);
+		expect((await look(world, "c.d.example.net.", { type: "TXT" })).error).toBeUndefined();
+		const cut = world.store.entries().find((entry) => entry.kind === "cut" && entry.value.zone === "example.net.");
+		expect(cut?.value.whole).toBe(false);
+		await settle(world, held);
 	});
 });
