@@ -131,6 +131,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		return { keys: held.keys, signed: held.signed, ttl: good[0].originalTtl, end };
 	}
 
+	/** What `ready` gives of a set. */
+	const handed = ({ keys, end }) => ({ keys, end });
+
 	function become(state, reason) {
 		last = { state, reason, since: last.state === state ? last.since : time.wall() };
 	}
@@ -198,17 +201,15 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	}
 
 	/**
-	 * Move Digby's time by the newest of these SOA signatures that began while a signature of the key set was in date. A key set that
+	 * Move Digby's time by those of these SOA signatures that began while a signature of the key set was in date. A key set that
 	 * wasn't in date then proves nothing by it.
 	 * @returns {boolean} whether one did
 	 */
 	function prove(keySignatures, soa) {
 		const fitting = soa.filter((signature) => keySignatures.some((other) => dated(other, signature.inception) === null));
-		if (fitting.length === 0) return false;
-		const now = time.wall();
-		const newest = fitting.reduce((a, b) => (near(b.inception, now) > near(a.inception, now) ? b : a));
-		time.root(near(newest.inception, now), near(newest.expiration, now));
-		return true;
+		// The time drops any that began before the newest one.
+		for (const { inception, expiration } of fitting) time.root(inception, expiration);
+		return fitting.length > 0;
 	}
 
 	/**
@@ -337,7 +338,6 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			pause = 0;
 			keysAt = now + interval(rules.renew, rules.share.good, set);
 			become("known", null);
-			waiting.give({ keys: set.keys, end: set.end });
 			return;
 		}
 		// A failed round changes no state while the set in hand is still good.
@@ -379,8 +379,11 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		if (mine !== life || stopped) return;
 		if (whole) keysDone(out);
 		else timeDone(out);
+		const set = inDate();
+		// Whatever the round brought: the set in hand can be in date again because the clock was put right.
+		if (set !== null) waiting.give(handed(set));
 		// The SOA isn't asked for without a set.
-		schedule(inDate() === null ? keysAt : Math.min(keysAt, soaAt));
+		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
 	}
 
 	return Object.freeze({
@@ -421,7 +424,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		ready(options) {
 			if (stopped) return Promise.reject(rejection("unready", STOPPED));
 			const set = inDate();
-			if (set !== null) return Promise.resolve({ keys: set.keys, end: set.end });
+			if (set !== null) return Promise.resolve(handed(set));
 			if (last.state === "lost") return Promise.reject(rejection("unready", LOST));
 			// No set in date and the next round far off: it runs now, once for everybody who asks. From there the pauses for "without a
 			// set" apply.

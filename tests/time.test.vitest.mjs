@@ -151,6 +151,32 @@ describe("what was stored", () => {
 		expect(memory.writes.length).toBe(2);
 	});
 
+	it("isn't written again by restarts until a signature is a day newer", async () => {
+		const { clock, memory, time } = world();
+		time.root(T, T + DAY);
+		await clock.run(0);
+		let again;
+		for (let i = 1; i <= 3; i++) {
+			again = createTime({ clock, memory });
+			await again.load();
+			again.root(T + i * 3600, T + DAY);
+			await clock.run(0);
+		}
+		expect(memory.writes.length, "three restarts").toBe(1);
+		again.root(T + DAY, T + 2 * DAY);
+		await clock.run(0);
+		expect(memory.writes.length).toBe(2);
+	});
+
+	it("shows by its start that the machine's clock is behind, and nothing by its end", async () => {
+		const behind = world({ wall: T - 30 * DAY, value: value(), uptime: 8000 });
+		await behind.time.load();
+		expect(behind.time.status(), "a stored start").toEqual({ state: "root", root: T });
+		const later = world({ wall: T + 30 * DAY, value: value(), uptime: 8000 });
+		await later.time.load();
+		expect(later.time.status(), "a stored end").toEqual({ state: "right", root: T });
+	});
+
 	it("goes on when a write fails", async () => {
 		const clock = createClock({ wall: 100 });
 		let writes = 0;

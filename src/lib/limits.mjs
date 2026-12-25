@@ -129,6 +129,7 @@ export const limits = freeze({
 		retry: { least: 3_600, most: 86_400 },
 		share: { good: 2, failed: 10 }
 	},
-	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: between two writes of the newest one.
+	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
+	// written when it began that much later than the one stored.
 	time: { root: 3_600, store: 86_400 }
 });

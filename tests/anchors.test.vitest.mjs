@@ -399,6 +399,19 @@ describe("a set that has ended", () => {
 		expect(waiting.value?.keys.length).toBe(1);
 	});
 
+	it("is handed to who waits when the clock comes back, even by a round that failed", async () => {
+		const world = createAnchorWorld();
+		await world.start();
+		world.zone.answer = quiet;
+		world.clock.shift(20 * DAY);
+		const waiting = ready(world);
+		await world.clock.run(0);
+		expect([state(world)[0], waiting.done]).toEqual(["none", false]);
+		world.clock.shift(-20 * DAY);
+		await world.clock.run(5_000);
+		expect(waiting.value?.keys.length, "who waited").toBe(1);
+	});
+
 	it("starts no round while lost and none after stop", async () => {
 		const world = createAnchorWorld();
 		world.zone.keys = [world.signers.c.key];
@@ -489,6 +502,32 @@ describe("Digby's time and the keys", () => {
 		};
 		await world.start();
 		expect(world.made.time.status().root, "an SOA no current key signed").toBe(REAL - 3600);
+		expect(state(world)).toEqual(["known", null]);
+	});
+
+	it("moves nothing by an SOA with a wrong signature", async () => {
+		const world = createAnchorWorld();
+		world.zone.answer = (query, { type: wanted }) => {
+			if (wanted !== type.SOA) return undefined;
+			world.zone.forged = true;
+			const reply = world.soaReply(query);
+			world.zone.forged = false;
+			return reply;
+		};
+		await world.start();
+		expect(world.asked(type.SOA).length, "it was asked for").toBeGreaterThan(0);
+		expect(world.made.time.status().root, "a forged SOA").toBe(null);
+		expect(state(world), "the keys are used all the same").toEqual(["known", null]);
+	});
+
+	it("reads no date of the next century on a machine 75 years ahead, and is right once the machine is", async () => {
+		const off = 75 * 365 * DAY;
+		const world = createAnchorWorld({ off });
+		await world.start();
+		expect(world.made.time.status(), "75 years ahead").toEqual({ state: "wrong", root: REAL - 3600 });
+		world.clock.shift(-off);
+		await world.clock.run(5_000);
+		expect(world.made.time.wall()).toBe(world.clock.wall());
 		expect(state(world)).toEqual(["known", null]);
 	});
 
