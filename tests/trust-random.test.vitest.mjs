@@ -25,13 +25,58 @@ import { createRandom } from "./helpers/random.mjs";
 
 /** What a zone can be: signed; not signed; signed with an algorithm nobody has; not signed, below opt-out. */
 const KINDS = ["signed", "signed", "signed", "unsigned", "unknown", "optout"];
-const CHANGES = ["a record left out", "a signature turned", "signatures left out", "another address", "another zone's denial", "another rcode"];
+const CHANGES = [
+	"a record left out",
+	"a signature turned",
+	"signatures left out",
+	"another address",
+	"a set of another name",
+	"another zone's denial",
+	"another rcode"
+];
 
-const within = (name, above) => (above === "." ? name : `${name}.${above}`);
+const within = (name, above) => (above === "." ? `${name}.` : `${name}.${above}`);
+
+/** A random source that counts what is drawn from it, for the check that it doesn't come round. */
+function counted(seed) {
+	const random = createRandom({ seed });
+	const source = {
+		seed,
+		draws: 0,
+		int(max) {
+			source.draws++;
+			return random.int(max);
+		},
+		bytes(size) {
+			source.draws += size;
+			return random.bytes(size);
+		}
+	};
+	return source;
+}
+
+const DRAW = 4294967296;
+/** The first four numbers of a seed. */
+function start(seed) {
+	const random = createRandom({ seed });
+	return [random.int(DRAW), random.int(DRAW), random.int(DRAW), random.int(DRAW)];
+}
+
+/** Whether the first four numbers of a seed come again within so many draws. */
+function comesRound(seed, draws) {
+	const random = createRandom({ seed });
+	const first = [random.int(DRAW), random.int(DRAW), random.int(DRAW), random.int(DRAW)];
+	let window = first;
+	for (let i = 4; i < draws; i++) {
+		window = [window[1], window[2], window[3], random.int(DRAW)];
+		if (window.every((value, k) => value === first[k])) return true;
+	}
+	return false;
+}
 
 /** The tree of a seed: the zones for createTree, and for each name the state the model says and the address the tree has. */
 function plan(seed) {
-	const random = createRandom({ seed });
+	const random = counted(seed);
 	const pick = (list) => list[random.int(list.length)];
 	const zones = [{ name: ".", parent: null, kind: "signed", at: ROOT, secure: true }];
 	const count = 1 + random.int(5) + 1;
@@ -86,6 +131,23 @@ function changed(kind, message, world, random) {
 		if (!message.answers.some((each) => each.type === type.A)) return null;
 		return { ...message, answers: message.answers.map((each) => (each.type === type.A ? { ...each, data: { address: "10.0.99.99" } } : each)) };
 	}
+	if (kind === "a set of another name") {
+		const [asked] = message.answers.filter((each) => each.type !== type.RRSIG);
+		if (asked === undefined) return null;
+		const ofItsType = (each) => each.type === asked.type || (each.type === type.RRSIG && each.data.typeCovered === asked.type);
+		// The same type at another name, from any signed zone, written under this name; its signature comes with it.
+		const others = new Map();
+		for (const zone of Object.keys(world.tree.signers)) {
+			for (const each of world.tree.signed(zone).filter(ofItsType)) {
+				const name = each.name.toLowerCase();
+				if (name === asked.name.toLowerCase()) continue;
+				others.set(name, [...(others.get(name) ?? []), each]);
+			}
+		}
+		if (others.size === 0) return null;
+		const taken = some([...others.values()]).map((each) => ({ ...each, name: asked.name }));
+		return { ...message, answers: [...message.answers.filter((each) => !ofItsType(each)), ...taken] };
+	}
 	if (kind === "another zone's denial") {
 		const denials = (each) => each.type === type.NSEC || each.type === type.NSEC3 || (each.type === type.RRSIG && [type.NSEC, type.NSEC3].includes(each.data.typeCovered));
 		if (!message.authorities.some(denials)) return null;
@@ -96,43 +158,48 @@ function changed(kind, message, world, random) {
 }
 
 /** What is wrong with what came out, or null. */
-function wrongly(out, { name, zone, address }) {
+function wrongly(out, { name, zone, address }, ask = "set") {
 	if (out.error !== undefined) return null;
 	const { state, found, verdict } = out.value;
-	if (state === "insecure" && zone.secure) return `${name} of a secure zone came out unsigned`;
+	const what = ask === "zone" ? `the zone ${zone.name}` : name;
+	if (state === "insecure" && zone.secure) return `${what}, which is secure, came out unsigned`;
 	if (state !== "secure") return null;
-	if (!zone.secure) return `${name} of an unsigned zone came out secure`;
+	if (!zone.secure) return `${what}, which is unsigned, came out secure`;
+	if (ask === "zone") return null;
 	if (verdict !== undefined) return `${name}, which is there, was proven absent`;
 	const given = found.reply.message.answers.filter((each) => each.type === type.A && each.name.toLowerCase() === name).map((each) => each.data.address);
 	return given.length === 1 && given[0] === address ? null : `${name} came out secure with ${given.join(" ")}`;
 }
 
-/** A tree of a seed, one name of it looked up: unchanged, or with one change in one reply. */
-async function play(seed, { change, ...options } = {}) {
+/**
+ * A tree of a seed and one question about it: `set` looks a name up, `zone` asks for the state of a zone below the root.
+ * Unchanged, or with one change in one reply.
+ */
+async function play(seed, { change, ask = "set", ...options } = {}) {
 	const made = plan(seed);
-	const target = made.names[made.random.int(made.names.length)];
-	const counted = { replies: 0, applied: false };
+	const names = ask === "zone" ? made.names.filter((each) => each.zone.parent !== null) : made.names;
+	const target = names[made.random.int(names.length)];
+	const tally = { replies: 0, applied: false };
 	let world;
 	const altering = (message, { name }) => {
 		if (name === ".") return message;
-		counted.replies++;
-		if (change === undefined || counted.replies !== change.at) return message;
+		tally.replies++;
+		if (change === undefined || tally.replies !== change.at) return message;
 		const out = changed(change.kind, message, world, change.random);
-		counted.applied = out !== null;
+		tally.applied = out !== null;
 		return out ?? message;
 	};
 	world = await createTrustWorld(made.texts, { seed, tree: { change: altering }, ...options });
-	const out = await world.look(target.name);
-	return { world, out, target, counted };
+	const out = ask === "zone" ? await world.zone(target.zone.name) : await world.look(target.name);
+	return { made, world, out, target, tally };
 }
 
-/** The same, the change drawn again until it changes something. */
-async function changedPlay(seed, replies, options) {
-	const random = createRandom({ seed: seed + 100_000 });
+/** The same, the change drawn again until it changes something. `random` draws the changes. */
+async function changedPlay(seed, replies, { kind, random = counted(seed + 100_000), ...options } = {}) {
 	for (let attempt = 0; attempt < 30; attempt++) {
-		const change = { kind: options?.kind ?? CHANGES[random.int(CHANGES.length)], at: 1 + random.int(replies), random };
+		const change = { kind: kind ?? CHANGES[random.int(CHANGES.length)], at: 1 + random.int(replies), random };
 		const run = await play(seed, { ...options, change });
-		if (run.counted.applied) return { ...run, kind: change.kind };
+		if (run.tally.applied) return { ...run, kind: change.kind, at: change.at };
 	}
 	return null;
 }
@@ -144,22 +211,47 @@ describe("trees made up from a seed", () => {
 			const tally = new Map();
 			const add = (key) => tally.set(key, (tally.get(key) ?? 0) + 1);
 			const faults = [];
+			const layouts = new Set();
+			const cases = new Set();
+			const changes = new Set();
+			const sources = [];
 			for (let seed = first; seed < first + 100; seed++) {
-				const plain = await play(seed);
-				const expected = plain.target.zone.secure ? "secure" : "insecure";
-				add(`${plain.target.zone.kind} zone, ${expected}`);
-				if (plain.out.value?.state !== expected) {
-					faults.push(`seed ${seed}: ${plain.target.name} ${plain.out.value?.state ?? plain.out.error?.code}, the model ${expected}`);
-					continue;
+				const plains = {};
+				// The model and both questions, unchanged.
+				for (const ask of ["set", "zone"]) {
+					const plain = await play(seed, { ask });
+					plains[ask] = plain;
+					sources.push(plain.made.random);
+					const expected = plain.target.zone.secure ? "secure" : "insecure";
+					const layout = JSON.stringify(plain.made.texts);
+					layouts.add(layout);
+					cases.add(JSON.stringify([ask, ask === "zone" ? plain.target.zone.name : plain.target.name, layout]));
+					add(`${ask}: ${plain.target.zone.kind} zone, ${expected}`);
+					if (plain.out.value?.state !== expected) {
+						faults.push(`seed ${seed}, ${ask}: ${plain.target.name} ${plain.out.value?.state ?? plain.out.error?.code}, the model ${expected}`);
+					}
 				}
-				const run = await changedPlay(seed, plain.counted.replies);
+				// One change, in the name's lookup and in the zone's question by turns.
+				const ask = seed % 2 === 0 ? "set" : "zone";
+				const changer = counted(seed + 100_000);
+				sources.push(changer);
+				const run = await changedPlay(seed, plains[ask].tally.replies, { ask, random: changer });
 				if (run === null) continue;
-				add(`changed: ${run.kind}`);
-				const fault = wrongly(run.out, run.target);
-				if (fault !== null) faults.push(`seed ${seed}, ${run.kind}: ${fault}`);
+				add(`changed ${ask}: ${run.kind}`);
+				changes.add(JSON.stringify([ask, run.kind, run.at, run.target.name, JSON.stringify(run.made.texts)]));
+				const fault = wrongly(run.out, run.target, ask);
+				if (fault !== null) faults.push(`seed ${seed}, ${ask}, ${run.kind}: ${fault}`);
 			}
-			console.log(`seeds ${first} to ${first + 99}: ${JSON.stringify(Object.fromEntries([...tally].sort()))}`);
+			console.log(
+				`seeds ${first} to ${first + 99}: ${layouts.size} different layouts, ${cases.size} different cases, ${changes.size} different changes; ` +
+					JSON.stringify(Object.fromEntries([...tally].sort()))
+			);
 			expect(faults).toEqual([]);
+			expect(layouts.size).toBeGreaterThan(90);
+			expect(tally.get("changed set: a set of another name") ?? 0).toBeGreaterThan(0);
+			// The generator: no two seeds begin alike, and none comes round within what was drawn from it.
+			expect(new Set(sources.map((source) => String(start(source.seed)))).size).toBe(200);
+			expect(sources.filter((source) => comesRound(source.seed, source.draws)).map((source) => source.seed)).toEqual([]);
 		},
 		600_000
 	);
@@ -169,7 +261,7 @@ describe("trees made up from a seed", () => {
 		let found = 0;
 		for (let seed = 1; seed <= 60; seed++) {
 			const plain = await play(seed, { verdict });
-			const run = await changedPlay(seed, plain.counted.replies, { verdict, kind: "another address" });
+			const run = await changedPlay(seed, plain.tally.replies, { verdict, kind: "another address" });
 			if (run !== null && wrongly(run.out, run.target) !== null) found++;
 		}
 		console.log(`with every check said to be good, ${found} of 60 seeds showed it`);

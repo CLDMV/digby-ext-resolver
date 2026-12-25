@@ -18,8 +18,6 @@
  * a time, a call that is let go in the middle.
  */
 
-import v8 from "node:v8";
-import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { SIGN, addresses, chain, createTrustWorld, crowded, delegate, made, said, signedSet, signs, type, wrong } from "./helpers/trusting.mjs";
 import { direct } from "./helpers/anchors.mjs";
@@ -27,9 +25,6 @@ import { direct } from "./helpers/anchors.mjs";
 const SUB_ZONE = "sub.example.com.";
 const WWW = "www.sub.example.com.";
 const OTHER = "203.0.113.7";
-
-v8.setFlagsFromString("--expose-gc");
-const gc = vm.runInNewContext("gc");
 
 const record = (name, last = 1) => ({ name, type: type.A, class: 1, ttl: 300, data: { address: `10.0.10.${last}` } });
 const badOnes = (world) => world.kept("bad").map((entry) => entry.key);
@@ -223,7 +218,7 @@ describe("the end of a call", () => {
 	it.each([
 		["that ran to its end", undefined],
 		["that was let go", 3]
-	])("holds on to nothing after a call %s", async (_, at) => {
+	])("holds nothing of the call in its work after a call %s", async (_, at) => {
 		const controller = new AbortController();
 		let count = 0;
 		const run = (...args) => {
@@ -231,18 +226,45 @@ describe("the end of a call", () => {
 			return direct(...args);
 		};
 		const world = await createTrustWorld(chain(), { run });
+		const sizes = (work) => Object.values(work).filter((each) => each instanceof Map).map((each) => each.size);
 		let held;
-		await world.run(
-			(work, call) => {
-				held = new WeakRef(work);
-				return world.judge(work, call, WWW);
+		let before;
+		const out = await world.run(
+			async (work, call) => {
+				held = work;
+				try {
+					return await world.judge(work, call, WWW);
+				} finally {
+					before = sizes(work);
+				}
 			},
 			{ signal: controller.signal }
 		);
+		// What was still on its way has had its turn.
 		await world.clock.run(10_000);
 		await new Promise((resolve) => setImmediate(resolve));
-		gc();
-		expect(held.deref()).toBeUndefined();
+		expect(out.error?.code).toBe(at === undefined ? undefined : "timeout");
+		expect(before.some((size) => size > 0)).toBe(true);
+		expect({ maps: sizes(held), call: held.call, denial: held.denial, leave: held.leave }).toEqual({
+			maps: [0, 0, 0, 0, 0, 0],
+			call: null,
+			denial: null,
+			leave: null
+		});
+	});
+
+	// walk.run aborts the call's signal when the call has ended, so a listener that is left on would run then.
+	it("lets the checks go once for a call that ran to its end, not again when the walk aborts its signal", async () => {
+		const world = await createTrustWorld(chain());
+		const { leave } = world.verify;
+		let left = 0;
+		world.verify.leave = (call) => {
+			left++;
+			return leave(call);
+		};
+		const out = await world.look(WWW);
+		expect(said(out)).toBe("secure null");
+		expect(left).toBe(1);
 	});
 
 	it("gives up a check that is still out when it is let go", async () => {
