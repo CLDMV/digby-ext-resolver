@@ -503,7 +503,7 @@ export function createWalk({ ask, cuts, ranges, root, store }) {
 		/**
 		 * The first reply that settles a name: an answer, a CNAME or DNAME on the way, NODATA or NXDOMAIN.
 		 * @param {object} call from `run`
-		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object) => boolean }} request
+		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean }} request
 		 *   `start` is `{ zone, list, origin, from }`: the servers to begin with, and the zone the walk never leaves upwards
 		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept

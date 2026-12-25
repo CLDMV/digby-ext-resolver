@@ -22,7 +22,7 @@
  * A call keeps nothing of its `options` once it has ended, and hangs no listener of its own.
  */
 
-import { redirects, rejection } from "./ask.mjs";
+import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import { sets } from "./sets.mjs";
@@ -77,63 +77,109 @@ export function follow(target, { seen, stop, hidden }) {
 	return { name, stopped: false };
 }
 
+/**
+ * A reply's answer records, read once: class IN and within the zone of the server, as record sets by owner. Everything that reads an
+ * answer section reads this.
+ * @param {object} message the decoded reply
+ * @param {string} zone
+ * @param {boolean} whole is it a reply to the whole name? Of the reply to a shortened one only the DNAMEs are read
+ * @returns {Map<string, object[]> | null} null: reading it would take more work than one reply gets
+ */
+function indexOf(message, zone, whole) {
+	const { domain, constants } = wire();
+	const types = constants.type();
+	// Counted before it is done: the records, and for each name that is looked up in the index its labels.
+	let work = message.answers.length + message.authorities.length;
+	if (work > limits.reply.work) return null;
+	const about = (record) => whole || record.type === types.DNAME || (record.type === types.RRSIG && record.data.typeCovered === types.DNAME);
+	const records = spoken(message.answers, zone).filter(about);
+	for (const record of records) if (record.type === types.CNAME || record.type === types.DNAME) work += domain.count(record.name);
+	if (work > limits.reply.work) return null;
+	const index = new Map();
+	for (const set of sets(records)) {
+		const key = domain.key(set.name);
+		if (!index.has(key)) index.set(key, []);
+		index.get(key).push(set);
+	}
+	return index;
+}
+
+/** The set of one type at a name, undefined when the reply has none. */
+const setAt = (index, name, type) => index.get(wire().domain.key(name))?.find((set) => set.type === type);
+
+/** The DNAME that redirects a name: that of the owner above it nearest the root, as a server meets them on its way down. */
+function redirecting(index, name) {
+	const { domain, constants } = wire();
+	const { DNAME } = constants.type();
+	const count = domain.count(name);
+	for (let i = 0; i < count; i++) {
+		const set = setAt(index, domain.last(name, i), DNAME);
+		if (set !== undefined) return set;
+	}
+	return undefined;
+}
+
 /** The name a DNAME gives a name below its owner, null when that would be too long. */
-const rewritten = (name, dname) => wire().domain.rebase(name, dname.name, dname.data.target);
+const rewritten = (name, dname) => wire().domain.rebase(name, dname.name, dname.records[0].data.target);
+
+/** A name has one CNAME and one DNAME: records of either that lead to different targets contradict each other. */
+const single = (set) => set.records.every((record) => wire().domain.equal(record.data.target, set.records[0].data.target));
 
 /**
- * What the records of a reply say about one name, for a question of one type.
+ * What a reply says about one name, for a question of one type.
  * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], long?: true }} `end`: the records that settle the
  *   name, with their signatures. `cname`: the link to the next name, with its signatures and the DNAMEs it came from. `long`: a DNAME
  *   leads to a name that is too long. Nothing at all: the reply has nothing
  */
-function step(records, name, type) {
+function step(index, name, type) {
 	const { domain, constants } = wire();
 	const types = constants.type();
-	const own = records.filter((record) => domain.equal(record.name, name));
-	const held = sets(own);
-	const signaturesOf = (covered) => held.find((set) => set.type === covered)?.signatures ?? [];
-	const found = own.filter((record) => record.type === type);
-	if (followed(type) && found.length > 0) return { end: [...found, ...signaturesOf(type)] };
-
-	const sent = own.filter((record) => record.type === types.CNAME);
-	const link = () => {
-		const [set] = sets(sent);
-		return { ...set.records[0], ttl: set.ttl };
-	};
-	const above = records.filter((record) => redirects(record, name));
-	if (above.length > 0) {
-		// The one nearest the root, as a server meets them on its way down.
-		const top = above.reduce((first, record) => (domain.count(record.name) < domain.count(first.name) ? record : first));
-		const [dname] = sets(records).filter((set) => set.type === types.DNAME && domain.equal(set.name, top.name));
-		const target = rewritten(name, dname.records[0]);
-		if (target === null) return { long: true };
-		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: dname.ttl, data: { target } };
-		return {
-			cname: sent.length > 0 ? link() : made,
-			signatures: signaturesOf(types.CNAME),
-			dnames: [...dname.records, ...dname.signatures]
-		};
+	const held = index.get(domain.key(name)) ?? [];
+	const all = (set) => (set === undefined ? [] : [...set.records, ...set.signatures]);
+	const sent = setAt(index, name, types.CNAME);
+	const link = () => ({ ...sent.records[0], ttl: sent.ttl });
+	if (followed(type)) {
+		// A signature lies with the set it covers, so those that are asked for are in several places.
+		const found =
+			type === types.RRSIG
+				? held.flatMap((set) => (set.type === types.RRSIG ? set.records : set.signatures))
+				: all(setAt(index, name, type));
+		if (found.length > 0) return { end: found };
 	}
-	if (sent.length > 0 && followed(type)) return { cname: link(), signatures: signaturesOf(types.CNAME), dnames: [] };
-	if (followed(type)) return {};
-	const end = type === types.ANY ? own : [...sent, ...signaturesOf(types.CNAME)];
+	const above = redirecting(index, name);
+	if (above !== undefined) {
+		const target = rewritten(name, above);
+		if (target === null) return { long: true };
+		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: above.ttl, data: { target } };
+		return { cname: sent === undefined ? made : link(), signatures: sent?.signatures ?? [], dnames: all(above) };
+	}
+	if (followed(type)) return sent === undefined ? {} : { cname: link(), signatures: sent.signatures, dnames: [] };
+	const end = type === types.ANY ? held.flatMap(all) : all(sent);
 	return end.length > 0 ? { end } : {};
 }
 
 /**
- * Is a reply one that can be read? Not when a CNAME in it differs from what a DNAME above it gives: then the whole reply is refused.
- * It goes to no target.
+ * Is a reply one that can be read? Not when reading it takes too much work, when it contradicts itself, or when a CNAME in it differs from
+ * what the DNAME above it gives: then the whole reply is refused. It goes to no target.
  * @returns {boolean} false: the next server is asked
  */
-function sound(message) {
+function sound(index) {
+	if (index === null) return false;
 	const { domain, constants } = wire();
-	const records = spoken(message.answers, ".");
-	const agrees = (cname) =>
-		records
-			.filter((record) => redirects(record, cname.name))
-			.map((dname) => rewritten(cname.name, dname))
-			.every((target) => target === null || domain.equal(cname.data.target, target));
-	return records.filter((record) => record.type === constants.type().CNAME).every(agrees);
+	const types = constants.type();
+	for (const held of index.values()) {
+		for (const set of held) {
+			if (set.type !== types.CNAME && set.type !== types.DNAME) continue;
+			const above = redirecting(index, set.name);
+			// A DNAME below another one says nothing: the names there are redirected already.
+			if (set.type === types.DNAME && above !== undefined) continue;
+			if (!single(set)) return false;
+			if (set.type === types.DNAME || above === undefined) continue;
+			const target = rewritten(set.name, above);
+			if (target !== null && !domain.equal(set.records[0].data.target, target)) return false;
+		}
+	}
+	return true;
 }
 
 /** New objects all the way down, frozen, with octets of their own, so that no packet stays alive through a result. */
@@ -148,20 +194,23 @@ function frozen(value) {
 }
 
 /**
- * What the client gets of a list of records: each set once, with its lowest TTL and its signatures, and without the records of DNSSEC
- * that it didn't ask for. For both sections.
+ * What the client gets of a list of records: each set once, with its lowest TTL and its signatures, one record of a CNAME or DNAME, and
+ * without the records of DNSSEC that it didn't ask for. For both sections.
  * @param {object[]} records
  * @param {{ type: number, wanted: boolean }} question
- * @param {boolean} atName are these the records at the name the chain ended at, where the type asked for counts
+ * @param {string | null} at the name the chain ended at, where the type asked for counts
  * @returns {object[]}
  */
-function seenBy(records, { type, wanted }, atName) {
-	const types = wire().constants.type();
+function seenBy(records, { type, wanted }, at) {
+	const { domain, constants } = wire();
+	const types = constants.type();
 	const dnssec = [types.RRSIG, types.NSEC, types.NSEC3];
-	const shows = (record) => wanted || !dnssec.includes(record.type) || (atName && record.type === type);
+	const shows = (record) =>
+		wanted || !dnssec.includes(record.type) || (at !== null && record.type === type && domain.equal(record.name, at));
+	const alone = (set) => (set.type === types.CNAME || set.type === types.DNAME ? set.records.slice(0, 1) : set.records);
 	return sets(records).flatMap((set) =>
 		[
-			...set.records.map((record) => [record, set.ttl]),
+			...alone(set).map((record) => [record, set.ttl]),
 			...set.signatures.map((record) => [record, Math.min(record.ttl, set.ttl)])
 		]
 			.filter(([record]) => shows(record))
@@ -171,18 +220,25 @@ function seenBy(records, { type, wanted }, atName) {
 
 /** The result in the order of design 3.2: the CNAMEs, the DNAMEs that made one, the signatures of the CNAMEs, the end of the chain. */
 function shaped(parts, question) {
-	const types = wire().constants.type();
-	const links = seenBy([...parts.cnames, ...parts.signatures], question, false);
+	const { domain, constants } = wire();
+	const types = constants.type();
+	const links = seenBy([...parts.cnames, ...parts.signatures], question, parts.at);
+	// The DNAMEs and the end of the chain in one pass: a DNAME that is both comes out once.
+	const tail = seenBy([...parts.dnames, ...parts.end], question, parts.at);
+	const owners = new Set(parts.dnames.map((record) => domain.key(record.name)));
+	const redirected = (record) =>
+		(record.type === types.DNAME || (record.type === types.RRSIG && record.data.typeCovered === types.DNAME)) &&
+		owners.has(domain.key(record.name));
 	const answers = [
 		...links.filter((record) => record.type === types.CNAME),
-		...seenBy(parts.dnames, question, false),
+		...tail.filter(redirected),
 		...links.filter((record) => record.type !== types.CNAME),
-		...seenBy(parts.end, question, true)
+		...tail.filter((record) => !redirected(record))
 	];
 	return Object.freeze({
 		rcode: parts.rcode,
 		answers: Object.freeze(answers),
-		authorities: Object.freeze(seenBy(parts.authorities, question, false)),
+		authorities: Object.freeze(seenBy(parts.authorities, question, null)),
 		authenticated: false,
 		next: parts.next
 	});
@@ -223,7 +279,7 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 		const IN = constants.class().IN;
 		const { type } = question;
 		const asks = { type, wanted: options.dnssec?.wanted === true };
-		const parts = { rcode: constants.rcode().NOERROR, cnames: [], signatures: [], dnames: [], end: [], authorities: [], next: null };
+		const parts = { rcode: constants.rcode().NOERROR, cnames: [], signatures: [], dnames: [], end: [], at: null, authorities: [], next: null };
 		let name = domain.canonical(question.name);
 		const way = { seen: new Set([fold(name)]), stop: (each) => options.stop(each), hidden: (each) => hidden(each, options) };
 
@@ -231,23 +287,24 @@ export function createResolve({ walk, start = unrouted, hidden = () => false, mi
 			// One `find` for each name the replies before didn't settle.
 			const asked = name;
 			const begin = start({ name: asked, type, class: IN }, options);
-			const { reply, zone } = await walk.find(call, {
-				name: asked,
-				type,
-				start: begin,
-				accept: (each) => sound(each.message)
-			});
+			const read = new WeakMap();
+			const accept = (each, server, zone) => {
+				read.set(each, indexOf(each.message, zone, true));
+				return sound(read.get(each));
+			};
+			const { reply, zone } = await walk.find(call, { name: asked, type, start: begin, accept });
 			// The walk also hands back the reply to a shortened name, for the DNAME in it. That reply says nothing else about the whole name.
 			const whole = domain.equal(reply.message.questions[0].name, asked);
-			const about = (record) =>
-				whole || record.type === types.DNAME || (record.type === types.RRSIG && record.data.typeCovered === types.DNAME);
-			const answers = spoken(reply.message.answers, zone).filter(about);
+			// A reply to the whole name was read when it was accepted. The reply to a shortened one is read the same way here.
+			const index = read.get(reply) ?? indexOf(reply.message, zone, whole);
+			if (!read.has(reply) && !sound(index)) throw rejection("failed", "the reply to a shortened name can't be read");
 
 			for (let linked = false; ; linked = true) {
-				const found = step(answers, name, type);
+				const found = step(index, name, type);
 				if (found.long) throw rejection("failed", "a DNAME leads to a name that is too long");
 				if (found.end !== undefined) {
 					parts.end = found.end;
+					parts.at = name;
 					return shaped(parts, asks);
 				}
 				if (found.cname === undefined) {

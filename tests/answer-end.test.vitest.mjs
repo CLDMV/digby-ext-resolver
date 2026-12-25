@@ -26,6 +26,7 @@ import { describe, expect, it } from "vitest";
 import { settle } from "./helpers/asking.mjs";
 import { types } from "./helpers/walking.mjs";
 import { optionsFor, world } from "./helpers/answering.mjs";
+import { wellFormed } from "./helpers/shape.mjs";
 import { createResolve } from "../src/lib/answer.mjs";
 
 v8.setFlagsFromString("--expose-gc");
@@ -60,6 +61,7 @@ describe("the end of a call", () => {
 		const where = chained();
 		const { signal } = new AbortController();
 		const out = await settle(where, resolver(where)(QUESTION, optionsFor({ signal })));
+		expect(wellFormed(out.value, QUESTION)).toBe(true);
 		expect(out.value?.answers.length).toBe(3);
 		expect(await left(where, signal)).toEqual([0, 0, 0, 0]);
 	});

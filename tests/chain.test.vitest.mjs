@@ -23,6 +23,7 @@ import { createRandom } from "./helpers/random.mjs";
 import { asked, respond, types } from "./helpers/walking.mjs";
 import { rrsig } from "./helpers/referrals.mjs";
 import { wire } from "./helpers/codec.mjs";
+import { setWire } from "../src/lib/codec.mjs";
 import { COM, NET, ORG, a, ask, cname, dname, lines, says, soa, stopper, ttls, world } from "./helpers/answering.mjs";
 
 /** A label of the longest length there is. */
@@ -395,6 +396,165 @@ describe("a DNAME in the reply to a shortened name", () => {
 		says(where, NET, { "y.d.example.net.": { answers: [{ ...dname("d.example.net.", "t.example.net."), class: 3 }] } });
 		const out = await ask(where, "x.y.d.example.net.");
 		expect([out.error?.code, out.value]).toEqual(["failed", undefined]);
+	});
+});
+
+describe("a reply to a shortened name that contradicts itself", () => {
+	it("short-two: fails for two different DNAMEs at one name", async () => {
+		const where = world();
+		says(where, NET, {
+			"y.d.example.net.": { answers: [dname("d.example.net.", "t.example.net."), dname("d.example.net.", "u.example.net.")] }
+		});
+		const out = await ask(where, "x.y.d.example.net.");
+		expect([out.error?.code, out.value]).toEqual(["failed", undefined]);
+	});
+});
+
+/** A world with two servers for example.net.: the one asked first says `bad` about a name, the other `good`. */
+function twoServers(name, bad, good) {
+	const where = world({ second: true });
+	let first = null;
+	for (const address of [NET, "203.0.113.8"]) {
+		says(where, address, {
+			[name]: () => {
+				first ??= address;
+				return address === first ? bad : good;
+			}
+		});
+	}
+	return where;
+}
+
+describe("one reading of a reply", () => {
+	const good = { answers: [cname("www.example.net.", "z.example.net."), a("z.example.net.", "203.0.113.9")] };
+	const taken = ["www.example.net. CNAME z.example.net.", "z.example.net. A 203.0.113.9"];
+
+	it("below: ignores a second DNAME below the first", async () => {
+		const where = world();
+		says(where, NET, {
+			"x.e.d.example.net.": {
+				answers: [
+					dname("e.d.example.net.", "other.example.net."),
+					dname("e.d.example.net.", "more.example.net."),
+					dname("d.example.net.", "t.example.net."),
+					cname("x.e.d.example.net.", "x.e.t.example.net."),
+					a("x.e.t.example.net.", "203.0.113.9")
+				]
+			}
+		});
+		const out = await ask(where, "x.e.d.example.net.");
+		expect(lines(out.value?.answers ?? [])).toEqual([
+			"x.e.d.example.net. CNAME x.e.t.example.net.",
+			"d.example.net. DNAME t.example.net.",
+			"x.e.t.example.net. A 203.0.113.9"
+		]);
+	});
+
+	it("two-cnames: sets aside a reply with two different CNAMEs at one name, and asks the next server", async () => {
+		const bad = { answers: [cname("www.example.net.", "x.example.net."), cname("www.example.net.", "y.example.net.")] };
+		const where = twoServers("www.example.net.", bad, good);
+		const out = await ask(where, "www.example.net.");
+		expect(lines(out.value?.answers ?? [])).toEqual(taken);
+	});
+
+	it("letters: takes two CNAMEs whose targets differ in letters alone as one", async () => {
+		const where = world();
+		says(where, NET, {
+			"www.example.net.": { answers: [cname("www.example.net.", "z.example.net."), cname("www.example.net.", "Z.example.net.")] }
+		});
+		for (const type of ["CNAME", "ANY"]) {
+			const out = await ask(where, "www.example.net.", { type });
+			expect([type, lines(out.value?.answers ?? [])]).toEqual([type, ["www.example.net. CNAME z.example.net."]]);
+		}
+	});
+
+	it("two-dnames: sets aside a reply with two different DNAMEs at one name", async () => {
+		const bad = { answers: [dname("d.example.net.", "x.example.net."), dname("d.example.net.", "y.example.net.")] };
+		const good = { answers: [dname("d.example.net.", "z.example.net."), a("w.z.example.net.", "203.0.113.9")] };
+		const out = await ask(twoServers("w.d.example.net.", bad, good), "w.d.example.net.");
+		expect(lines(out.value?.answers ?? [])).toEqual([
+			"w.d.example.net. CNAME w.z.example.net.",
+			"d.example.net. DNAME z.example.net.",
+			"w.z.example.net. A 203.0.113.9"
+		]);
+	});
+
+	it("zone: doesn't count a DNAME from above the zone against the CNAME below it", async () => {
+		const where = world();
+		says(where, NET, { "www.example.net.": { answers: [dname("net.", "org."), ...good.answers] } });
+		const out = await ask(where, "www.example.net.");
+		expect(lines(out.value?.answers ?? [])).toEqual(taken);
+	});
+
+	it("once: gives a DNAME that made a link and ends the chain once", async () => {
+		const where = world({ net: "d DNAME e.example.net.\nx.e CNAME d.example.net." });
+		const out = await ask(where, "x.d.example.net.", { type: "DNAME" });
+		expect(lines(out.value?.answers ?? [])).toEqual([
+			"x.d.example.net. CNAME x.e.example.net.",
+			"x.e.example.net. CNAME d.example.net.",
+			"d.example.net. DNAME e.example.net."
+		]);
+	});
+});
+
+/** How often the wire's name functions are called while `run` runs. */
+async function counted(run) {
+	let calls = 0;
+	const domain = {};
+	for (const name of ["canonical", "key", "equal", "within", "last", "count", "rebase"]) {
+		domain[name] = (...args) => {
+			calls++;
+			return wire.domain[name](...args);
+		};
+	}
+	const { decode, encode, errors, constants, rdata, type, address } = wire;
+	setWire({ decode, encode, errors, constants, rdata, type, address, domain });
+	try {
+		return { out: await run(), calls };
+	} finally {
+		setWire(wire);
+	}
+}
+
+describe("the work one reply gets", () => {
+	const good = { answers: [a("www.example.net.", "203.0.113.9")] };
+	const answer = ["www.example.net. A 203.0.113.9"];
+	/** A reply that could be read, with `cnames` aliases below a DNAME and `dnames` other DNAMEs beside its answer. */
+	const large = (cnames, dnames) => ({
+		answers: [
+			cname("www.example.net.", "t.example.net."),
+			a("t.example.net.", "203.0.113.66"),
+			dname("d.example.net.", "e.example.net."),
+			...Array.from({ length: cnames }, (_, i) => cname(`x${i}.d.example.net.`, `x${i}.e.example.net.`)),
+			...Array.from({ length: dnames }, (_, i) => dname(`y${i}.example.net.`, "z.example.net."))
+		]
+	});
+	/** The octets of the reply of the server asked first. */
+	const octets = (where) => {
+		const [call] = where.exchange.calls.filter((each) => wire.decode(each.data).questions[0].name.toLowerCase() === "www.example.net.");
+		return wire.encode({ ...wire.decode(call.data), answers: large(1100, 1100).answers }).length;
+	};
+
+	it("hostile: refuses a reply of 64 KB by its number of records, before it reads a name in it", async () => {
+		const where = twoServers("www.example.net.", large(1100, 1100), good);
+		const { out, calls } = await counted(() => ask(where, "www.example.net."));
+		expect(octets(where)).toBeGreaterThan(50000);
+		expect(octets(where)).toBeLessThan(65536);
+		expect(lines(out.value?.answers ?? [])).toEqual(answer);
+		expect(calls).toBeLessThan(2000);
+	});
+
+	it("labels: refuses a reply whose names have too many labels to look up", async () => {
+		const where = twoServers("www.example.net.", large(600, 0), good);
+		const out = await ask(where, "www.example.net.");
+		expect(lines(out.value?.answers ?? [])).toEqual(answer);
+	});
+
+	it("linear: reads a large reply with a number of name calls that goes with its records, not with their square", async () => {
+		const where = twoServers("www.example.net.", large(200, 200), good);
+		const { out, calls } = await counted(() => ask(where, "www.example.net."));
+		expect(lines(out.value?.answers ?? [])).toEqual(["www.example.net. CNAME t.example.net.", "t.example.net. A 203.0.113.66"]);
+		expect(calls).toBeLessThan(12000);
 	});
 });
 

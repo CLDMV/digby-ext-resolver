@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import { types, route } from "./helpers/walking.mjs";
 import { ds, nsec, nsec3, ns, rrsig } from "./helpers/referrals.mjs";
 import { settle } from "./helpers/asking.mjs";
-import { showsSigned } from "./helpers/shape.mjs";
+import { showsSigned, wellFormed } from "./helpers/shape.mjs";
 import { NET, a, ask, cname, dname, lines, optionsFor, says, soa, stopper, ttls, world } from "./helpers/answering.mjs";
 import { createResolve } from "../src/lib/answer.mjs";
 
@@ -277,6 +277,7 @@ describe("createResolve", () => {
 		const where = world({ net: "www CNAME b\nb A 203.0.113.9" });
 		const resolve = createResolve({ walk: where.walk, clock: where.clock });
 		const out = await settle(where, resolve({ name: "www.example.net.", type: types.A, class: 1 }, optionsFor({ stop })));
+		expect(wellFormed(out.value, { name: "www.example.net.", type: types.A, class: 1 })).toBe(true);
 		expect([out.value?.answers.length, stop.calls]).toEqual([2, [`b.${ZONE}`]]);
 	});
 });

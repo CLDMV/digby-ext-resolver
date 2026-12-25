@@ -414,7 +414,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 	/**
 	 * One question to the servers of one cut, until one gives a usable reply.
 	 *
-	 * With `short` (a shortened name) each server is asked once. `accept(reply, server)` returning false makes a reply of no use; a
+	 * With `short` (a shortened name) each server is asked once. `accept(reply, server, zone)` returning false makes a reply of no use; a
 	 * throw of it ends the question. `more` returns further servers, null when there are none, or false when there may be some
 	 * that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
 	 * try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
@@ -470,7 +470,7 @@ export function createAsk({ exchange, clock, random, servers, may }) {
 			const facts = seen.get(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower }, facts);
 			if (out.reply !== undefined) {
-				if (accept === undefined || accept(out.reply, server) !== false) return out.reply;
+				if (accept === undefined || accept(out.reply, server, zone) !== false) return out.reply;
 				facts.reasons.add("failed");
 				if (pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 				return null;
