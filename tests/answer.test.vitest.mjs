@@ -126,7 +126,7 @@ describe("a denial", () => {
 });
 
 describe("the DS of a zone that has a route", () => {
-	const start = () => route(NET, ZONE);
+	const start = () => ({ start: route(NET, ZONE), apart: false });
 
 	it("C10: is what the zone's own servers say, with the signed SOA the engine looks for", async () => {
 		const where = saying({ authorities: [soa(ZONE), sig(ZONE, types.SOA)] }, ZONE);
@@ -187,14 +187,14 @@ describe("what resolve hands the walk", () => {
 	it("asks start for every name of the chain, with the options, and asks what it gives", async () => {
 		const where = world({ net: "www CNAME a.example.org.", org: "a A 203.0.113.9" });
 		const seen = [];
-		const start = (question, options) => {
-			seen.push([question.name.toLowerCase(), question.type, question.class, options.route]);
-			return null;
+		const start = (name, options, from) => {
+			seen.push([name.toLowerCase(), options.route, from?.kind]);
+			return { start: null, apart: false };
 		};
 		await ask(where, WWW, { route: "r", resolver: { start } });
 		expect(seen).toEqual([
-			[WWW, types.A, 1, "r"],
-			["a.example.org.", types.A, 1, "r"]
+			[WWW, "r", undefined],
+			["a.example.org.", "r", undefined]
 		]);
 	});
 
