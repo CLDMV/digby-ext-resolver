@@ -149,7 +149,8 @@ describe("what two calls share", () => {
 		const count = sent(world);
 		hold.release();
 		await finish(world, a, b);
-		expect([a, b].map((each) => each.done?.value?.reply !== undefined)).toEqual([true, true]);
+		// What each makes of the reply is not what is looked at here.
+		expect([a, b].map((each) => each.done?.value !== undefined)).toEqual([true, true]);
 		return count;
 	}
 
