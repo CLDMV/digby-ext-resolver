@@ -53,6 +53,7 @@ function spoken(records, zone) {
 /** The codes of a check that couldn't be finished. */
 const UNFINISHED = new Set(["limit", "timeout", "unreachable", "failed", "unready"]);
 const unfinished = (error) => error.aborted !== true && UNFINISHED.has(error.code);
+const tooLong = () => rejection("failed", "a DNAME leads to a name that is too long");
 
 /** What a check of `trust` says, when it is a proof and not merely that somebody said so: secure, and nothing passed over by opt-out. */
 const proven = (out) => out.state === "secure" && out.optout !== true;
@@ -150,7 +151,8 @@ function single(set) {
  * @returns {{ end?: object[], cname?: object, signatures?: object[], dnames?: object[], alias?: object, dname?: object, made?: object,
  *   long?: true } | null} `end`: the records that settle the name, with their signatures. `cname`: the link to the next name, with its
  *   signatures and the DNAMEs it came from. `alias` and `dname` are the sets that are checked for it, `made` the CNAME the DNAME gives.
- *   `long`: a DNAME leads to a name that is too long. Nothing at all: the reply has nothing. null: what it has contradicts itself
+ *   `long`: the DNAME, in `dname`, leads to a name that is too long. Nothing at all: the reply has nothing. null: what it has
+ *   contradicts itself
  */
 function step(index, name, type) {
 	const { domain, constants } = wire();
@@ -164,7 +166,7 @@ function step(index, name, type) {
 	if (above !== undefined) {
 		if (!single(above)) return null;
 		const target = rewritten(name, above);
-		if (target === null) return { long: true };
+		if (target === null) return { long: true, dname: above };
 		if (sent !== undefined && !sent.records.every((record) => domain.equal(record.data.target, target))) return null;
 		const made = { name, type: types.CNAME, class: constants.class().IN, ttl: above.ttl, data: { target } };
 		const cname = sent === undefined ? made : link();
@@ -348,17 +350,14 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		}
 
 		/** What a reply has at its `place`th step: a link, or what settles the name. */
-		function itemOf(got, place) {
-			const item = got.links[place] ?? got.last;
-			if (item.long) throw rejection("failed", "a DNAME leads to a name that is too long");
-			return item;
-		}
+		const itemOf = (got, place) => got.links[place] ?? got.last;
 
 		/* What goes into the answer for one step: as it came, or with what `trust` says of it. */
 
 		/** The step as the reply has it. */
 		function asCame(got, place, name) {
 			const item = itemOf(got, place);
+			if (item.long) throw tooLong();
 			const { reply, zone } = got.at;
 			if (item.cname !== undefined) return { cname: item.cname, signatures: item.signatures, dnames: item.dnames, checks: [UNCHECKED] };
 			if (item.end !== undefined) return { end: item.end, checks: [UNCHECKED] };
@@ -384,6 +383,12 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			return { ttl: out.ttl, proofs: used(got, closer.sets), checks: [out, closer], expanded: true };
 		}
 
+		/** For something that can be done without: a check that couldn't be finished is none. The call's end and its limit are thrown on. */
+		function givenUp(error) {
+			if (error.code === "limit" || !unfinished(error)) throw error;
+			return null;
+		}
+
 		async function judgedLink(got, link) {
 			const marked = (checks) => checks.map((check) => ({ ...check, expanded: true }));
 			if (link.dname === undefined) {
@@ -396,10 +401,12 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			if (above.bogus !== undefined) return above;
 			const part = { cname: { ...link.made, ttl: above.ttl }, signatures: [], dnames: timed(link.dnames, above.ttl), proofs: above.proofs, checks: above.checks };
 			if (link.alias !== undefined) {
-				// A CNAME the server sent beside the DNAME: unsigned it says the same as the made one, and a signature that fails drops it.
-				const own = link.alias.signatures.length === 0 ? null : await judgedSet(got, link.alias);
-				if (own === null) part.cname = { ...link.cname, ttl: above.ttl };
-				else if (own.bogus === undefined) {
+				// A CNAME the server sent beside the DNAME. Unsigned it says the same as the made one. A signed one is taken when it is
+				// proven; whatever else its check comes to, the made one stands and nothing is lost.
+				const bare = link.alias.signatures.length === 0;
+				if (bare) part.cname = { ...link.cname, ttl: above.ttl };
+				const own = bare ? null : await judgedSet(got, link.alias).catch(givenUp);
+				if (own !== null && own.bogus === undefined && own.checks.every(proven)) {
 					part.cname = { ...link.cname, ttl: own.ttl };
 					part.signatures = timed(link.signatures, own.ttl);
 					part.checks = [...part.checks, ...own.checks];
@@ -451,6 +458,12 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		/** The step with its check: a part, or `{ bogus }`. What can't be finished is thrown. */
 		async function genuine(got, place, name) {
 			const item = itemOf(got, place);
+			if (item.long) {
+				// Only a genuine DNAME ends the call: a forged one is worth a second try like any other set.
+				const above = await judgedSet(got, item.dname);
+				if (above.bogus !== undefined) return above;
+				throw tooLong();
+			}
 			if (item.cname !== undefined) return judgedLink(got, item);
 			return item.end !== undefined ? judgedEnd(got, item.end) : judgedDenial(got, name);
 		}

@@ -98,9 +98,11 @@ const signedBy = (set, zone) => set.signatures.filter((signature) => same(signat
  * @returns {Readonly<object>}
  */
 export function createTrust({ walk, verify, keys, denial, store, clock, anchors }) {
+	/** Does it write nothing to the memory, and drop nothing there? */
+	const alone = (work, how) => Boolean(work.call.isolated) || how.apart === true;
 	const handle = (work, how) => {
 		live(work);
-		return store.for(work.call.lan, { isolated: work.call.isolated || how.apart === true });
+		return store.for(work.call.lan, { isolated: alone(work, how) });
 	};
 	const read = (work, how, kind, name) => usable(handle(work, how), kind, name, { address: walk.question(work.call), origins: ["public"] });
 	const idOf = (name, how) => `${how.apart === true ? 1 : 0} ${fold(name)}`;
@@ -273,20 +275,36 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 	const before = (work, entry) => Boolean(entry) && !work.fresh.has(entry);
 
 	/**
-	 * The kept cuts that the walks for a zone's DS and keys started at go: one forged referral higher up fails the zones below it too.
-	 * Only those of walks that stayed among public servers are noted (`ask`).
+	 * The kept cut that what a walk found rests on, or null: the first one it stood at. Where this call fetched that one itself, it is
+	 * the one that walk started at: a forged server sends its own referrals on, with the genuine DS in them.
+	 * A route's zones are never walked here, and what a server of ours had a part in is not public: neither is fetched past it. A call
+	 * that can't drop a cut has none: asking again would begin at the same one.
+	 */
+	function startOf(work, how, found) {
+		const [first] = found.cuts ?? [];
+		if (found.origin !== "public" || !first?.entry || alone(work, how)) return null;
+		if (!before(work, first.entry)) return work.fresh.get(first.entry);
+		return first.entry.origin === "public" ? { zone: fold(first.zone), entry: first.entry } : null;
+	}
+
+	/**
+	 * The kept cuts that a zone's DS and keys rest on go, with every cut from there down to the zone: one forged referral higher up
+	 * fails the zones below it too, and those in between came from its server.
 	 */
 	function dropStarts(work, how, zone) {
 		const id = idOf(zone, how);
 		for (const start of work.starts) {
 			if (start.id !== id) continue;
-			handle(work, how).drop("cut", start.entry.key, { origin: start.entry.origin });
-			work.cuts.delete(start.zone);
+			for (let labels = count(start.zone); labels <= count(zone); labels++) {
+				const at = fold(last(zone, labels));
+				handle(work, how).drop("cut", at, { origin: start.entry.origin });
+				work.cuts.delete(at);
+			}
 			work.starts.delete(start);
 		}
 	}
 
-	/** Did a walk for this zone start at such a cut? */
+	/** Does what was asked for this zone rest on such a cut? */
 	const startedKept = (work, how, zone) => [...work.starts].some((start) => start.id === idOf(zone, how));
 
 	/** Everything the memory and this call hold about a zone's keys. From now on the memory isn't read for it. */
@@ -333,7 +351,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		let state = await chain(work, how, name);
 		/** Would the zone rest for this? Only then does the cut a walk started at go: so at most once in each rest. */
 		const blamed = () => isOwn(state, name) && FAULTS[state.fault].bad;
-		if (isOwn(state, name) && !work.renewed.has(id) && (state.rest || (blamed() && startedKept(work, how, name)))) {
+		// Also after `renew`, which has done without the memory but not without the cuts above. Once each time this is worked out.
+		if (isOwn(state, name) && ((state.rest && !work.renewed.has(id)) || (blamed() && startedKept(work, how, name)))) {
 			if (blamed()) dropStarts(work, how, name);
 			forget(work, how, name);
 			state = await chain(work, how, name);
@@ -399,19 +418,17 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		live(work);
 		const found = await walk.find(work.call, { name, type, start: how.start, apart: how.apart });
 		live(work);
-		absorb(work, found);
-		// A route's zones are never walked here, and what a server of ours had a part in is not public: neither is fetched past it.
-		const [first] = found.cuts ?? [];
-		if (found.origin === "public" && before(work, first?.entry) && first.entry.origin === "public") {
-			work.starts.add({ id: idOf(name, how), zone: fold(first.zone), entry: first.entry });
-		}
+		absorb(work, how, found);
+		const start = startOf(work, how, found);
+		if (start !== null) work.starts.add({ id: idOf(name, how), ...start });
 		return found;
 	}
 
 	/** The cuts a reply's walk stood at. The first one may come from the memory, the others are referrals of this call. */
-	function absorb(work, found) {
+	function absorb(work, how, found) {
+		const start = startOf(work, how, found);
 		for (const [i, cut] of (found.cuts ?? []).entries()) {
-			if (i > 0 && cut.entry) work.fresh.add(cut.entry);
+			if (i > 0 && cut.entry && !work.fresh.has(cut.entry)) work.fresh.set(cut.entry, start);
 			const old = i === 0 && before(work, cut.entry);
 			work.cuts.set(fold(cut.zone), { ...cut, limit: i > 0 ? found.cuts[i - 1].zone : ".", old });
 		}
@@ -748,7 +765,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 				renewed: new Set(),
 				cuts: new Map(),
 				starts: new Set(),
-				fresh: new WeakSet(),
+				// The cuts this call fetched, each with the kept one it rests on, or null.
+				fresh: new WeakMap(),
 				proofs: new WeakMap(),
 				filing: new Map(),
 				by: new Map(),
@@ -792,7 +810,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		async set(work, rrset, { found, how = {} }) {
 			live(work);
 			if (routed(how)) return { ...off, zone: found.zone, ttl: rrset.ttl, signature: null, labels: null, wildcard: false };
-			absorb(work, found);
+			absorb(work, how, found);
 			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, how, rrset, found.zone, { origin: found.origin });
 			return { state, reason, zone, ttl, signature, labels, wildcard, final };
 		},
@@ -804,7 +822,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		async denies(work, { name, type, found, how = {} }) {
 			live(work);
 			if (routed(how)) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [] };
-			absorb(work, found);
+			absorb(work, how, found);
 			const { state, reason, zone, verdict, optout, cut, sets: used, final } = await deny(work, how, { name, type, found });
 			return { state, reason, zone, verdict, optout, cut, sets: used, final };
 		},
@@ -813,7 +831,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors 
 		async wildcard(work, { name, labels, zone, found, how = {} }) {
 			live(work);
 			if (routed(how)) return { ...off, zone, optout: false, sets: [] };
-			absorb(work, found);
+			absorb(work, how, found);
 			const { state, reason, zone: whose, optout, sets: used, final } = await expansion(work, how, { name, labels, zone, found });
 			return { state, reason, zone: whose, optout, sets: used, final };
 		}

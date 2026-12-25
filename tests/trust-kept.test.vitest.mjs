@@ -19,13 +19,18 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { lines } from "./helpers/answering.mjs";
+import { came, signedWorld } from "./helpers/answering-signed.mjs";
 import { createSigner } from "./helpers/sign.mjs";
 import { COM, EXAMPLE, REAL, ROOT, SUB, chain, createTrustWorld, said, signs, type, wrong } from "./helpers/trusting.mjs";
 
 const EXAMPLE_ZONE = "example.com.";
 const SUB_ZONE = "sub.example.com.";
 const PROBE = "probe.sub.example.com.";
+const WWW = "www.sub.example.com.";
 const OTHER = "203.0.113.7";
+const NEXT = "203.0.113.98";
+const LAST = "203.0.113.99";
 
 const glue = (name, address) => ({ name, type: type.A, class: 1, ttl: 3600, data: { address } });
 
@@ -62,6 +67,46 @@ async function forging(forged) {
 	return world;
 }
 
+/** Forged servers that pass on what is genuine, the DS too, and send everybody on to the next one of theirs. */
+const RELAYS = [
+	{ at: OTHER, zone: "com.", child: EXAMPLE_ZONE, host: "ns1.example.com.", next: NEXT },
+	{ at: NEXT, zone: EXAMPLE_ZONE, child: SUB_ZONE, host: "ns1.sub.example.com.", next: LAST }
+];
+
+/** The world with these relays. At the last one sub.example.com. has other keys and another address. */
+async function relaying() {
+	const rogue = createSigner({ zone: SUB_ZONE, algorithm: 13, clock: { wall: () => REAL } });
+	let world;
+	const change = (message, { address, name, type: kind }) => {
+		const owner = name.toLowerCase();
+		const empty = { rcode: 0, answers: [], authorities: [], additionals: [] };
+		const reply = (aa, more) => ({ ...message, ...empty, flags: { ...message.flags, aa }, ...more });
+		if (address === LAST) {
+			const set = kind === type.DNSKEY ? [rogue.key] : [glue(owner, "10.0.99.99")];
+			return reply(true, { answers: [...set, rogue.sign(set)] });
+		}
+		const relay = RELAYS.find((each) => each.at === address);
+		if (relay === undefined) return message;
+		const own = world.tree.signed(relay.zone).filter((each) => each.name === relay.child);
+		const ds = own.filter((each) => each.type === type.DS || signs(each, type.DS, relay.child));
+		if (kind === type.DS && owner === relay.child) return reply(true, { answers: ds });
+		const authorities = [...own.filter((each) => each.type === type.NS), ...ds];
+		return reply(false, { authorities, additionals: [glue(relay.host, relay.next)] });
+	};
+	const zones = chain();
+	for (const [i, at] of [OTHER, NEXT, LAST].entries()) zones[`relay${i}.`] = { at, zone: "www A 10.0.10.9" };
+	world = await signedWorld(zones, { tree: { change } });
+	const half = world.store.for(true);
+	/** The kept cut of a zone leads to another address, and none below it is kept. */
+	world.divert = (zone, address, below) => {
+		for (const each of below) half.drop("cut", each, { origin: "public" });
+		const { value } = world.kept("cut").find((entry) => entry.key === zone);
+		const moved = value.glue.map((each) => ({ ...each, address }));
+		half.put("cut", zone, { origin: "public", value: { ...value, glue: moved }, ttl: 3_600 });
+	};
+	return world;
+}
+
 const times = (world, address, name, kind) => world.asked().filter((line) => line === `${address} ${name} ${kind}`).length;
 
 describe("a forged referral kept for a zone above", () => {
@@ -91,6 +136,37 @@ describe("a forged referral kept for a zone above", () => {
 		const second = said(await world.zone(SUB_ZONE));
 		expect([first.startsWith("bogus"), second]).toEqual([true, "secure null"]);
 		expect(once).toBeLessThan(20);
+	});
+
+	it.each([
+		["just above", EXAMPLE_ZONE, NEXT],
+		["two zones above", "com.", OTHER]
+	])("goes too when its server sends referrals of its own with the genuine DS: %s", async (_, zone, address) => {
+		const world = await relaying();
+		await world.zone(EXAMPLE_ZONE);
+		world.divert(zone, address, [EXAMPLE_ZONE, SUB_ZONE].filter((each) => each !== zone));
+		const out = await world.ask(WWW, { lan: true });
+		expect(came(out)).toEqual([0, true]);
+		expect(lines(out.value.answers)).toEqual([`${WWW} A 203.0.113.82`]);
+		expect(world.kept("bad")).toEqual([]);
+	});
+
+	it("goes too where the zone's keys were kept and are fetched again", async () => {
+		const world = await relaying();
+		expect(came(await world.ask(WWW, { lan: true }))).toEqual([0, true]);
+		await world.clock.run(20_000);
+		world.divert(EXAMPLE_ZONE, NEXT, [SUB_ZONE]);
+		expect(came(await world.ask(WWW, { lan: true }))).toEqual([0, true]);
+		expect(world.kept("bad")).toEqual([]);
+	});
+
+	it("isn't asked past in an isolated call, which can't drop it", async () => {
+		const after = (records) => records.flatMap((each) => (signs(each, type.DNSKEY, SUB_ZONE) ? wrong(each, 1) : [each]));
+		const world = await createTrustWorld(chain({ sign: { [SUB_ZONE]: { after } } }));
+		await world.zone(EXAMPLE_ZONE);
+		world.forget();
+		expect(said(await world.zone(SUB_ZONE, { isolated: true }))).toBe("bogus signature");
+		expect(times(world, SUB, SUB_ZONE, "DNSKEY")).toBe(1);
 	});
 
 	it.each([

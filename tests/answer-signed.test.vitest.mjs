@@ -54,14 +54,14 @@ const changing = (name, kind, edit, when = () => true) => ({
 const answers = (edit) => (message) => ({ ...message, answers: edit(message.answers) });
 const badA = answers((records) => spoilt(records, type.A, WWW));
 const ANY = 255;
-/** A signature over MX records, which the replies it is put into don't have. */
-const stray = (name) => ({
+/** A signature over a type, MX by default, that the reply it is put into doesn't have. */
+const stray = (name, covered = 15) => ({
 	name,
 	type: type.RRSIG,
 	class: 1,
 	ttl: 300,
 	data: {
-		typeCovered: 15,
+		typeCovered: covered,
 		algorithm: 13,
 		labels: name.split(".").length - 1,
 		originalTtl: 300,
@@ -225,6 +225,40 @@ describe("a chain with one set that doesn't hold", () => {
 		expect(lines(out.value.answers).filter((line) => line.includes("RRSIG CNAME"))).toEqual([]);
 	});
 
+	it("takes the made CNAME when the check of a sent one beside a DNAME can't be finished", async () => {
+		const name = "www.moved.example.com.";
+		// Signed by a zone of that name, whose DS nobody answers for.
+		const forged = (records) => {
+			const over = records.find((each) => each.type === type.RRSIG && each.data.typeCovered === type.DNAME);
+			return [...records, { ...over, name, data: { ...over.data, typeCovered: type.CNAME, signerName: name } }];
+		};
+		const change = (message, about) => {
+			if (asked(about) !== name) return message;
+			return about.type === type.DS ? null : { ...message, answers: forged(message.answers) };
+		};
+		const where = await world({ tree: { change: (message, about) => (message.flags.aa ? change(message, about) : message) } });
+		const out = await where.ask(name, { wanted: true, stop: stopper(WWW) });
+		expect([came(out), out.value?.next]).toEqual([[0, false], WWW]);
+		expect(lines(out.value.answers).filter((line) => line.includes("RRSIG CNAME"))).toEqual([]);
+	});
+
+	/** With a label in front of it, longer than a name may be. */
+	const FAR = `${[63, 63, 63, 48].map((length) => "x".repeat(length)).join(".")}.example.com.`;
+
+	it("asks once more for a DNAME that was changed to lead to a name that is too long", async () => {
+		const name = "www.moved.example.com.";
+		const far = answers((records) => records.map((each) => (each.type === type.DNAME ? { ...each, data: { target: FAR } } : each)));
+		const where = await world(changing(name, type.A, far, (about) => about.transport === "udp"));
+		expect(came(await where.ask(name))).toEqual([0, true]);
+	});
+
+	it("fails without a second try where a genuine DNAME leads to a name that is too long", async () => {
+		const name = "www.far.example.com.";
+		const where = await world(changing(name, type.A, (message) => ({ ...message, rcode: 0 })), { more: { [EXAMPLE_ZONE]: `far DNAME ${FAR}` } });
+		expect(came(await where.ask(name))).toEqual(["failed", undefined]);
+		expect(times(where, name, "A", [EXAMPLE])).toBe(1);
+	});
+
 	it("refuses a DNAME whose signature is wrong", async () => {
 		const name = "www.moved.example.com.";
 		const where = await world(changing(name, type.A, answers((records) => spoilt(records, type.DNAME, "moved.example.com."))));
@@ -250,7 +284,7 @@ describe("a chain with one set that doesn't hold", () => {
 		].slice(0, count);
 		const zone = records.map((line) => `many ${line}`).join("\n");
 		const many = "many.example.com.";
-		const beside = changing(many, ANY, answers((list) => [...list, stray(many)]));
+		const beside = changing(many, ANY, answers((list) => [...list, stray(many, 13)]));
 		const where = await world(beside, { more: { [EXAMPLE_ZONE]: zone } });
 		expect(came(await where.ask(many, { type: "ANY" }))).toEqual(expected);
 	});
