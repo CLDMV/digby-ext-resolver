@@ -93,13 +93,23 @@ describe("what was stored", () => {
 		["the same boot: the time since counts", value(), { uptime: 8000 }, T + 3000],
 		["the same boot with more uptime stored than now: nothing since", value(), { uptime: 100 }, T],
 		["another boot: the present uptime", value({ uptime: 50 }), { uptime: 700, boot: "boot-2" }, T + 700],
-		["no boot name, more stored than now: the present uptime", value({ boot: null }), { uptime: 100, boot: null }, T + 100],
-		["no boot name, less stored than now: the present uptime", value({ uptime: 50, boot: null }), { uptime: 700, boot: null }, T + 650]
-	])("after %s", async (_name, stored, machine, expected) => {
+		["no boot name, a reboot with the uptime still below the stored one: the present uptime", value({ boot: null }), { uptime: 100, boot: null }, T + 100],
+		["no boot name, a reboot with the uptime past the stored one: less than really passed", value({ uptime: 50, boot: null }), { uptime: 700, boot: null }, T + 650]
+	])("after %s", async (name, stored, machine, expected) => {
 		const { time } = world({ value: stored, ...machine });
 		await time.load();
-		expect(time.wall()).toBe(expected);
+		expect(time.wall(), `after ${name}`).toBe(expected);
 		expect(time.status().root).toBe(T);
+	});
+
+	it("counts only the time since the stored uptime when Digby alone was restarted on a machine without a boot name", async () => {
+		const clock = createClock({ wall: 100 });
+		const memory = createMemory(clock, { uptime: 30 * DAY, boot: null });
+		createTime({ clock, memory }).root(T, T + DAY);
+		await clock.run(1000 * 1000);
+		const again = createTime({ clock, memory });
+		await again.load();
+		expect(again.wall(), "not the 30 days the machine has been up").toBe(T + 1000);
 	});
 
 	it.each([
@@ -159,7 +169,7 @@ describe("what was stored", () => {
 	});
 });
 
-const EVENTS = ["good", "old", "forged", "missing", "restart", "reboot", "step", "pause"];
+const EVENTS = ["good", "old", "forged", "missing", "restart", "restart without a boot name", "reboot", "reboot without a boot name", "step", "pause"];
 
 /**
  * One run of the whole chain with what a network and a machine can do to it. Returns what was found wrong.
@@ -202,9 +212,10 @@ async function run(seed, seen, { fault = 0 } = {}) {
 		zone.forged = event === "forged";
 		mode = event === "missing" ? "missing" : "good";
 		const before = made.made.time.status().root;
-		if (event === "restart" || event === "reboot") {
+		if (event.startsWith("restart") || event.startsWith("reboot")) {
 			made.made.anchors.stop();
-			if (event === "reboot") memory.reboot(`boot-${++boots}`);
+			if (event.startsWith("reboot")) memory.reboot(`boot-${++boots}`);
+			memory.boots = event.endsWith("without a boot name") ? null : `boot-${boots}`;
 			const rest = { ...made.store.root.get() };
 			delete rest.keys;
 			made.store.root.set(rest);

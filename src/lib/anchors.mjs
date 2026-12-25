@@ -105,7 +105,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	/** The call of the round that runs. */
 	let current = null;
 	let cancel = null;
-	/** When the keys are due and when the SOA is, on time.now(). */
+	/** When the planned round runs, when the keys are due and when the SOA is, on time.now(). */
+	let dueAt = 0;
 	let keysAt = 0;
 	let soaAt = 0;
 	/** The pause after the last round that left no set, 0 after a good one. */
@@ -271,7 +272,10 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		let made = await each(round, DNSKEY, { transport: "tcp" }, judge);
 		if (made === null && !heard) {
 			// Some networks block TCP on port 53.
-			made = await each(round, DNSKEY, { size: edns.large, tries: 1 }, judge);
+			const large = { size: edns.large, tries: 1 };
+			made = await each(round, DNSKEY, large, judge);
+			// "Lost" takes two addresses: a second one is asked only when the first one's set had no key that a built-in DS names.
+			if (made === null && !named && strangers.size === 1) made = await each(round, DNSKEY, large, judge);
 		}
 		return made ?? { reason };
 	}
@@ -308,6 +312,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		cancel?.();
 		cancel = null;
 		if (!started) return;
+		dueAt = at;
 		cancel = later(Math.max(0, at - time.now()), () => {
 			cancel = null;
 			round();
@@ -414,6 +419,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			const set = inDate();
 			if (set !== null) return Promise.resolve({ keys: set.keys, end: set.end });
 			if (last.state === "lost") return Promise.reject(rejection("unready", LOST));
+			// No set in date and the next round far off: it runs now, once for everybody who asks. From there the pauses for "without a
+			// set" apply.
+			if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
 			return waiting.wait(options);
 		},
 

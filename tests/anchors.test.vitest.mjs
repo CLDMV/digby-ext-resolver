@@ -199,6 +199,107 @@ describe("a round", () => {
 	});
 });
 
+describe("with TCP blocked", () => {
+	/** Run until the first round has said something. */
+	async function firstRound(world) {
+		await world.start();
+		for (let i = 0; i < 120 && state(world)[1] === null && state(world)[0] === "none"; i++) await world.clock.run(250);
+		return keyAsks(world).filter((each) => each.transport === "udp");
+	}
+
+	it("says lost when two addresses over UDP agree", async () => {
+		const world = createAnchorWorld();
+		world.zone.keys = [world.signers.c.key];
+		world.zone.signers = [world.signers.c];
+		world.zone.answer = (query, { transport }) => (transport === "tcp" ? null : undefined);
+		const udp = await firstRound(world);
+		expect(new Set(udp.map((each) => each.address)).size, "two addresses").toBe(2);
+		expect(state(world), "TCP blocked, lost").toEqual(["lost", "unmatched"]);
+	});
+
+	it("takes the second address's set when the first one's doesn't fit", async () => {
+		const world = createAnchorWorld();
+		let asked = 0;
+		world.zone.answer = (query, { transport, type: wanted }) => {
+			if (transport === "tcp") return null;
+			if (wanted !== type.DNSKEY || asked++ > 0) return undefined;
+			return world.keyReply(query, { keys: [world.signers.c.key], by: [world.signers.c] });
+		};
+		const udp = await firstRound(world);
+		expect(udp.length, "a second address").toBe(2);
+		expect(state(world)).toEqual(["known", null]);
+	});
+
+	it("asks no second address when the first doesn't answer", async () => {
+		const world = createAnchorWorld();
+		world.zone.answer = (query, { transport, type: wanted }) => (transport === "tcp" || wanted === type.DNSKEY ? null : undefined);
+		const udp = await firstRound(world);
+		expect(udp.length, "one address").toBe(1);
+		expect(state(world)).toEqual(["none", "unanswered"]);
+	});
+});
+
+describe("a set that has ended", () => {
+	/** A world with a set whose signature, the grace of the dates counted, ends after ten minutes. */
+	async function ending() {
+		const world = createAnchorWorld();
+		const fresh = world.zone.keyDates;
+		world.zone.keyDates = () => ({ inception: REAL - 3600, expiration: REAL + 600 - limits.check.tolerance });
+		await world.start();
+		world.zone.keyDates = fresh;
+		await world.clock.run(11 * 60_000);
+		expect(keyAsks(world).length, "no round of its own yet").toBe(1);
+		return world;
+	}
+
+	it("is fetched at once when somebody asks, in one round for 50 askers", async () => {
+		const world = await ending();
+		const askers = Array.from({ length: 50 }, () => ready(world));
+		await world.clock.run(0);
+		expect(keyAsks(world).length, "one round").toBe(2);
+		expect(askers.filter((each) => each.value?.keys.length === 1).length, "all of them").toBe(50);
+	});
+
+	it("is tried again after 5 seconds when that round fails", async () => {
+		const world = await ending();
+		world.zone.answer = quiet;
+		ready(world);
+		await world.clock.run(0);
+		const rounds = () => [...new Set(keyAsks(world).map((each) => each.at))];
+		expect(rounds().length, "the round at once").toBe(2);
+		await world.clock.run(5_000);
+		expect(rounds().length, "after 5 s").toBe(3);
+		expect(rounds()[2] - rounds()[1]).toBe(5_000);
+	});
+
+	it("is fetched at once when the machine's clock jumps past its end", async () => {
+		const world = createAnchorWorld();
+		await world.start();
+		world.pause(20 * DAY);
+		world.clock.shift(20 * DAY);
+		const waiting = ready(world);
+		await world.clock.run(0);
+		expect(keyAsks(world).length, "a round at once").toBe(2);
+		expect(waiting.value?.keys.length).toBe(1);
+	});
+
+	it("starts no round while lost and none after stop", async () => {
+		const world = createAnchorWorld();
+		world.zone.keys = [world.signers.c.key];
+		world.zone.signers = [world.signers.c];
+		await world.start();
+		expect(state(world)[0]).toBe("lost");
+		const asked = keyAsks(world).length;
+		ready(world);
+		await world.clock.run(0);
+		expect(keyAsks(world).length, "lost").toBe(asked);
+		world.stop();
+		ready(world);
+		await world.clock.run(0);
+		expect(keyAsks(world).length, "stopped").toBe(asked);
+	});
+});
+
 describe("before the algorithms are proven", () => {
 	it("asks nothing and lets who asks wait", async () => {
 		const world = createAnchorWorld();
@@ -231,6 +332,7 @@ describe("Digby's time and the keys", () => {
 		world.zone.soaDates = () => ({ inception: REAL - DAY, expiration: REAL + 13 * DAY });
 		world.zone.keyDates = () => ({ inception: REAL - 2 * DAY, expiration: REAL + 12 * DAY });
 		await world.start();
+		expect(keyAsks(world).length, "K12: the first address").toBe(1);
 		expect(state(world), "K12").toEqual(["known", null]);
 		expect(world.made.time.status(), "K12: the line starts with the SOA").toEqual({ state: "root", root: REAL - DAY });
 		expect(world.made.time.wall()).toBe(REAL - DAY);
