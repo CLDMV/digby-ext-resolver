@@ -241,6 +241,18 @@ describe("by the clock", () => {
 		expect(gaps(times(world, from)), "rule 5: the pause starts again").toEqual([60_000]);
 	});
 
+	it("rule 5: starts the pause again after a stop", async () => {
+		const world = await primed({}, (query) => primingReply(query, { ttl: 3_600 }));
+		refuseAll(world, [...HINTED, ...addressesOf(HOSTS)]);
+		// The renewal and two more rounds fail, so the pause has grown to 4 minutes.
+		await world.clock.run(2_700_000 + 190_000);
+		world.root.stop();
+		const from = world.exchange.calls.length;
+		world.root.start();
+		await world.clock.run(60_000);
+		expect(gaps(times(world, from)), "rule 5: the pause starts again after a stop").toEqual([60_000]);
+	});
+
 	it("rule 5: without a set tries every 5 s, not doubling", async () => {
 		const world = createRootWorld();
 		refuseAll(world, HINTED);

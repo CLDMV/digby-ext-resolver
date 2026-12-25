@@ -228,12 +228,15 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 		}, ms);
 	}
 
+	/** The one question the root is asked: its own name servers. */
+	const askRoot = (call, address) =>
+		ask.one(call, { name: ".", type: wire().constants.type().NS, server: rootServer(address), cut: "." });
+
 	/** Ask the root's addresses one after another until one answers with a good set, or null. */
 	async function priming(call) {
-		const type = wire().constants.type().NS;
 		const order = shuffled(targets(), random).sort((a, b) => call.ranks[familyOf(a)] - call.ranks[familyOf(b)]);
 		for (const address of order) {
-			const out = await ask.one(call, { name: ".", type, server: rootServer(address), cut: "." });
+			const out = await askRoot(call, address);
 			if (out.reply === undefined) continue;
 			const found = rootSet(out.reply);
 			if (found !== null) return found;
@@ -321,6 +324,8 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 			life.abort();
 			clearTimer();
 			waiting.refuse(STOPPED);
+			// A later start begins its retries anew.
+			pause = 0;
 		},
 
 		/**
@@ -346,11 +351,10 @@ export function createRoot({ ask, clock, random, store, hints = HINTS, ipv6 = "a
 			if (stopped) return false;
 			const list = shuffled(targets().filter((address) => familyOf(address) === family), random).slice(0, prime.probes);
 			if (list.length === 0) return false;
-			const type = wire().constants.type().NS;
 			const call = ask.begin({ lan: true, checking: true, ipv6: "on", signal: life.signal });
 			try {
 				for (const address of list) {
-					const out = await ask.one(call, { name: ".", type, server: rootServer(address), cut: "." });
+					const out = await askRoot(call, address);
 					if (out.reply !== undefined && fromRoot(out.reply)) return true;
 				}
 				return false;
