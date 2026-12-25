@@ -274,7 +274,8 @@ describe.each(RUNS)("%s", (_, wall) => {
 	});
 
 	describe("a client outside", () => {
-		const hidden = [{ name: "example.com.", kind: "hosted", hidden: true }];
+		// A client inside sees this zone, so it has to name the host of the public server of the same name.
+		const hidden = [{ name: "example.com.", kind: "hosted", hidden: true, records: [`ns1 A ${EXAMPLE}`] }];
 
 		it("gets nothing asked outside for a zone below a hidden one; inside goes by what is said", async () => {
 			const site = await createOwned({ zones: [...stub("signed"), ...hidden] });
@@ -349,7 +350,7 @@ describe("at random", () => {
 				? [{ name: "example.com.", kind: "hosted", records: [`lan NS ns1.${ZONE}`, "ns1.lan A 10.0.10.53"], above: one.above }]
 				: [
 						{ name: ZONE, kind: one.kind, to: [STUB], ...(one.above !== undefined && { above: one.above }) },
-						...(one.hidden ? [{ name: "example.com.", kind: "hosted", hidden: true }] : [])
+						...(one.hidden ? [{ name: "example.com.", kind: "hosted", hidden: true, records: [`ns1 A ${EXAMPLE}`] }] : [])
 					];
 		if (one.kind === "delegation" && claim === undefined && one.above !== undefined) claim = one.above;
 		const change = (message, about) =>
