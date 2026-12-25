@@ -321,7 +321,7 @@ describe("when a server is checked", () => {
 		await rig.clock.run(20 * HOUR);
 		serve(rig, T);
 		await ask(rig, [route(T)], "other");
-		expect(stateOf(rig, S)).toMatchObject({ passed: true, down: false });
+		expect([stateOf(rig, S)?.passed, stateOf(rig, S)?.down]).toEqual([true, false]);
 	});
 
 	it("forgets that a server passed only after a day of silent checks while it answers", async () => {
