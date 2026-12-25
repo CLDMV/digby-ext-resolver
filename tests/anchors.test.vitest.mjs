@@ -158,7 +158,8 @@ describe("a round", () => {
 			first ??= address;
 			return address === first ? undefined : null;
 		};
-		await world.start(undefined, 20_000);
+		// The first round only: a later one may not reach the address that answers.
+		await world.start(undefined, 6_000);
 		expect(state(world), "one address alone").toEqual(["none", "unmatched"]);
 	});
 
@@ -422,6 +423,23 @@ describe("Digby's time and the keys", () => {
 		await world.start();
 		expect(world.made.time.status().root, "key set ended before the SOA began").toBe(null);
 		expect(state(world)).toEqual(["none", "expired"]);
+	});
+
+	it("moves no line by an SOA that only the keys of a rejected set signed", async () => {
+		const world = createAnchorWorld();
+		const { a, b } = world.signers;
+		let [keys, soas] = [0, 0];
+		world.zone.answer = (query, { type: wanted }) => {
+			if (wanted === type.DNSKEY && keys++ === 0) {
+				const dates = { inception: REAL - 400 * DAY, expiration: REAL - 365 * DAY };
+				return world.keyReply(query, { keys: [a.key, b.key], by: [a], dates });
+			}
+			if (wanted === type.SOA && soas++ === 0) return world.soaReply(query, { by: b, dates: { inception: REAL + 3 * DAY, expiration: REAL + 14 * DAY } });
+			return undefined;
+		};
+		await world.start();
+		expect(world.made.time.status().root, "an SOA no current key signed").toBe(REAL - 3600);
+		expect(state(world)).toEqual(["known", null]);
 	});
 
 	it("K21: stays at the floor when a machine at 1970 is shown root records of a year ago", async () => {

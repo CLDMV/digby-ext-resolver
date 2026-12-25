@@ -237,7 +237,6 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		let named = false;
 		let heard = false;
 		let reason = "unanswered";
-		let soa = null;
 
 		async function judge(message, server) {
 			heard = true;
@@ -256,8 +255,10 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 				reason = "signature";
 				return null;
 			}
+			// Asked for each set anew: only an SOA that this set's own keys signed may be held against this set's dates.
+			let soa = null;
 			try {
-				soa ??= (await rootSoa(round, found.keys)).signatures;
+				soa = (await rootSoa(round, found.keys)).signatures;
 			} catch {
 				// A key set without the SOA is used all the same: the time then stays where it was.
 				alive(round);
