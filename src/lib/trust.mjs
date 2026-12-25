@@ -153,8 +153,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const parents = kind === "ds" || kind === "whole";
 		const { from } = parents ? at.ds : at.own;
 		const entry = usable(handle(work, at.how), kind, name, { address: walk.question(work.call), origins: from });
-		// Also what a private zone's verdict is read from in public.
-		const outward = at.how.outer || (parents && at.ds.aside !== null && entry?.origin === "public");
+		// Also what a private zone's verdict is read from, in public or kept for the route: what is filed next depends on it too.
+		const outward = at.how.outer || (parents && at.ds.aside !== null);
 		if (outward && entry !== null) work.rests.push(...entry.said);
 		return entry;
 	};

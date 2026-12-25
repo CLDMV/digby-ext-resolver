@@ -14,8 +14,10 @@
 
 /**
  * @fileoverview Zones of our own behind a route (design 9.6): when the public parent is asked for their DS, what goes out for it,
- * what is kept of it and what the client gets. The rows with their numbers of the design run three times: as built, with the two
- * sides of the memory joined and with the origin rule off. Every row lists what went to a public address.
+ * what is kept of it and what the client gets. Every row but the random ones runs three times: as built, with the two sides of the
+ * memory joined and with the origin rule off. With the origin rule off a route's own words count as public, so nothing of a zone
+ * behind one is kept for the route but its verdict: the rows about kept keys say what comes then. Every row lists what went to a
+ * public address.
  */
 
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -134,156 +136,176 @@ describe.each(RUNS)("%s", (_, wall) => {
 		expect(site.outside().filter((each) => each.includes(ZONE))).toEqual(out);
 		expect(site.outside().length === 0).toBe(out.length === 0);
 	});
-});
 
-describe("a public zone behind a forwarder", () => {
-	const ZONE_ORG = "example.org.";
-	const NAME = `www.${ZONE_ORG}`;
-	const zones = [{ name: ZONE_ORG, kind: "forward", to: [STUB], above: "public" }];
-	const PARENTS = [`${ORG} ${ZONE_ORG} DS`, `${ORG} org. DNSKEY`, `${ROOT} ${ZONE_ORG} DS`].sort();
+	describe("a public zone behind a forwarder", () => {
+		const ZONE_ORG = "example.org.";
+		const NAME = `www.${ZONE_ORG}`;
+		const zones = [{ name: ZONE_ORG, kind: "forward", to: [STUB], above: "public" }];
+		const PARENTS = [`${ORG} ${ZONE_ORG} DS`, `${ORG} org. DNSKEY`, `${ROOT} ${ZONE_ORG} DS`].sort();
 
-	it("is bogus when the forwarder leaves the signatures out", async () => {
-		const change = (message, about) =>
-			about.address === STUB ? { ...message, answers: unsigned(message.answers), authorities: unsigned(message.authorities) } : message;
-		const site = await createOwned({ zones, servers: { change } });
-		expect(came(await site.question(NAME))).toEqual(["bogus", "missing"]);
-		expect(site.outside()).toEqual(PARENTS);
+		it("is bogus when the forwarder leaves the signatures out", async () => {
+			const change = (message, about) =>
+				about.address === STUB ? { ...message, answers: unsigned(message.answers), authorities: unsigned(message.authorities) } : message;
+			const site = await createOwned({ zones, servers: { change } });
+			expect(came(await site.question(NAME))).toEqual(["bogus", "missing"]);
+			expect(site.outside()).toEqual(PARENTS);
+		});
+
+		it("is authenticated with them: the DS is kept as public, the keys for the route", async () => {
+			const site = await createOwned({ zones });
+			expect(came(await site.question(NAME))).toEqual([["10.0.30.7"], true]);
+			expect(site.outside()).toEqual(PARENTS);
+			const kept = site.zonesKept();
+			expect(kept).toContain(`ds ${ZONE_ORG} public`);
+			if (wall !== "origin") {
+				expect(kept).toContain(`keys ${ZONE_ORG} route`);
+				expect(kept).not.toContain(`keys ${ZONE_ORG} public`);
+			}
+			expect(kept).not.toContain(`ds ${ZONE_ORG} route`);
+		});
+
+		it("rests for the route when its DS doesn't hold, and asks nobody while it rests", async () => {
+			const change = (message, about) =>
+				about.address === ORG && about.type === type.DS ? { ...message, answers: spoilt(message.answers, type.DS, ZONE_ORG) } : message;
+			const site = await createOwned({ zones, servers: { change } });
+			expect(came(await site.question(NAME))).toEqual(["bogus", "signature"]);
+			expect(site.zonesKept()).toContain(`bad ${ZONE_ORG} route`);
+			const mark = site.mark();
+			expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual(["bogus", "signature"]);
+			expect(site.all(mark)).toEqual([`${STUB} www2.${ZONE_ORG} A`]);
+		});
+
+		it("asks for its keys over the route though the public ones are kept", async () => {
+			const site = await createOwned({ zones });
+			expect(came(await site.question(NAME, { route: null }))).toEqual([["10.0.30.7"], true]);
+			const mark = site.mark();
+			expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual([["10.0.30.8"], true]);
+			expect(site.all(mark)).toContain(`${STUB} ${ZONE_ORG} DNSKEY`);
+			expect(site.outside(mark)).toEqual([]);
+		});
 	});
 
-	it("is authenticated with them: the DS is kept as public, the keys for the route", async () => {
-		const site = await createOwned({ zones });
-		expect(came(await site.question(NAME))).toEqual([["10.0.30.7"], true]);
-		expect(site.outside()).toEqual(PARENTS);
-		const kept = site.zonesKept();
-		expect(kept).toContain(`ds ${ZONE_ORG} public`);
-		expect(kept).toContain(`keys ${ZONE_ORG} route`);
-		expect(kept).not.toContain(`keys ${ZONE_ORG} public`);
-		expect(kept).not.toContain(`ds ${ZONE_ORG} route`);
+	describe("a private zone that signs, with its keys kept", () => {
+		const CHILD = `sub.${ZONE}`;
+		const NAME = `www.${CHILD}`;
+		/** A signed private zone with an unsigned zone below it on the same server. */
+		const warm = async ({ servers, stripped = { on: false } } = {}) => {
+			const tree = signedTree({ parent: "ds", more: "sub NS ns1.sub\nns1.sub A 10.0.10.53", others: { [CHILD]: { at: STUB, zone: RECORDS } } });
+			const own = strip(() => stripped.on);
+			const change = (message, about) => (servers?.change ?? ((each) => each))(own.change(message, about), about);
+			return createOwned({ zones: stub("signed"), tree, servers: { ...servers, change } });
+		};
+
+		it("is authenticated, and nothing public is kept", async () => {
+			const site = await warm();
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			expect(site.outside()).toEqual(PRIVATE);
+			expect(publicOnly(site.zonesKept())).toEqual([]);
+		});
+
+		it.each([
+			["at once", 0],
+			["when the keys are no longer young", 11_000]
+		])("an unsigned reply of its own is bogus and nothing goes outside, %s; with the keys run out it is insecure", async (_, later) => {
+			const stripped = { on: false };
+			const site = await warm({ stripped });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			stripped.on = true;
+			site.clock.advance(later);
+			const mark = site.mark();
+			// No keys were kept for the route: as cold.
+			const then = wall === "origin" ? [["10.0.30.8"], false] : ["bogus", "missing"];
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual(then);
+			expect(site.outside(mark)).toEqual([]);
+			site.clock.advance(4_000_000);
+			const last = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual([["10.0.30.9"], false]);
+			expect(site.outside(last)).toEqual([]);
+		});
+
+		it("has the unsigned zone below it insecure, cold and warm the same", async () => {
+			const cold = await warm();
+			expect(came(await cold.question(NAME))).toEqual([["10.0.30.7"], false]);
+			expect(cold.outside()).toEqual([]);
+			const site = await warm();
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			const mark = site.mark();
+			expect(came(await site.question(NAME))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside(mark)).toEqual([]);
+			if (wall !== "origin") expect(site.all(mark)).toContain(`${STUB} ${CHILD} DS`);
+		});
+
+		it("has it bogus without the proof that it is unsigned", async () => {
+			// The SOA stays; the NSEC that would prove it, and every signature, go.
+			const change = (message, about) =>
+				about.address === STUB && about.type === type.DS
+					? { ...message, authorities: message.authorities.filter((each) => each.type === types.SOA) }
+					: message;
+			const site = await warm({ servers: { change } });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			const mark = site.mark();
+			expect((await site.question(NAME)).error?.code).toBe(wall === "origin" ? undefined : "bogus");
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("passes the code on when the DS question below it gets no answer", async () => {
+			const site = await warm({ servers: { drop: [{ at: STUB, type: "DS" }] } });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			const mark = site.mark();
+			expect((await site.question(NAME)).error?.code).toBe(wall === "origin" ? undefined : "timeout");
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("keeps with keys fetched again what the verdict depended on", async () => {
+			const tree = signedTree({ parent: "ds" });
+			tree[ZONE].sign.after = (records) => records.map((each) => (each.type === type.DNSKEY ? { ...each, ttl: 60 } : each));
+			const site = await createOwned({ zones: stub("signed"), tree });
+			// The name servers the public walk asked `address` about.
+			const hosts = () => site.store.entries().find((each) => each.kind === "keys" && each.key === ZONE)?.said.map((each) => each.host) ?? [];
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			if (wall !== "origin") expect(hosts()).toContain("ns1.example.com.");
+			site.clock.advance(120_000);
+			const mark = site.mark();
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual([["10.0.30.8"], true]);
+			expect(site.all(mark)).toContain(`${STUB} ${ZONE} DNSKEY`);
+			expect(site.outside(mark)).toEqual([]);
+			if (wall !== "origin") expect(hosts()).toContain("ns1.example.com.");
+		});
 	});
 
-	it("rests for the route when its DS doesn't hold, and asks nobody while it rests", async () => {
-		const change = (message, about) =>
-			about.address === ORG && about.type === type.DS ? { ...message, answers: spoilt(message.answers, type.DS, ZONE_ORG) } : message;
-		const site = await createOwned({ zones, servers: { change } });
-		expect(came(await site.question(NAME))).toEqual(["bogus", "signature"]);
-		expect(site.zonesKept()).toContain(`bad ${ZONE_ORG} route`);
-		const mark = site.mark();
-		expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual(["bogus", "signature"]);
-		expect(site.all(mark)).toEqual([]);
+	describe("a client outside", () => {
+		const hidden = [{ name: "example.com.", kind: "hosted", hidden: true }];
+
+		it("gets nothing asked outside for a zone below a hidden one; inside goes by what is said", async () => {
+			const site = await createOwned({ zones: [...stub("signed"), ...hidden] });
+			expect(came(await site.question(WWW, { client: "outside" }))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside()).toEqual([]);
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside()).toEqual(PRIVATE);
+		});
+
+		it("gets none checked where nothing tells what is hidden", async () => {
+			const site = await createOwned({ zones: stub("signed"), connected: false });
+			expect(came(await site.question(WWW, { client: "outside" }))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside()).toEqual([]);
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside()).toEqual(PRIVATE);
+		});
 	});
 
-	it("asks for its keys over the route though the public ones are kept", async () => {
-		const site = await createOwned({ zones });
-		expect(came(await site.question(NAME, { route: null }))).toEqual([["10.0.30.7"], true]);
-		const mark = site.mark();
-		expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual([["10.0.30.8"], true]);
-		expect(site.all(mark)).toContain(`${STUB} ${ZONE_ORG} DNSKEY`);
-		expect(site.outside(mark)).toEqual([]);
-	});
-});
-
-describe("a private zone that signs, with its keys kept", () => {
-	const CHILD = `sub.${ZONE}`;
-	const NAME = `www.${CHILD}`;
-	/** A signed private zone with an unsigned zone below it on the same server. */
-	const warm = async ({ servers, stripped = { on: false } } = {}) => {
-		const tree = signedTree({ parent: "ds", more: "sub NS ns1.sub\nns1.sub A 10.0.10.53", others: { [CHILD]: { at: STUB, zone: RECORDS } } });
-		const own = strip(() => stripped.on);
-		const change = (message, about) => (servers?.change ?? ((each) => each))(own.change(message, about), about);
-		return createOwned({ zones: stub("signed"), tree, servers: { ...servers, change } });
-	};
-
-	it("is authenticated, and nothing public is kept", async () => {
-		const site = await warm();
-		expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
-		expect(site.outside()).toEqual(PRIVATE);
-		expect(publicOnly(site.zonesKept())).toEqual([]);
-	});
-
-	it.each([
-		["at once", 0],
-		["when the keys are no longer young", 11_000]
-	])("an unsigned reply of its own is bogus and nothing goes outside, %s; with the keys run out it is insecure", async (_, later) => {
-		const stripped = { on: false };
-		const site = await warm({ stripped });
-		await site.question(WWW);
-		stripped.on = true;
-		site.clock.advance(later);
-		const mark = site.mark();
-		expect(came(await site.question(`www2.${ZONE}`))).toEqual(["bogus", "missing"]);
-		expect(site.outside(mark)).toEqual([]);
-		site.clock.advance(4_000_000);
-		const last = site.mark();
-		expect(came(await site.question(`a.b.${ZONE}`))).toEqual([["10.0.30.9"], false]);
-		expect(site.outside(last)).toEqual([]);
-	});
-
-	it("has the unsigned zone below it insecure, cold and warm the same", async () => {
-		const cold = await warm();
-		expect(came(await cold.question(NAME))).toEqual([["10.0.30.7"], false]);
-		expect(cold.outside()).toEqual([]);
-		const site = await warm();
-		await site.question(WWW);
-		const mark = site.mark();
-		expect(came(await site.question(NAME))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside(mark)).toEqual([]);
-		expect(site.all(mark)).toContain(`${STUB} ${CHILD} DS`);
-	});
-
-	it("has it bogus without the proof that it is unsigned", async () => {
-		// The SOA stays; the NSEC that would prove it, and every signature, go.
-		const change = (message, about) =>
-			about.address === STUB && about.type === type.DS
-				? { ...message, authorities: message.authorities.filter((each) => each.type === types.SOA) }
-				: message;
-		const site = await warm({ servers: { change } });
-		await site.question(WWW);
-		const mark = site.mark();
-		expect((await site.question(NAME)).error?.code).toBe("bogus");
-		expect(site.outside(mark)).toEqual([]);
-	});
-
-	it("passes the code on when the DS question below it gets no answer", async () => {
-		const site = await warm({ servers: { drop: [{ at: STUB, type: "DS" }] } });
-		await site.question(WWW);
-		const mark = site.mark();
-		expect((await site.question(NAME)).error?.code).toBe("timeout");
-		expect(site.outside(mark)).toEqual([]);
-	});
-});
-
-describe("a client outside", () => {
-	const hidden = [{ name: "example.com.", kind: "hosted", hidden: true }];
-
-	it("gets nothing asked outside for a zone below a hidden one; inside goes by what is said", async () => {
-		const site = await createOwned({ zones: [...stub("signed"), ...hidden] });
-		expect(came(await site.question(WWW, { client: "outside" }))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside()).toEqual([]);
-		expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside()).toEqual(PRIVATE);
-	});
-
-	it("gets none checked where nothing tells what is hidden", async () => {
-		const site = await createOwned({ zones: stub("signed"), connected: false });
-		expect(came(await site.question(WWW, { client: "outside" }))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside()).toEqual([]);
-		expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside()).toEqual(PRIVATE);
-	});
-});
-
-describe("what `above` may say", () => {
-	it.each([
-		["nothing", stub(undefined)],
-		["another word", stub("Public")],
-		[
-			"anything on a delegation",
-			[{ name: "example.com.", kind: "hosted", records: ["lan NS ns1.lan.example.com.", "ns1.lan A 10.0.10.53"] }]
-		]
-	])("is none with %s", async (_, zones) => {
-		const site = await createOwned({ zones, ...(zones[0].kind === "hosted" && { claim: "public" }) });
-		expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
-		expect(site.outside()).toEqual([]);
+	describe("what `above` may say", () => {
+		it.each([
+			["nothing", stub(undefined)],
+			["another word", stub("Public")],
+			[
+				"anything on a delegation",
+				[{ name: "example.com.", kind: "hosted", records: ["lan NS ns1.lan.example.com.", "ns1.lan A 10.0.10.53"] }]
+			]
+		])("is none with %s", async (_, zones) => {
+			const site = await createOwned({ zones, ...(zones[0].kind === "hosted" && { claim: "public" }) });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside()).toEqual([]);
+		});
 	});
 });
 
