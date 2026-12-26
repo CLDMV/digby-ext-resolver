@@ -13,13 +13,27 @@ A match with either one is enough.
 
 ## How the keys are fetched and checked
 
-At its start the resolver asks a root server for the root's keys, over TCP, and over UDP if nothing comes over TCP. The reply is used when one of its keys matches a built-in record, that key's signature over the whole set is good, and the signature is in date.
+At its start the resolver asks a root server for the root's keys, over TCP, and over UDP if nothing comes over TCP. The reply is used when one of its keys matches a trusted record (a built-in one, or a key learnt since, see below), that key's signature over the whole set is good, and the signature is in date.
 
 While a set is in date it stays in use, even if fetching a new one fails. It is fetched again after half of the shorter of two times: how long the set may be kept, and how long its signature still lasts. That is at least an hour and at most 15 days. After a failure it is tried again after a tenth of that time, at least an hour and at most a day. Without a set in date it is tried again after 5 seconds, then after longer pauses up to a minute.
 
-## When the built-in keys don't fit
+## How a change of the root's keys is followed
 
-The root changes its keys rarely and announces it long before. If the keys that arrive from two different addresses match neither built-in record, the resolver takes it that its own records are out of date (or that something on the way to the root replaces the keys), and hands out no keys. That is what "Digby's root keys are out of date" means. No reply, or a reply with a wrong or ended signature, is never taken for that. The resolver goes on asking, and only a set of keys that passes the checks ends this state.
+The root changes its key every few years. The new key stands beside the old one for a long time before it is used. The resolver watches the root's key set and follows the change, the way RFC 5011 describes it.
+
+**A new key is trusted after 30 days.** A key that the resolver doesn't know, in a set that a trusted key signed, starts waiting. It becomes trusted when two things are true: it is at least 30 days since the resolver first saw it (or longer, if the set may be kept longer than that), and the signature of the set it is in began at least 30 days after the signature of the set it was first seen in. The second keeps a machine clock that jumps ahead from getting a key trusted early. If a good set comes without the key before then, it starts over. It also starts over if every key that vouched for it at first sight has been revoked meanwhile. A key that is trusted and then missing from a set stays trusted.
+
+**A revoked key is dropped at once, for good.** A key revokes itself by signing the set with the mark "revoked" on it. Only its own signature does that, whatever else the set holds and even if the set is an old one. A revoked key is never trusted again, also if it is built in.
+
+**Built-in keys are trusted without waiting.** The set in hand is used only while a key that signed it is still trusted.
+
+**What is stored** is one value: for each key its short fingerprint, state and the date it took that state, and for a waiting key when and with what it was first seen; and the start of the newest good key set. It is written when a state changes, and otherwise at most once a day. If it can't be read, or any part of it doesn't fit, none of it is used: the built-in keys count, the status says "unreadable", and the next good set writes a new value. A write that fails is shown in the status and tried again. Nothing stores the value yet: the running service doesn't hand the resolver a place for it, so a restart begins with the built-in keys.
+
+## When no trusted key fits
+
+The root changes its keys rarely and announces it long before. If the keys that arrive from two different addresses match no trusted record, the resolver takes it that its own records are out of date (or that something on the way to the root replaces the keys), and hands out no keys. That is what "Digby's root keys are out of date" means. No reply, or a reply with a wrong or ended signature, is never taken for that. The resolver goes on asking, and only a set of keys that passes the checks ends this state. If every trusted key has been revoked, it hands out nothing either, and only an update of Digby with new built-in keys ends that.
+
+A Digby that was switched off while the whole change happened doesn't get the new key by itself.
 
 ## When the machine's clock is wrong
 
