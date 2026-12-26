@@ -300,7 +300,8 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		span() {
 			if (!heard) return null;
 			const from = passed();
-			return { from, to: state() === "root" ? latest(from) : wall() };
+			// The dates of a signature are 32 bits that go round: a far end that is too far off would read as before the start.
+			return { from, to: Math.min(state() === "root" ? latest(from) : wall(), from + limits.time.reach) };
 		},
 
 		/**

@@ -233,6 +233,26 @@ describe("the names of the time servers while the clock is wrong", () => {
 		failed(came(out.done));
 	});
 
+	it("answers a listed name with a clock 70 years ahead", async () => {
+		const world = await wrongBy(70 * YEAR);
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
+	});
+
+	it("is as long in failing as ever with no span", async () => {
+		const ends = async (listed) => {
+			const world = await wrongBy(0, { listed, start: false });
+			world.hold = true;
+			await world.start();
+			const from = world.clock.now();
+			const out = watched(world.resolve("time.example.com."));
+			for (let i = 0; i < 200 && out.done === null; i++) await world.clock.run(100);
+			return [came(out.done), out.done.error.message, world.clock.now() - from];
+		};
+		const listed = await ends(LISTED);
+		failed(listed[0]);
+		expect(listed).toEqual(await ends([]));
+	});
+
 	it("K18b: the newest list counts at the next question", async () => {
 		const world = await wrongBy(0, { texts: texts({ "example.com.": ENDED }), listed: ["www.example.com"] });
 		failed(await world.got("late.example.com."));
@@ -272,24 +292,29 @@ describe("the names of the time servers while the clock is wrong", () => {
 	});
 });
 
-/** `createRescue` on its own: what it asks, in which order, and what it gives back. */
-function stood({ known = true, span = { from: 1, to: 2 }, entry = null, strict, late } = {}) {
+/**
+ * `createRescue` on its own: what it asks, in which order, and what it gives back. `arrives`: the round that is waited for brings the
+ * keys. `offline`: no wait ever ends.
+ */
+function stood({ known = true, arrives = false, offline = false, span = { from: 1, to: 2 }, strict, now, late } = {}) {
 	const asked = [];
+	const way = (name, answer) => async () => {
+		asked.push(name);
+		return answer();
+	};
+	let inDate = known;
 	const parts = {
-		strict: async () => {
-			asked.push("strict");
-			return strict();
-		},
-		late: async () => {
-			asked.push("late");
-			return late();
-		},
+		strict: way("strict", strict),
+		now: way("now", now),
+		late: way("late", late),
 		listed: () => true,
-		entry: () => entry,
-		known: () => known,
+		known: () => inDate,
 		span: () => span,
-		wait: async () => {
+		wait: () => {
 			asked.push("wait");
+			if (offline) return new Promise(() => {});
+			inDate = arrives;
+			return Promise.resolve();
 		},
 		note: () => asked.push("note"),
 		clock: { now: () => 0 }
@@ -304,28 +329,40 @@ function stood({ known = true, span = { from: 1, to: 2 }, entry = null, strict, 
 const refusal = (code, which) => () => {
 	throw Object.assign(new Error(which), { code });
 };
+const LATE = () => ({ authenticated: true, answers: [], authorities: [] });
 
 describe("which way a listed name is asked", () => {
 	it.each([
-		["a route", { route: { servers: [] } }, null],
-		["keys of the administrator's", {}, "keys"]
-	])("doesn't make a question with %s wait for the root's keys", async (label, options, entry) => {
-		const { asked, run } = stood({ known: false, span: null, entry, strict: () => "as ever" });
-		expect(await run(options)).toBe("as ever");
-		expect(asked).toEqual(["strict"]);
+		["online", false],
+		["offline", true]
+	])("answers a routed name that needs no root keys at once, with a span and no keys, %s", async (label, offline) => {
+		const { asked, run } = stood({ known: false, offline, now: () => "as ever" });
+		expect(await run({ route: { servers: [] } })).toBe("as ever");
+		expect(asked).toEqual(["now"]);
 	});
 
-	it("waits for the root's keys with any other", async () => {
-		const { asked, run } = stood({ known: false, span: null, strict: () => "as ever" });
+	it("waits for the round after a refusal for want of keys, then goes the ordinary way", async () => {
+		const { asked, run } = stood({ known: false, arrives: true, now: refusal("unready", "now"), strict: () => "as ever" });
 		expect(await run()).toBe("as ever");
-		expect(asked).toEqual(["wait", "strict"]);
+		expect(asked).toEqual(["now", "wait", "strict"]);
 	});
 
-	it("gives the strict way's error where that was tried, and else its own", async () => {
-		const strict = refusal("bogus", "strict");
+	it("goes the late way where no round brings keys in date and there is a span", async () => {
+		const { asked, run } = stood({ known: false, now: refusal("unready", "now"), late: LATE });
+		expect((await run()).authenticated).toBe(false);
+		expect(asked).toEqual(["now", "wait", "late", "note"]);
+	});
+
+	it("gives the first error back with no span", async () => {
+		const { asked, run } = stood({ known: false, span: null, now: refusal("unready", "now") });
+		await expect(run()).rejects.toThrow("now");
+		expect(asked).toEqual(["now", "wait"]);
+	});
+
+	it("gives the strict way's error where the late way fails too", async () => {
 		const late = refusal("unready", "late");
-		await expect(stood({ strict, late }).run()).rejects.toThrow("strict");
-		await expect(stood({ known: false, strict, late }).run()).rejects.toThrow("late");
+		await expect(stood({ strict: refusal("bogus", "strict"), late }).run()).rejects.toThrow("strict");
+		await expect(stood({ known: false, now: refusal("unready", "now"), late }).run()).rejects.toThrow("now");
 		const other = stood({ strict: refusal("timeout", "strict"), late });
 		await expect(other.run()).rejects.toThrow("strict");
 		expect(other.asked).toEqual(["strict"]);
@@ -336,6 +373,15 @@ describe("the dates of the late way", () => {
 	it("takes no signature that ends before it begins", () => {
 		expect(dated({ inception: 100_000, expiration: 50_000 }, 0, 200_000)).toBe("expired");
 		expect(dated({ inception: 100_600, expiration: 100_000 }, 0, 200_000)).toBe(null);
+	});
+
+	it("ends a span within reach of its start, however far ahead the clock is", async () => {
+		const clock = createClock({ wall: REAL + 70 * YEAR });
+		const time = createTime({ clock, memory: createMemory(clock) });
+		await time.load();
+		time.root(REAL - HOUR, REAL + DAY);
+		const { from, to } = time.span();
+		expect(to - from).toBe(315_360_000);
 	});
 
 	it("has a span only from a root signature that was accepted in this run", async () => {

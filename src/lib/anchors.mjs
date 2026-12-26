@@ -42,6 +42,7 @@ const ROUND = (2 * rules.tries + 2) * wait.most;
 /* Why nothing is handed out. */
 const STOPPED = "the resolver is stopped";
 const LOST = "no trusted key of the root fits the keys the root has";
+const NONE = "there is no key set in date";
 
 /*
  * The root's keys as DS records, from https://data.iana.org/root-anchors/root-anchors.xml: read on 2026-12-23 for the design and on
@@ -476,7 +477,7 @@ export function createAnchors({
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
 	}
 
-	/** What `find` gives, at once or when a round brings it. */
+	/** What `find` gives, at once or when a round brings it to `list`. Without a list it is refused at once. */
 	function handOut(find, list, options) {
 		if (stopped) return Promise.reject(rejection("unready", STOPPED));
 		const set = find();
@@ -485,7 +486,7 @@ export function createAnchors({
 		// No set in date and the next round far off: it runs now, once for everybody who asks. From there the pauses for "without a
 		// set" apply.
 		if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
-		return list.wait(options);
+		return list === null ? Promise.reject(rejection("unready", NONE)) : list.wait(options);
 	}
 
 	return Object.freeze({
@@ -554,6 +555,9 @@ export function createAnchors({
 		 *   rejects with code "unready"
 		 */
 		ready: (options) => handOut(inDate, waiting, options),
+
+		/** As `ready`, but nothing is waited for: with no set in date it rejects with code "unready" at once. */
+		now: () => handOut(inDate, null),
 
 		/**
 		 * As `ready`, for the names of the time servers: a set that was in date at some moment of `time.span()` is enough.

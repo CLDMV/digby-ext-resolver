@@ -165,27 +165,22 @@ export function createGraph({
 
 	/** The same resolve, with the time servers' names answered the late way where the strict one can't (rescue.mjs). */
 	function rescuing() {
+		/** A chain of checks like `trust`'s, with what differs. */
+		const trusting = (more) => createTrust({ walk, keys, denial, store, hidden: where.hidden, exceptions, ...more });
+		const from = (ready) => ({ ready, based: anchors.based });
+		// The strict way once more, for which the root's keys are there at once or not at all.
+		const now = createResolve({ ...answering, trust: trusting({ verify, clock: time, anchors: from(anchors.now), proofs }), proofs });
 		// A clock of its own for the dates: what is in date at some moment of the span. Nothing else has it.
 		const between = { now: time.now, wall: () => time.span()?.from ?? time.wall(), between: time.span };
 		const late = createResolve({
 			...answering,
-			trust: createTrust({
-				walk,
-				verify: createVerify({ clock: between, keys, run }),
-				keys,
-				denial,
-				store,
-				clock: between,
-				anchors: { ready: anchors.late, based: anchors.based },
-				hidden: where.hidden,
-				exceptions
-			})
+			trust: trusting({ verify: createVerify({ clock: between, keys, run }), clock: between, anchors: from(anchors.late) })
 		});
 		return createRescue({
 			strict: resolve,
+			now,
 			late,
 			listed,
-			entry: (name, options) => exceptions?.closest(name, { strict: options.strict === true })?.kind ?? null,
 			known: anchors.known,
 			span: time.span,
 			wait: anchors.late,
