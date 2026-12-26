@@ -421,6 +421,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const blamed = () => isOwn(state, name) && FAULTS[state.fault].bad;
 		// Also after `renew`, which has done without the memory but not without the cuts above. Once each time this is worked out.
 		const again = (state.rest && !work.renewed.has(id)) || (blamed() && startedKept(work, how, name));
+		// What failed may only be old, and a quiet reply can't find out. It is bogus, but a rest would keep signed ones from asking.
+		const unsettled = again && sealed(how, name);
 		if (isOwn(state, name) && again && !sealed(how, name)) {
 			if (blamed()) dropStarts(work, how, name);
 			forget(work, how, name);
@@ -428,7 +430,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		}
 		if (isOwn(state, name)) {
 			dropCut(work, how, name);
-			if (blamed()) {
+			if (blamed() && !unsettled) {
 				dropStarts(work, how, name);
 				noteBad(work, how, name);
 			}
@@ -451,7 +453,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const none = said.v === "nocut" || said.v === "nxdomain";
 		// A private zone's DS that was read from what is kept in public is kept for the route too: there it shows that the zone signs.
 		const borrowed = aside !== null && said.v === "ds" && said.origin !== verdict;
-		if (verdict !== null && said.v !== "bogus" && (said.kept ? borrowed : none || aside !== null)) {
+		// Not for a quiet reply: what others asked for in public would then hold an unsigned home copy bogus for longer and longer.
+		if (verdict !== null && said.v !== "bogus" && (said.kept ? borrowed && !sealed(how, name) : none || aside !== null)) {
 			const state = said.v === "ds" ? "secure" : "insecure";
 			const value = { state, records: said.records, at: clock.now() };
 			const filed = aside === null ? { said: said.filing?.said, under: said.filing?.under } : { said: rested };

@@ -24,7 +24,9 @@ A forward or stub zone of ours is checked from the public DNS down, so its paren
 
 A zone of ours exists, whatever the public DNS says. A proof that there is no such name, or no delegation there, makes it unsigned. A client outside gets nothing checked for a zone that lies below a hidden one, because the way to its proof leads through hidden names. Whoever puts the resolver together has to hand `where.hidden` to `createTrust`; without it no zone of ours is checked for a client outside.
 
-One thing stays open for a private signed zone (**signed**): a reply without signatures counts as unsigned as long as nothing shows that the zone signs. That is so for the first question, after a restart, and once the DS has run out. So somebody between Digby and the zone's servers who takes the signatures out from the start isn't noticed. So whoever stops signing such a zone has to empty the memory, or wait until the DS runs out.
+One thing stays open for a private signed zone (**signed**): a reply without signatures counts as unsigned as long as nothing shows that the zone signs. That is so for the first question, after a restart, and once the DS has run out. Somebody between Digby and the zone's servers who takes the signatures out from the start isn't noticed.
+
+Whoever stops signing such a zone has to empty the memory, or wait until the DS kept for the route and any keys kept with it have run out. Until then the zone's own names fail. That takes as long as these had left, a day at the most, and a few minutes more if the zone rests just then. Unsigned replies don't make it longer, and neither does a DS that somebody else's question fetched from the public DNS.
 
 A question for the DS of the zone itself, over its route, goes to the zone's own servers. What they say of it is handed on as it came, not checked and not marked authenticated, since it is the parent's to say.
 
@@ -41,7 +43,7 @@ A missing reply proves nothing. A question for a DS or for keys that gets no ans
 
 - A zone's keys: as long as the lowest of the set's lifetime, its signature's, and the DS set they rest on.
 - A parent's DS set, or its proof that there is none: its own lifetime.
-- A zone that failed its check rests as **bad** for 5 seconds, doubling up to 150 seconds each time it fails again. While it rests, nothing is asked or checked for it and the reason is always `signature`, whatever was wrong the first time. So `signature` on a resting zone means "it failed a moment ago". A zone rests only for its own fault, not for one above it, and a name that turns out to be no zone doesn't rest.
+- A zone that failed its check rests as **bad** for 5 seconds, doubling up to 150 seconds each time it fails again. While it rests, nothing is asked or checked for it and the reason is always `signature`, whatever was wrong the first time. So `signature` on a resting zone means "it failed a moment ago". A zone rests only for its own fault, not for one above it, and a name that turns out to be no zone doesn't rest. A private zone (**signed**) doesn't rest either when an unsigned reply failed against something kept that may be old: only a signed reply can have it asked for again.
 
 Something remembered is never enough to call anything bogus. If kept keys or a kept DS don't fit, and they are older than 10 seconds, they are asked for once more first.
 

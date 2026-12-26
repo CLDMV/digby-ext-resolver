@@ -242,7 +242,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			expect(came(await site.question(`www2.${ZONE}`))).toEqual(["bogus", "signature"]);
 			forged.a = false;
 			stripped.on = true;
-			return { site, forged };
+			return { site, forged, stripped };
 		};
 		// With the origin rule off no rest is kept for the route, and what is kept of the DS shows that the zone signs.
 		const resting = (cold) => (wall === "origin" ? cold : ["bogus", "signature"]);
@@ -324,6 +324,51 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const last = site.mark();
 			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "missing"]);
 			expect(site.outside(last)).toEqual([]);
+		});
+
+		it("lets signed replies through again at once when an unsigned one failed against what may be old", async () => {
+			const { site, forged, stripped } = await shaken();
+			// Past the rest, and past the time the DS counts as young.
+			site.clock.advance(11_000);
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "signature"]);
+			forged.keys = false;
+			stripped.on = false;
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], true]);
+		});
+
+		it("is as cold when the DS for the route has run out, though one fetched later is kept in public", async () => {
+			const stripped = { on: false };
+			// The public DNS has a signed zone of this name too. Its keys run out long before its DS.
+			const others = { [ZONE]: { at: ["203.0.113.77", STUB], zone: RECORDS, sign: { ...SIGN, ds: [2] } } };
+			const tree = signedTree({ parent: "ds", others });
+			tree[ZONE].sign.after = (records) => records.map((each) => (each.type === type.DNSKEY ? { ...each, ttl: 60 } : each));
+			const site = await createOwned({ zones: stub("signed"), tree, servers: strip(() => stripped.on) });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			site.clock.advance(3_000_000);
+			expect(came(await site.question(`www2.${ZONE}`, { route: null }))).toEqual([["10.0.30.8"], true]);
+			stripped.on = true;
+			site.clock.advance(100_000);
+			const mark = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "missing"]);
+			site.clock.advance(1_000_000);
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], false]);
+			expect(site.outside(mark)).toEqual([]);
+			expect(site.zonesKept()).toContain(`ds ${ZONE} public`);
+		});
+
+		it("is still known to sign by its keys when the memory has pushed its DS out", async () => {
+			const stripped = { on: false };
+			const site = await warm({ stripped });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			const { origin } = site.store.entries().find((entry) => entry.kind === "ds" && entry.key === ZONE);
+			site.store.for(true).drop("ds", ZONE, { origin });
+			expect(site.zonesKept()).not.toContain(`ds ${ZONE} route`);
+			stripped.on = true;
+			const mark = site.mark();
+			// With the origin rule off no keys are kept for the route: as cold.
+			const then = wall === "origin" ? [["10.0.30.8"], false] : ["bogus", "missing"];
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual(then);
+			expect(site.outside(mark)).toEqual([]);
 		});
 
 		it("has the unsigned zone below it insecure, cold and warm the same", async () => {
