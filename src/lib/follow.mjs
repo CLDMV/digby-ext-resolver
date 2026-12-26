@@ -27,10 +27,10 @@
 import { wire } from "./codec.mjs";
 import { dsRecord, flag } from "./dnskey.mjs";
 import { limits } from "./limits.mjs";
-import { due } from "./time.mjs";
+import { due, FLOOR } from "./time.mjs";
 import { near } from "./verify.mjs";
 
-const { anchors: rules, check } = limits;
+const { anchors: rules, check, takeover, time: clockRules } = limits;
 
 /** The stored value's version. */
 const VERSION = 1;
@@ -101,9 +101,10 @@ const byDigest = (entries) => new Map(entries.map((entry) => [entry.digest, entr
 /**
  * @param {object} options `keys` and `verify` are R7's, `time` `createTime`'s. `memory` is where the one value is kept:
  *   `{ read?, write?, uptime?, boot? }`; `uptime` and `boot` are the machine's and only noted beside the newest set's start. `ds` are
- *   the built-in records, SHA-256 ones as IANA's are.
+ *   the built-in records, SHA-256 ones as IANA's are. `wall()` is the machine's own clock, Unix seconds, never Digby's time: without
+ *   it `slept` is never true.
  */
-export function createFollow({ keys, verify, time, memory = {}, ds }) {
+export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 	/** The built-in keys, valid without waiting. */
 	const builtin = () =>
 		ds.map(({ data }) => ({
@@ -119,6 +120,9 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 	const named = new Set(held.keys());
 	/** The newest valid set of the root: its start, and the machine's boot and uptime then. */
 	let newest = { start: null, boot: null, uptime: null };
+	/** The machine's uptime at the last good set of this run, or null; and how many there were. */
+	let looked = null;
+	let good = 0;
 	/** The start as it was read or written last. */
 	let written = null;
 	/** What came of reading: null, "none" or "unreadable". A write that worked ends it. */
@@ -172,6 +176,13 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		if (oldest === undefined) return false;
 		drop(oldest);
 		return true;
+	}
+
+	/** The state held of the key of a record, or undefined: a DNSKEY record, or a DS record with a SHA-256 digest. */
+	function stateOf(record) {
+		const { data } = record;
+		const digest = data.publicKey === undefined ? Buffer.from(data.digest).toString("hex") : keys.fingerprint(record).digest;
+		return held.get(digest)?.state;
 	}
 
 	/**
@@ -248,10 +259,27 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		 * Has this key revoked itself? Of a DNSKEY record of a supported algorithm, or a DS record with a SHA-256 digest; another DS
 		 * record tells nothing without its key.
 		 */
-		revoked(record) {
-			const { data } = record;
-			const digest = data.publicKey === undefined ? Buffer.from(data.digest).toString("hex") : keys.fingerprint(record).digest;
-			return held.get(digest)?.state === "revoked";
+		revoked: (record) => stateOf(record) === "revoked",
+
+		/** Does the key of this record wait for its 30 days? Left out: does any? */
+		waiting: (record) =>
+			record === undefined ? [...held.values()].some(({ state }) => state === "pending") : stateOf(record) === "pending",
+
+		/** How many good sets of the root have been seen in this run. */
+		sights: () => good,
+
+		/**
+		 * May a change of the keys have been missed: is the newest good set of the root longer ago than a key waits, and more? Seen in
+		 * this run, or in this boot of the machine, that is counted by its uptime, and no clock is asked. Otherwise by the machine's clock
+		 * against the start of that set. While what is stored isn't known, never.
+		 */
+		slept() {
+			if (unread) return false;
+			const uptime = memory.uptime?.() ?? null;
+			const boot = memory.boot?.() ?? null;
+			const since = looked ?? (boot !== null && boot === newest.boot ? newest.uptime : null);
+			if (since !== null && uptime !== null) return uptime - since > takeover.after;
+			return wall !== undefined && wall() - (newest.start ?? FLOOR) > takeover.after;
 		},
 
 		/**
@@ -328,8 +356,13 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			const missed = newest.start !== null && start - newest.start > rules.gap;
 			// The boot and the uptime are those of the last look: after a restart of the machine they are renewed for the same set too.
 			const boot = memory.boot?.() ?? null;
-			if (boot !== newest.boot) changed = true;
-			if (start !== newest.start || boot !== newest.boot) newest = { start, boot, uptime: memory.uptime?.() ?? null };
+			const uptime = memory.uptime?.() ?? null;
+			looked = uptime;
+			good++;
+			// The same set for a day renews them too: a restart of Digby alone goes by the stored uptime.
+			const later = uptime !== null && newest.uptime !== null && uptime - newest.uptime > clockRules.store;
+			if (boot !== newest.boot || later) changed = true;
+			if (start !== newest.start || boot !== newest.boot || later) newest = { start, boot, uptime };
 			const now = time.wall();
 
 			// A set was missed, or whoever vouched for a waiting key is trusted no more: it starts over.

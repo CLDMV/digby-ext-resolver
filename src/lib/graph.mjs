@@ -33,7 +33,7 @@ import { createProofs, split } from "./proof.mjs";
 import { limits } from "./limits.mjs";
 import { createRanges, standard } from "./ranges.mjs";
 import { repaired } from "./repair.mjs";
-import { createRescue } from "./rescue.mjs";
+import { createOpening, createRescue } from "./rescue.mjs";
 import { createServers, globalAt } from "./servers.mjs";
 import { createStore } from "./store.mjs";
 import { createTrust } from "./trust.mjs";
@@ -48,7 +48,8 @@ import { createWhere, unzoned } from "./where.mjs";
  *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set; `apart` as back.mjs takes it. `ds`, `hints` and `run` stand in for the built-in keys, the
  *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
  *   that was answered the late way (rescue.mjs); without `listed` there is no late way. `homes` (homes.mjs) is told
- *   what forwarders say; with `held` its names go to no server without a route
+ *   what forwarders say; with `held` its names go to no server without a route. `stuck(reason)` is told after each round for the
+ *   root's keys that ended in `lost`, and `open(name)` says which name is answered without a check meanwhile, see takeover.mjs
  * @returns {Readonly<object>}
  */
 export function createGraph({
@@ -72,7 +73,9 @@ export function createGraph({
 	note,
 	homes,
 	held,
-	apart
+	apart,
+	stuck,
+	open
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -151,7 +154,8 @@ export function createGraph({
 		later,
 		ds,
 		ipv6: policy.ipv6,
-		world: () => where.world({ lan: true })
+		world: () => where.world({ lan: true }),
+		lost: stuck
 	});
 	const trust =
 		policy.validation === "off"
@@ -192,7 +196,8 @@ export function createGraph({
 		});
 		return createRescue({ resolve, strict, late, listed, span: time.span, note, clock: time });
 	}
-	const answer = policy.validation === "on" && listed !== undefined ? rescuing() : resolve;
+	const checked = policy.validation === "on" && listed !== undefined ? rescuing() : resolve;
+	const answer = policy.validation === "off" || open === undefined ? checked : createOpening({ resolve, checked, open });
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 

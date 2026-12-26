@@ -122,7 +122,16 @@ export const ROOT_TEXTS = Object.freeze({
 	unsigned: "The internet's root doesn't use this key. Compare it with the page once more.",
 	revoked: "This key has been withdrawn and can't be used again.",
 	clock: "This machine's clock is ahead. Set it, then enter the key again.",
-	full: "Digby holds too many keys to add another."
+	full: "Digby holds too many keys to add another.",
+	// From here on: asking IANA (takeover.mjs).
+	web: "Digby has no way to ask IANA's web page from here. Enter the key yourself.",
+	early: "Digby saw the root's keys too recently to take a new one from IANA. If you are sure they have changed, enter the key yourself.",
+	wait: "Digby has just asked. Try again in a minute.",
+	expired: "The certificate of IANA's web page has ended by this machine's clock. Set the clock and try again.",
+	soon: "The certificate of IANA's web page isn't valid yet by this machine's clock. Set the clock and try again.",
+	unreachable: "IANA's web page couldn't be reached.",
+	file: "IANA's file couldn't be read.",
+	none: "IANA's file has no key that Digby can take."
 });
 
 /** What a person reads when a write is refused, by its reason. */

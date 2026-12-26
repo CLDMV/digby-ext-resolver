@@ -90,7 +90,7 @@ function counts(message, wanted) {
  * @param {object} options `ask` is `createAsk`'s, `root` `createRoot`'s, `keys` and `verify` R7's (`verify` made with `time` as its
  *   clock), `time` `createTime`'s, `store` the resolver's memory, `ds` the built-in records unless a test passes its own, `memory`
  *   where the changes of the root's keys are kept and `follow` the follower itself (follow.mjs), one for every set of the resolver, `ipv6` the setting. `later(ms, fn)` returns a function that cancels it. `world()` gives the start of where.mjs when forwarders take every
- *   name, null when Digby asks the root itself; left out it is always the root. `lost()` is told after each round that ended in the
+ *   name, null when Digby asks the root itself; left out it is always the root. `lost(reason)` is told after each round that ended in the
  *   state `lost`.
  */
 export function createAnchors({
@@ -641,7 +641,7 @@ export function createAnchors({
 		if (other !== null) lateWaiting.give(handed(other));
 		// The SOA isn't asked for without a set.
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
-		if (whole && isLost()) lost?.();
+		if (whole && isLost()) lost?.(last.reason);
 	}
 
 	/** With the next round far off it runs now, once for everybody who asks. From there the pauses for "without a set" apply. */

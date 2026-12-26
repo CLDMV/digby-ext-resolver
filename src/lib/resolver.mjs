@@ -33,6 +33,7 @@ import { createKeys } from "./keys.mjs";
 import { limits } from "./limits.mjs";
 import { within } from "./memory.mjs";
 import { near } from "./ranges.mjs";
+import { createTakeover } from "./takeover.mjs";
 import { createTime } from "./time.mjs";
 import { createVerify } from "./verify.mjs";
 import { unzoned } from "./where.mjs";
@@ -65,10 +66,11 @@ function networksOf(interfaces) {
  * @param {object} options `exchange` rummage's upstream exchange, null while there is no way to send; `clock` the machine's
  *   `{ now, wall, timers }`; `random`; `memory` is `{ clock: { read, write, uptime, boot }, anchors: { read, write, uptime, boot } }`; `later` as
  *   anchors.mjs takes it; `warn(line)` the log; `apart(fn)` runs what starts something, so that it runs as nobody's request but the
- *   package's own. `ds`, `hints` and `run` are for tests, see graph.mjs
+ *   package's own. `web(url, { signal, redirect })` answers as `fetch` does; without it IANA's file isn't asked for. `ds`, `hints`
+ *   and `run` are for tests, see graph.mjs
  * @returns {Readonly<object>}
  */
-export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, apart = (fn) => fn(), ds, hints, run }) {
+export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, apart = (fn) => fn(), ds, hints, run, web }) {
 	/** A stored value whose read ends: the clock's and the root keys' starts wait for it. */
 	const bounded = (part) => (part?.read === undefined ? part : { ...part, read: within(part.read, clock.timers) });
 	const time = createTime({ clock, memory: bounded(memory.clock), say: warn });
@@ -79,8 +81,11 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		verify: createVerify({ clock: time, keys, run }),
 		time,
 		memory: bounded(memory.anchors),
-		ds: ds ?? builtIn()
+		ds: ds ?? builtIn(),
+		wall: () => clock.wall()
 	});
+	/** IANA's file, one for all sets: its pause goes on when a set is replaced. */
+	const fetching = createTakeover({ web, follow, clock: time, warn, offer: (records, by) => on((graph) => graph.offer(records, by)) });
 	/** The time servers as rummage named them last, and the names that were answered the late way, the newest first. */
 	let servers = [];
 	const rescued = [];
@@ -234,7 +239,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			homes,
 			listed,
 			note,
-			apart
+			apart,
+			stuck: fetching.look,
+			open: fetching.open
 		};
 		const rows = wanted.exceptions;
 		const graph =
@@ -376,6 +383,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		stop() {
 			stopped = true;
 			wanted = nothing;
+			fetching.stop();
 			tested.clear();
 			homes.clear();
 			servers = [];
@@ -406,6 +414,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 		/** A key for the root while Digby knows none that fits, see anchors.mjs. */
 		offer: (records, by) => on((graph) => graph.offer(records, by)),
+
+		/** Ask IANA for the root's new key now, see takeover.mjs. */
+		fetch: () => fetching.now(),
 
 		/** An administrator has read the note on a key that was taken over. @returns {Promise<null | "unread">} as follow.mjs's `noted` */
 		async noted() {
@@ -442,8 +453,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			const way = policy?.mode === "forward" ? parts?.forward.mode === "forward" : parts?.root.ready === true;
 			const keyed = policy?.validation === "off" || parts?.anchors.state === "known";
 			const { listed } = createExceptions({ rows: wanted.exceptions ?? [], time });
+			const takeover = fetching.status();
 			return {
 				...parts,
+				...((takeover.running || takeover.reason !== null || takeover.at !== null) && { takeover }),
 				...(listed.length > 0 && { trust: listed }),
 				...(house.length > 0 && { homes: house }),
 				mode: policy?.mode ?? null,

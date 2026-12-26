@@ -149,6 +149,10 @@ export const limits = freeze({
 		gap: 1_296_000,
 		held: 16
 	},
+	// IANA's file of the root's keys (takeover.mjs). `after`: seconds without a good root set before it is asked for; `size`: the
+	// most octets taken; `wait` for one request and `least` between one and the next by the button, milliseconds; `retry`: the pause
+	// after a request, doubling, milliseconds.
+	takeover: { after: 5_184_000, size: 65_536, wait: 20_000, least: 60_000, retry: { first: 300_000, most: 86_400_000 } },
 	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
 	// written when it began that much later than the one stored. A time server's difference (difference.mjs): a `jump` of the machine's
 	// clock ends it; a correction forward of more than `free` needs a root signature within `confirm`; `near` is how far after the root

@@ -61,3 +61,19 @@ export function createRescue({ resolve, strict, late, listed, span, note, clock 
 		return unsure(result);
 	};
 }
+
+/**
+ * The one name that is answered without a check while IANA's file is asked for (takeover.mjs): the request for it has to find its
+ * server while nothing can be checked. Only for one inside, and nothing of it is kept; a wrong address ends in a failed certificate.
+ *
+ * @param {object} options `resolve` is the ordinary way, `checked` what every other question takes; `open(name)`: is it that name,
+ *   now?
+ * @returns {(question: object, options: object) => Promise<object>} with the shape of `resolve`
+ */
+export function createOpening({ resolve, checked, open }) {
+	return async function opening(question, options) {
+		if (options.lan !== true || options.dnssec?.unchecked === true || !open(question.name)) return checked(question, options);
+		const dnssec = { ...options.dnssec, unchecked: true };
+		return unsure(await resolve(question, { ...options, dnssec, isolated: true, blank: true }));
+	};
+}

@@ -56,6 +56,8 @@ export function view(full = {}, { problem, stale }, who) {
 		keys: { stored: anchors?.stored ?? null, full: anchors?.full === true, ...(anchors?.taken && { taken: anchors.taken }) },
 		ranges: full.ranges ?? null,
 		running: full.running ?? 0,
+		// What came of asking IANA for the root's new key, only once there is something to say.
+		...(full.takeover && { takeover: full.takeover }),
 		// The entries for single domains, only where there are any.
 		...(full.trust && { trust: full.trust }),
 		time: { problem }
