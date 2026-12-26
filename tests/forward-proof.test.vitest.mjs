@@ -76,6 +76,20 @@ describe("a kept proof behind a forwarder", () => {
 		expect(zones(site)).toEqual({ inside: 0, outside: 0 });
 	});
 
+	it("in permissive a forwarder's own name is still answered, though the root's proof is kept", async () => {
+		const local = { name: "nas.lan.", type: type.A, class: 1, ttl: 300, data: { address: "10.0.30.50" } };
+		const change = (message, about) =>
+			about.address === FWD && about.name.toLowerCase() === "nas.lan." && about.type === type.A
+				? { ...message, rcode: 0, answers: [local], authorities: [] }
+				: message;
+		const site = await forwarding(signedTree(), [FWD], { servers: { change }, validation: "permissive" });
+		expect(said(await site.question("foo."))).toEqual([3, true]);
+		expect(zones(site)).toEqual({ inside: 1, outside: 0 });
+		const mark = site.mark();
+		expect(came(await site.question("nas.lan."))).toEqual([["10.0.30.50"], false]);
+		expect(site.all(mark)).toContain(`${FWD} nas.lan. A`);
+	});
+
 	it("a target from a zone's forwarder is asked for, though a proof is kept, and keeps nothing", async () => {
 		const tree = signedTree({ parent: "ds", more: "away CNAME foo." });
 		const site = await createOwned({

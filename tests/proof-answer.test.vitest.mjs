@@ -89,11 +89,12 @@ describe("a name that a kept proof denies", () => {
 		expect(out.value.answers.map((record) => record.data.target)).toEqual([NX]);
 	});
 
-	it("N13: does so in permissive as well", async () => {
+	it("N13: is asked for in permissive, which only keeps the proof", async () => {
 		const where = await world();
 		const resolve = where.resolver({ validation: "permissive" });
 		await where.ask(NX, { resolve });
-		await fromProof(where, NY, [3, true], { resolve });
+		await fromServer(where, NY, EXAMPLE, { resolve });
+		await fromProof(where, "nz.example.com.", [3, true]);
 	});
 
 	it("N11: is asked for at the root and at com. when the cuts are gone, and not at its zone", async () => {

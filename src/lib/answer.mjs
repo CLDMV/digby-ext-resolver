@@ -375,8 +375,9 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 						};
 			const proving = open(call, work, begin);
 			// Not for DS, which decides about trust, not for the second try after a failed check, and not where servers have to answer.
+			// Nor in "permissive", which hands out what comes even where the signatures say it can't be so: it only keeps.
 			const known =
-				proving && !again && options.fresh !== true && type !== types.DS
+				proving && mode !== "permissive" && !again && options.fresh !== true && type !== types.DS
 					? (zone) => proofs.known(call, { zone, name, type, address: reach.address })
 					: undefined;
 			const at = await walk.find(call, { name, type, start: begin.start, apart: begin.apart, accept, again, denied, known });
