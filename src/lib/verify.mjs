@@ -55,11 +55,12 @@ export const expanded = (owner, labels) => labels < counted(owner);
  * @returns {null|"expired"|"early"}
  */
 export function dated(rrsig, now, to = now) {
-	// One that ends before it begins is in date at no moment, however far apart `now` and `to` are.
-	if (((rrsig.expiration - rrsig.inception) | 0) < -2 * limits.check.tolerance) return "expired";
-	if (((rrsig.expiration - now) | 0) < -limits.check.tolerance) return "expired";
+	const [begins, ends] = [(rrsig.inception - now) | 0, (rrsig.expiration - now) | 0];
+	if (ends < -limits.check.tolerance) return "expired";
 	if (((rrsig.inception - to) | 0) > limits.check.tolerance) return "early";
-	return null;
+	// One that ends before it begins is in date at no moment, however far apart `now` and `to` are. Both are seen from `now`, since one
+	// may last longer than 68 years. Without `to` the two checks above have settled it.
+	return ends - begins < -2 * limits.check.tolerance ? "expired" : null;
 }
 
 /**

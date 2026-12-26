@@ -16,8 +16,9 @@
 /**
  * @fileoverview The names of the time servers while the clock is wrong. A clock that is far wrong makes their signatures fail too, and
  * then nothing would ever put the time right. So for these names alone, when the strict way can't answer, a second pass takes a
- * signature that is in date at some moment between the root line and Digby's time (time.mjs, `span`). It reads and writes nothing of
- * the memory, its answer is never authenticated and lasts a minute at most. Everything else is checked as ever.
+ * signature that is in date at some moment between the root line and Digby's time (time.mjs, `span`). It has no memory
+ * (`blank`): what the strict way noted was judged by other dates, and nothing goes back either. Only what is known about servers, such
+ * as which one is down, is shared. Its answer is never authenticated and lasts a minute at most. Everything else is checked as ever.
  */
 
 import { lastsUntil } from "./ask.mjs";
@@ -53,7 +54,7 @@ export function createRescue({ resolve, strict, late, listed, span, note, clock 
 		if (!dates || span() === null) throw first;
 		let result;
 		try {
-			result = await late(question, { ...given, isolated: true });
+			result = await late(question, { ...given, isolated: true, blank: true });
 		} catch {
 			throw first;
 		}

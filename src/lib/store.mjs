@@ -188,6 +188,9 @@ export function usable(half, kind, key, { address, origins }) {
 	return null;
 }
 
+/** The half of a call that has no memory: nothing is found, nothing is kept, and so nothing goes from it to another call or back. */
+const BLANK = Object.freeze({ put: () => null, get: () => null, drop: () => undefined });
+
 /**
  * @param {{ clock: { now: () => number }, size: number, rules?: object }} options `clock.now()` is monotonic milliseconds, `size` is in
  *   octets, `rules` are the kinds this store has, in the form of `kinds`
@@ -332,9 +335,10 @@ export function createStore({ clock, size, rules = kinds }) {
 	return Object.freeze({
 		/**
 		 * @param {boolean} lan only `true` is inside
-		 * @param {{ isolated?: boolean }} [options] `isolated` reads and changes nothing
+		 * @param {{ isolated?: boolean, blank?: boolean }} [options] `isolated` reads and changes nothing, `blank` doesn't read either
 		 */
-		for(lan, { isolated = false } = {}) {
+		for(lan, { isolated = false, blank = false } = {}) {
+			if (blank) return BLANK;
 			return half(lan === true ? sides.inside : sides.outside, Boolean(isolated));
 		},
 

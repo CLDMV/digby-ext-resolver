@@ -682,13 +682,13 @@ export function createResolve({
 	async function resolve(question, options) {
 		try {
 			if (question.class !== wire().constants.class().IN) throw rejection("failed", "only the class IN is answered");
-			const { address, signal, deadline, lan, isolated, dnssec } = options;
+			const { address, signal, deadline, lan, isolated, blank, dnssec } = options;
 			// The two switches, made once: is anything checked, and does DO go out.
 			const judging = mode !== "off" && dnssec?.unchecked !== true;
 			// A client's CD goes on to a forwarder as it came, whether anything is checked here or not.
 			const unchecked = dnssec?.unchecked === true;
 			const checking = judging || dnssec?.wanted === true;
-			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking, timeout, ipv6 };
+			const settings = { address, signal, deadline, lan, isolated, blank, minimise, unchecked, checking, timeout, ipv6 };
 			return await walk.run(settings, async (call) => {
 				const work = judging ? trust.begin(call, { strict: options.strict === true }) : null;
 				try {

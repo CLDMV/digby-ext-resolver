@@ -490,7 +490,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		const start = given ?? state.world;
 		const { domain, constants } = wire();
 		const types = constants.type();
-		const half = store.for(call.lan, { isolated: call.isolated || apart });
+		const half = store.for(call.lan, { isolated: call.isolated || apart, blank: call.blank });
 		const full = domain.canonical(name);
 		const count = domain.count(full);
 

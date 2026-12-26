@@ -26,6 +26,7 @@ import { dated } from "../src/lib/verify.mjs";
 import { view } from "../src/lib/view.mjs";
 import { createClock } from "./helpers/clock.mjs";
 import { createMemory, DAY } from "./helpers/anchors.mjs";
+import { unsigned } from "./helpers/answering-signed.mjs";
 import { wire } from "./helpers/codec.mjs";
 import { STUB } from "./helpers/owned.mjs";
 import { createRandom } from "./helpers/random.mjs";
@@ -116,6 +117,13 @@ async function wrongBy(off, { listed = LISTED, next, start = true, ...options } 
 const failed = (result) => expect([["bogus"], ["unready"], ["timeout"]]).toContainEqual(result);
 const rescued = (world) => world.resolver.status().clock.rescued.map((each) => each.name);
 
+/** Two days ahead the root's keys and com. are still in date, and example.com. isn't: the strict way finds that zone bad. */
+const ZONE_ENDED = {
+	".": () => [-HOUR, 13 * DAY],
+	"com.": () => [-20 * DAY, 7 * DAY],
+	"example.com.": () => [-20 * DAY, DAY]
+};
+
 /** The zone example.com.'s signatures that ended before the line, and half an hour after it. */
 const ENDED = named({ old: [-10 * DAY, -HOUR - DAY], late: [-10 * DAY, -HOUR / 2], bad: "wrong" });
 
@@ -199,6 +207,54 @@ describe("the names of the time servers while the clock is wrong", () => {
 		expect(second.result).toEqual([["203.0.113.84"], false]);
 		expect(second.keys).toEqual(first.keys);
 		failed((await asked("www.example.com.")).result);
+	});
+
+	it("begins at the root each time, whatever delegations are kept", async () => {
+		const world = await wrongBy(20 * DAY);
+		await world.got("time.example.com.");
+		const since = world.mark();
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
+		// The strict way begins at the kept one. The late one's question for the DS of com. goes to the root in any case.
+		const above = world.sent(since).filter((line) => line.startsWith(`${ROOT} com. `) && !line.endsWith(" DS"));
+		expect(above.length).toBeGreaterThan(0);
+	});
+
+	it("answers two listed names asked at once, below a zone the strict way has just found bad", async () => {
+		const world = await wrongBy(2 * DAY, { texts: texts(ZONE_ENDED) });
+		const out = ["time.example.com.", "alias.example.com."].map((name) => watched(world.resolve(name)));
+		await world.clock.run(0);
+		expect(out.map((each) => came(each.done))).toEqual([
+			[["203.0.113.84"], false],
+			[["203.0.113.86"], false]
+		]);
+	});
+
+	it("answers when the clock is put right in the middle of the late way", async () => {
+		let world = null;
+		let asked = 0;
+		// The strict way asks for these keys first, the late way after it.
+		const change = (message, about) => {
+			if (about.address === EXAMPLE && about.name === "example.com." && about.type === type.DNSKEY && ++asked === 2) world.clock.shift(-2 * DAY);
+			return message;
+		};
+		world = await wrongBy(2 * DAY, { texts: texts(ZONE_ENDED), tree: { change } });
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
+		expect(asked).toBe(2);
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], true]);
+	});
+
+	it("takes no unsigned reply of a zone of ours that is known to sign", async () => {
+		let stripped = false;
+		const change = (message, about) =>
+			stripped && about.address === STUB && about.type === type.A ? { ...message, answers: unsigned(message.answers) } : message;
+		const name = "www.lan.example.com.";
+		const zones = [{ name: "lan.example.com.", kind: "stub", to: [STUB] }];
+		const world = await wrongBy(0, { zones, texts: tree({}, "ds"), tree: { change }, listed: [name] });
+		const route = { ...world.engine.route(true, name), above: "signed" };
+		expect(await world.got(name, { route })).toEqual([["10.0.30.7"], true]);
+		stripped = true;
+		expect(await world.got(name, { route })).toEqual(["bogus"]);
+		expect(rescued(world)).toEqual([]);
 	});
 
 	it("K10g: after a late answer a right clock is as strict as before", async () => {
@@ -424,6 +480,13 @@ describe("the dates of the late way", () => {
 	it("takes no signature that ends before it begins", () => {
 		expect(dated({ inception: 100_000, expiration: 50_000 }, 0, 200_000)).toBe("expired");
 		expect(dated({ inception: 100_600, expiration: 100_000 }, 0, 200_000)).toBe(null);
+	});
+
+	it("takes one that lasts longer than 68 years, with a span and without", () => {
+		const long = { inception: 0, expiration: REAL + 20 * YEAR };
+		expect(long.expiration).toBeGreaterThan(2 ** 31);
+		expect(dated(long, REAL)).toBe(null);
+		expect(dated(long, REAL, REAL + DAY)).toBe(null);
 	});
 
 	it("ends a span within reach of its start, however far ahead the clock is", async () => {

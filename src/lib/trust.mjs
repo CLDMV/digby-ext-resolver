@@ -151,9 +151,13 @@ function way(how, name) {
 export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden, proofs, exceptions }) {
 	/** Does it write nothing to the memory, and drop nothing there? */
 	const alone = (work, how) => Boolean(work.call.isolated) || how.apart === true;
+	/**
+	 * The memory a call has here. A `blank` one has none, but for an unsigned reply of a zone of ours that is known to sign (`quiet`):
+	 * that is judged by what is known, so that leaving the signatures out gains nothing there either.
+	 */
 	const handle = (work, how) => {
 		live(work);
-		return store.for(work.call.lan, { isolated: alone(work, how) });
+		return store.for(work.call.lan, { isolated: alone(work, how), blank: work.call.blank === true && how.quiet !== true });
 	};
 	const read = (work, how, kind, name) => {
 		const at = way(how, name);
@@ -988,7 +992,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const { gate } = way(how);
 		if (gate === "none" || shielded(work, how.start.zone)) return null;
 		if (gate === "all" || (found !== undefined && signedFrom(found.reply, how.start.zone))) return how;
-		return knownSigned(work, how) ? { ...how, quiet: true } : null;
+		const quietly = { ...how, quiet: true };
+		return knownSigned(work, quietly) ? quietly : null;
 	}
 
 	return Object.freeze({
