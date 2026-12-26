@@ -224,8 +224,10 @@ describe("a forwarder that is taken off the list", () => {
 		const { rig, state } = await known();
 		forwarder(rig, B);
 		state.up = false;
+		// It is down 4.5 s after the first silent question (H18), which ends before that.
+		const at = rig.clock.now();
 		await ask(rig, "dead");
-		await rig.clock.run(100);
+		await until(rig, at + 4600);
 		const before = is(rig);
 		rig.forward.set({ mode: "forward", to: [{ address: B }] });
 		const from = rig.exchange.calls.length;
