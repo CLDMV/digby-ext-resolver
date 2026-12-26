@@ -25,6 +25,8 @@ With checking on, Digby checks what a forwarder says as it checks what it would 
 
 What a zone's forwarder says about names outside its zone isn't checked, except for a DNAME above the zone, which would rewrite the zone's own names. A client inside gets it as the forwarder gave it, without the mark that says it was checked. A client outside gets those names looked up the ordinary way.
 
+A name that only the forwarder knows, like `nas.lan.`, has no signature, and the public DNS says there is no such name. With checking on it isn't handed out: the question fails as bogus, or gets "no such name" without anybody being asked once a proof of the root that covers it is kept (see [the memory](memory.md#proofs-that-a-name-doesnt-exist)). It is answered with validation set to permissive, or when its zone has a route of its own that isn't checked.
+
 Of what a global forwarder says only what has been proven is remembered, not the addresses of name servers.
 
 ## Testing one before it is saved

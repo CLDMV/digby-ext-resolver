@@ -43,6 +43,13 @@ async function put(site, name, options) {
 	return [said(out), site.all(mark)];
 }
 
+const NAS = { name: "nas.lan.", type: type.A, class: 1, ttl: 300, data: { address: "10.0.30.50" } };
+/** A forwarder that answers `nas.lan.` by itself, without a signature. */
+const home = (message, about) =>
+	about.address === FWD && about.name.toLowerCase() === NAS.name && about.type === type.A
+		? { ...message, rcode: 0, answers: [NAS], authorities: [] }
+		: message;
+
 describe("a kept proof behind a forwarder", () => {
 	it("keeps what the second forwarder proves when the first one's proof doesn't hold", async () => {
 		const bad = (record) => (record.type === type.RRSIG && record.data.typeCovered === type.NSEC ? wrong(record, 1) : [record]);
@@ -77,17 +84,36 @@ describe("a kept proof behind a forwarder", () => {
 	});
 
 	it("in permissive a forwarder's own name is still answered, though the root's proof is kept", async () => {
-		const local = { name: "nas.lan.", type: type.A, class: 1, ttl: 300, data: { address: "10.0.30.50" } };
-		const change = (message, about) =>
-			about.address === FWD && about.name.toLowerCase() === "nas.lan." && about.type === type.A
-				? { ...message, rcode: 0, answers: [local], authorities: [] }
-				: message;
-		const site = await forwarding(signedTree(), [FWD], { servers: { change }, validation: "permissive" });
+		const site = await forwarding(signedTree(), [FWD], { servers: { change: home }, validation: "permissive" });
 		expect(said(await site.question("foo."))).toEqual([3, true]);
 		expect(zones(site)).toEqual({ inside: 1, outside: 0 });
 		const mark = site.mark();
 		expect(came(await site.question("nas.lan."))).toEqual([["10.0.30.50"], false]);
 		expect(site.all(mark)).toContain(`${FWD} nas.lan. A`);
+	});
+
+	it("with checking on a forwarder's own name isn't handed out, with the root's proof or without", async () => {
+		const site = await forwarding(signedTree(), [FWD], { servers: { change: home } });
+		expect(came(await site.question("nas.lan."))).toEqual(["bogus", "missing"]);
+		expect(said(await site.question("foo."))).toEqual([3, true]);
+		expect(await put(site, "nas.lan.")).toEqual([[3, true], []]);
+	});
+
+	it("the root's proof outlives a change of the forwarders both ways, and a zone's isn't used behind them", async () => {
+		const there = { mode: "forward", to: [{ address: FWD }] };
+		const first = await forwarding(signedTree(), [FWD]);
+		expect(said(await first.question("foo."))).toEqual([3, true]);
+		first.forward.set({ mode: "recursive" });
+		expect(await put(first, "goo.")).toEqual([[3, true], []]);
+
+		const second = await forwarding(signedTree(), [FWD]);
+		second.forward.set({ mode: "recursive" });
+		for (const name of ["foo.", "nx.example.com."]) expect(said(await second.question(name)), name).toEqual([3, true]);
+		expect(await put(second, "ny.example.com.")).toEqual([[3, true], []]);
+		second.forward.set(there);
+		expect(await put(second, "goo.")).toEqual([[3, true], []]);
+		const [answer, sent] = await put(second, "ny.example.com.");
+		expect([answer, sent.includes(`${FWD} ny.example.com. A`)]).toEqual([[3, true], true]);
 	});
 
 	it("a target from a zone's forwarder is asked for, though a proof is kept, and keeps nothing", async () => {
