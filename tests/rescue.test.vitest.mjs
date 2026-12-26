@@ -185,14 +185,14 @@ describe("the names of the time servers while the clock is wrong", () => {
 
 	it.each([
 		["no SOA yet", { tree: { drop: [{ at: ROOT, type: "SOA" }] } }, {}],
-		["permissive", { next: policy({ validation: "permissive" }) }, {}],
+		["permissive", { off: 20 * DAY, next: policy({ validation: "permissive" }) }, {}],
 		["off", { next: policy({ validation: "off" }) }, {}],
-		["the client's CD", {}, { dnssec: { wanted: true, unchecked: true } }],
+		["the client's CD", { off: 20 * DAY }, { dnssec: { wanted: true, unchecked: true } }],
 		["a list of addresses only", { listed: ["10.0.10.9", "2001:db8::1"] }, {}]
 	])("K10h: is as it was with %s", async (label, options, more) => {
 		const dates = { "example.com.": ENDED };
 		const result = async (listed) => {
-			const world = await wrongBy(0, { texts: texts(dates), ...options, listed: listed ?? options.listed ?? LISTED });
+			const world = await wrongBy(options.off ?? 0, { texts: texts(dates), ...options, listed: listed ?? options.listed ?? LISTED });
 			const out = await world.question("late.example.com.", more);
 			return [came(out), out.value?.answers.map((record) => record.ttl) ?? null];
 		};
