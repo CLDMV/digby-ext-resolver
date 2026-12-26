@@ -151,6 +151,7 @@ function stand() {
 			open: () => true,
 			rooted: () => true,
 			running: () => 0,
+			again() {},
 			first: async () => false,
 			arrived: (bytes) => (bytes === graph.test ? "back" : false),
 			resolve: () => new Promise((resolve, reject) => graph.waiting.push({ resolve, reject }))

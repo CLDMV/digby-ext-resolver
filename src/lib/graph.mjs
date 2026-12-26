@@ -369,6 +369,7 @@ export function createGraph({
 
 		/** A key for the root, see anchors.mjs. */
 		offer: (records, by) => counted(() => anchors.offer(records, by)),
+		again: () => anchors.again(),
 
 		lost,
 		open,

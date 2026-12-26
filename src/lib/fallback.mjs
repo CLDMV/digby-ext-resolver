@@ -102,6 +102,8 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 		else if (state === "on") warn(LINES.over);
 		since = next === null ? null : (since ?? time.wall());
 		state = next;
+		// Without the root's keys it may have paused for up to a minute, and no name could be checked until then.
+		if (next === null) chosen.again();
 	}
 
 	/** Run one call on the own set, which lives until its calls have ended. */
@@ -170,14 +172,15 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 		},
 
 		/**
-		 * A key for the root goes to the set that answers. Once taken, the other one is offered it too: the keys are shared, but one that
-		 * has lost them would only look again with its next round.
+		 * A key for the root goes to the set that answers. Once taken it is there for every set, since the keys are shared, but one that has
+		 * lost them would only look again with its next round. It isn't offered twice: that would write the note on it once more.
 		 */
 		async offer(records, by) {
 			look();
-			const other = state === "on" ? chosen : own?.graph;
-			const out = await answering((graph) => graph.offer(records, by));
-			if (out.taken) other?.offer(records, by).catch(() => {});
+			let asked;
+			const out = await answering((graph) => (asked = graph).offer(records, by));
+			// The sets there are now: one may have come or gone meanwhile.
+			if (out.taken) for (const graph of [chosen, own?.graph]) if (graph !== asked) graph?.again();
 			return out;
 		},
 

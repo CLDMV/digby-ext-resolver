@@ -742,6 +742,20 @@ export function createAnchors({
 			return out;
 		},
 
+		/**
+		 * Something has changed outside: another set took a key for all of them, or a forwarder is back. Without a set in date the next round
+		 * runs now, after one that is running, and the pauses begin anew.
+		 */
+		again() {
+			const mine = life;
+			const next = () => {
+				if (!started || mine !== life || inDate() !== null) return;
+				pause = 0;
+				schedule(time.now());
+			};
+			Promise.resolve(ongoing).then(next, next);
+		},
+
 		/** Ends what runs and cancels what `later` gave. The keys stay. */
 		stop() {
 			if (stopped) return;

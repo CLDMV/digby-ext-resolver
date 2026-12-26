@@ -46,7 +46,7 @@ A router that says it can't answer while names it knows itself are asked in betw
 
 ## When all of them are down
 
-With unencrypted forwarders, and each of them down or away (one that asks Digby back counts as down), Digby looks names up itself, from the root, until one of them is back. Encrypted ones are not replaced unless the setting `forward.fallback` says so: then nothing new resolves and status says why. While no root server answers either, Digby waits. Nothing has to be switched back by hand.
+With unencrypted forwarders, and each of them down or away (one that asks Digby back counts as down), Digby looks names up itself, from the root, until one of them is back. Encrypted ones are not replaced unless the setting `forward.fallback` says so: then nothing new resolves and status says why. While no root server answers either, Digby waits. Nothing has to be switched back by hand. If Digby has no root keys from the forwarders when one is back, it asks for them at once.
 
 A filter in the forwarder doesn't filter meanwhile.
 
