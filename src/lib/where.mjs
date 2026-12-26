@@ -20,6 +20,9 @@
  *
  * A server that is known to ask Digby back (back.mjs) is not sent a question that came from its own address.
  *
+ * Where a walk without a route begins is said here too (`world`): at the root, or at the forwarders that take every name
+ * (forward.mjs).
+ *
  * The strict side counts: what can't be decided goes nowhere. No message names a rule or an address.
  */
 
@@ -31,7 +34,7 @@ import * as origins from "./origin.mjs";
 
 const PORT = 53;
 /** An address without its zone (`%eth0`). */
-const unzoned = (text) => String(text).split("%")[0];
+export const unzoned = (text) => String(text).split("%")[0];
 
 /** The octets of an address for comparing: the zone taken off, `::ffff:` read as the IPv4 address. null for what is no address. */
 function octetsOf(text) {
@@ -53,7 +56,7 @@ export function addressKey(text) {
 }
 
 /** A port there is. */
-const isPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
+export const isPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
 
 /**
  * One server of a forward or stub zone: `address`, `address:port` or `[v6]:port`.
@@ -88,9 +91,9 @@ function quiet(value) {
 /**
  * @param {{ ranges: object, question: (call: object) => Function | undefined }} options `ranges` from ranges.mjs. `question` gives
  *   the guarded `address` of a call: `walk.question`. `asks(server, address)` says whether a query from that address comes from that
- *   server, which is known to ask Digby back: `back.asks`
+ *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root
  */
-export function createWhere({ ranges, question, asks = () => false }) {
+export function createWhere({ ranges, question, asks = () => false, forward }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
 	let mine = null;
 	/** How often each rule said no, what couldn't be read, and the names `hidden` stopped. */
@@ -268,6 +271,20 @@ export function createWhere({ ranges, question, asks = () => false }) {
 		return { parts, bad, whole };
 	}
 
+	/** May this server be sent a question from `asker`: it isn't Digby itself, and doesn't ask us for what came from there. */
+	const free = (server, asker) => !own.has(server) && !asks(server, asker);
+
+	/**
+	 * Nobody is left to ask. `takes` says which of the servers this client may be sent to at all.
+	 * @throws `loop` when one was left out for being Digby or for asking this question, else `address`
+	 */
+	function refused(name, servers, takes, asker, isolated) {
+		const ours = servers.length > 0 && servers.every((server) => own.has(server));
+		const loop = ours || servers.some((server) => takes(server) && !own.has(server) && asks(server, asker));
+		count(loop ? "loop" : "route", isolated);
+		throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
+	}
+
 	/**
 	 * The start of a walk at a route: the first `lookup.names` of the servers this client may be sent to. For a client outside they are
 	 * chosen here, once, from what Digby knows by itself: the best rank the whole route has, with Digby's own addresses counted. When
@@ -286,15 +303,10 @@ export function createWhere({ ranges, question, asks = () => false }) {
 		const best = all ? Math.min(...servers.map((server) => rank(server, lan) ?? Infinity)) : 0;
 		const takes = (server) => rank(server, lan) === best;
 		const chosen = parts
-			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && !own.has(server) && !asks(server, asker)) }))
+			.map((part) => ({ ...part, taken: part.servers.filter((server) => takes(server) && free(server, asker)) }))
 			.filter(({ host, servers: its, taken }) => taken.length > 0 || (host !== undefined && its.length === 0))
 			.slice(0, limits.lookup.names);
-		if (chosen.length === 0) {
-			const ours = servers.length > 0 && servers.every((server) => own.has(server));
-			const loop = ours || servers.some((server) => takes(server) && !own.has(server) && asks(server, asker));
-			count(loop ? "loop" : "route", isolated);
-			throw rejection(loop ? "loop" : "address", `${name} may not be asked`);
-		}
+		if (chosen.length === 0) refused(name, servers, takes, asker, isolated);
 		const list = chosen.flatMap((part) => (part.host === undefined ? part.taken : []));
 		const names = chosen
 			.filter((part) => part.host !== undefined)
@@ -305,6 +317,35 @@ export function createWhere({ ranges, question, asks = () => false }) {
 		// May the public parent be asked about this zone's DS (trust.mjs)? Never for a delegation: its parent is ours.
 		const above = route.kind !== "delegation" && ["public", "signed"].includes(route.above) ? route.above : "none";
 		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes, above };
+	}
+
+	/**
+	 * Where a walk without a route begins: what goes to the public DNS. For iterate.mjs, once for each call.
+	 * @param {{ name: string, address: Function, lan: boolean, isolated: boolean }} options the call's
+	 * @returns {object | null} null: at the root. Else a start at the forwarders this client may be sent to, in the administrator's
+	 *   order. A client outside is sent to the public ones and to those marked `outside`, however few that leaves
+	 * @throws `unready`, never the root in its place; `address` or `loop`
+	 */
+	function world({ name, address, lan, isolated }) {
+		const now = forward?.current();
+		if (now === undefined || now.mode === "recursive") return null;
+		if (now.mode !== "forward") {
+			count("unready", isolated);
+			throw rejection("unready", "the forwarders that are set up can't be used");
+		}
+		const asker = askers.get(address);
+		const servers = [];
+		const taken = new Set();
+		for (const each of now.servers) {
+			const server = { address: each.address, port: each.port, origin: "public", route: "forward", from: null };
+			servers.push(server);
+			const best = rank(server, lan);
+			if (best === 0 || (best !== null && each.outside)) taken.add(server);
+		}
+		const takes = (server) => taken.has(server);
+		const list = servers.filter((server) => takes(server) && free(server, asker));
+		if (list.length === 0) refused(name, servers, takes, asker, isolated);
+		return { zone: ".", list, names: [], origin: "public", from: null, takes: null };
 	}
 
 	/**
@@ -377,6 +418,7 @@ export function createWhere({ ranges, question, asks = () => false }) {
 	return Object.freeze({
 		own,
 		start,
+		world,
 		hidden,
 		may,
 		/** `rules`: how often each said no. `hidden`: the last names that `hidden` stopped. */

@@ -471,9 +471,15 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 	 * The walk for one name. `said` is every `address` question asked on the way, `cuts` the cuts it stood at, from the first to the
 	 * last. In a walk that is `apart` their origins say none: what is read there mustn't be filed as public.
 	 */
-	async function walk(state, { name, type, start = null, apart = false, accept, again, denied }, depth, self) {
+	async function walk(state, { name, type, start: given = null, apart = false, accept, again, denied }, depth, self) {
 		alive(state);
 		const { call } = state;
+		// A walk without a start goes to the public DNS. Where that begins is asked here only, once for the call: a change of the
+		// forwarders doesn't reach a call that runs.
+		if (given === null && state.world === undefined) {
+			state.world = where?.world?.({ name, address: state.question, lan: call.lan, isolated: call.isolated }) ?? null;
+		}
+		const start = given ?? state.world;
 		const { domain, constants } = wire();
 		const types = constants.type();
 		const half = store.for(call.lan, { isolated: call.isolated || apart });
@@ -512,11 +518,14 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		}
 
 		let cut;
-		const entry = cuts.find(half, full, type, {
-			address: state.question,
-			origins: start === null ? ["public"] : [start.origin],
-			floor: start?.zone ?? null
-		});
+		// A forwarder is asked for every name below its zone: a cut that is kept would send it past the forwarder.
+		const entry = start?.list.some(isForwarder)
+			? null
+			: cuts.find(half, full, type, {
+					address: state.question,
+					origins: start === null ? ["public"] : [start.origin],
+					floor: start?.zone ?? null
+				});
 		if (entry !== null) cut = { ...entry.value, origin: entry.origin, entry };
 		else if (start !== null) cut = begun;
 		else cut = { ...(await root.ready(call)), origin: "public", entry: undefined };
