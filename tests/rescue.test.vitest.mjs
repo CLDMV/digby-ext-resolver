@@ -21,7 +21,11 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { createRescue } from "../src/lib/rescue.mjs";
+import { createTime } from "../src/lib/time.mjs";
+import { dated } from "../src/lib/verify.mjs";
 import { view } from "../src/lib/view.mjs";
+import { createClock } from "./helpers/clock.mjs";
 import { createMemory, DAY } from "./helpers/anchors.mjs";
 import { wire } from "./helpers/codec.mjs";
 import { createRandom } from "./helpers/random.mjs";
@@ -94,7 +98,8 @@ async function wrongBy(off, { listed = LISTED, next, start = true, ...options } 
 	return world;
 }
 
-const failed = (result) => expect(result, JSON.stringify(result)).toHaveLength(1);
+/** A refusal of the resolver's: a mistake of ours would be "failed". */
+const failed = (result) => expect([["bogus"], ["unready"], ["timeout"]]).toContainEqual(result);
 const rescued = (world) => world.resolver.status().clock.rescued.map((each) => each.name);
 
 /** The zone example.com.'s signatures that ended before the line, and half an hour after it. */
@@ -127,6 +132,8 @@ describe("the names of the time servers while the clock is wrong", () => {
 		const world = await wrongBy(days * DAY, { texts: texts(dates) });
 		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
 		expect(await world.got("ntp.plain.com.")).toEqual([["203.0.113.95"], false]);
+		// The key set that has ended serves the late way alone.
+		if (days === 12) expect(world.resolver.status().anchors.state).toBe("none");
 		const base = world.clock.wall() * 1000 - world.clock.now();
 		world.resolver.measured({ reading: { offset: days * DAY * 1000, servers: 2, since: 1, base, waiting: null }, servers: LISTED });
 		world.resolver.look();
@@ -254,6 +261,81 @@ describe("the names of the time servers while the clock is wrong", () => {
 	});
 });
 
+/** `createRescue` on its own: what it asks, in which order, and what it gives back. */
+function stood({ known = true, span = { from: 1, to: 2 }, entry = null, strict, late } = {}) {
+	const asked = [];
+	const rescue = createRescue({
+		strict: async () => {
+			asked.push("strict");
+			return strict();
+		},
+		late: async () => {
+			asked.push("late");
+			return late();
+		},
+		listed: () => true,
+		entry: () => entry,
+		known: () => known,
+		span: () => span,
+		wait: async () => {
+			asked.push("wait");
+		},
+		note: () => asked.push("note"),
+		clock: { now: () => 0 }
+	});
+	return { asked, run: (options = {}) => rescue({ name: "time.example.com." }, options) };
+}
+const refusal = (code, which) => () => {
+	throw Object.assign(new Error(which), { code });
+};
+
+describe("which way a listed name is asked", () => {
+	it.each([
+		["a route", { route: { servers: [] } }, null],
+		["keys of the administrator's", {}, "keys"]
+	])("doesn't make a question with %s wait for the root's keys", async (label, options, entry) => {
+		const { asked, run } = stood({ known: false, span: null, entry, strict: () => "as ever" });
+		expect(await run(options)).toBe("as ever");
+		expect(asked).toEqual(["strict"]);
+	});
+
+	it("waits for the root's keys with any other", async () => {
+		const { asked, run } = stood({ known: false, span: null, strict: () => "as ever" });
+		expect(await run()).toBe("as ever");
+		expect(asked).toEqual(["wait", "strict"]);
+	});
+
+	it("gives the strict way's error where that was tried, and else its own", async () => {
+		const strict = refusal("bogus", "strict");
+		const late = refusal("unready", "late");
+		await expect(stood({ strict, late }).run()).rejects.toThrow("strict");
+		await expect(stood({ known: false, strict, late }).run()).rejects.toThrow("late");
+		const other = stood({ strict: refusal("timeout", "strict"), late });
+		await expect(other.run()).rejects.toThrow("strict");
+		expect(other.asked).toEqual(["strict"]);
+	});
+});
+
+describe("the dates of the late way", () => {
+	it("takes no signature that ends before it begins", () => {
+		expect(dated({ inception: 100_000, expiration: 50_000 }, 0, 200_000)).toBe("expired");
+		expect(dated({ inception: 100_600, expiration: 100_000 }, 0, 200_000)).toBe(null);
+	});
+
+	it("has a span only from a root signature that was accepted in this run", async () => {
+		const clock = createClock({ wall: REAL });
+		const memory = createMemory(clock);
+		memory.value = { start: REAL - HOUR, end: REAL + DAY, uptime: 500, boot: "boot-1" };
+		const time = createTime({ clock, memory });
+		await time.load();
+		expect(time.span()).toBe(null);
+		time.root(REAL - 2 * DAY, REAL - DAY);
+		expect(time.span()).toBe(null);
+		time.root(REAL - HOUR, REAL + DAY);
+		expect(time.span()).toEqual({ from: expect.any(Number), to: time.wall() });
+	});
+});
+
 /* ---- the random run ---- */
 
 /** The windows a signature can have, from `REAL`. */
@@ -263,7 +345,8 @@ const WINDOWS = {
 	old: [-30 * DAY, -2 * DAY],
 	recent: [-30 * DAY, -HOUR / 2],
 	soon: [0, 30 * DAY],
-	future: [4 * DAY, 30 * DAY]
+	future: [4 * DAY, 30 * DAY],
+	wrong: "wrong"
 };
 const OFF = [0, 2 * DAY, 8 * DAY, 20 * DAY, -5 * YEAR];
 /** The signatures on the way to a name of example.com.: the zone that signs, the owner and the type. */
@@ -278,13 +361,16 @@ const WAY = [
 
 /** `runs` random worlds, each beside one with no time server. `fault` signs the root's SOA two weeks earlier than the check believes. */
 async function random(runs, fault = false) {
-	const counts = { same: 0, rescued: 0, refused: 0, listed: 0, violations: 0, missed: 0 };
+	const counts = { same: 0, rescued: 0, refused: 0, listed: 0, violations: 0, missed: 0, cases: 0 };
+	const cases = new Set();
 	for (let seed = 1; seed <= runs; seed++) {
 		const pick = createRandom({ seed });
 		const window = () => (pick.int(10) < 6 ? "good" : Object.keys(WINDOWS)[pick.int(Object.keys(WINDOWS).length)]);
 		const chosen = WAY.map(() => window());
 		const off = OFF[pick.int(OFF.length)];
 		const listed = pick.int(5) > 0;
+		cases.add(`${chosen.join()} ${off} ${listed}`);
+		counts.cases = cases.size;
 		const dates = {};
 		for (const zone of [".", "com.", "example.com."]) {
 			dates[zone] = (name, covered) => {
@@ -311,17 +397,18 @@ async function random(runs, fault = false) {
 		// The span as the design says it, from the true dates.
 		const from = REAL - HOUR;
 		const to = got.state === "root" ? from + 50_400 : got.now;
-		const proven = WINDOWS[chosen[0]][0] <= -HOUR + 300 && WINDOWS[chosen[0]][1] >= -HOUR - 300;
-		const fits = chosen.every((each) => REAL + WINDOWS[each][1] >= from - 300 && REAL + WINDOWS[each][0] <= to + 300);
+		const right = (each) => each !== "wrong";
+		const proven = right(chosen[0]) && WINDOWS[chosen[0]][0] <= -HOUR + 300 && WINDOWS[chosen[0]][1] >= -HOUR - 300;
+		const fits = chosen.every((each) => right(each) && REAL + WINDOWS[each][1] >= from - 300 && REAL + WINDOWS[each][0] <= to + 300);
 		if (listed) counts.listed++;
 		if (plain.listed.result.length === 2 || !listed) {
 			counts.same++;
 			expect(got.listed, why).toEqual(plain.listed);
 		} else if (got.listed.result.length === 2) {
 			counts.rescued++;
-			const right = proven && fits && got.listed.result[1] === false && got.listed.ttls.every((ttl) => ttl <= 60);
-			if (!right) counts.violations++;
-			if (!fault) expect(right, why).toBe(true);
+			const good = proven && fits && got.listed.result[1] === false && got.listed.ttls.every((ttl) => ttl <= 60);
+			if (!good) counts.violations++;
+			if (!fault) expect(good, why).toBe(true);
 		} else {
 			counts.refused++;
 			if (proven && fits) counts.missed++;
@@ -338,6 +425,8 @@ describe("random dates in every link", () => {
 		expect(counts.rescued).toBeGreaterThan(20);
 		expect(counts.refused).toBeGreaterThan(20);
 		expect(counts.same).toBeGreaterThan(20);
+		// The generator doesn't repeat itself.
+		expect(counts.cases).toBeGreaterThan(150);
 	}, 120_000);
 
 	it("finds a span that starts two weeks too early", async () => {
