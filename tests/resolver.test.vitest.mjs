@@ -137,8 +137,9 @@ describe("what connects the parts", () => {
 		const mark = world.mark();
 		const toIt = (since) => world.sent(since).filter((each) => each.startsWith(`${FWD} `));
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
-		// As any server that is down, it gets a copy of a question once a minute. Nothing else is asked of it.
-		expect(toIt(mark)).toEqual([`${FWD} www.example.com. A`]);
+		// As any server that is down, it gets a copy of a question once a minute, and its first check goes with the first question.
+		// Nothing else is asked of it.
+		expect(toIt(mark)).toEqual([`${FWD} www.example.com. A`, expect.stringMatching(/^10\.0\.10\.1 [0-9a-f]{32}\.com\. A$/)]);
 		const next = world.mark();
 		await world.question("nb.example.com.");
 		expect(toIt(next)).toEqual([]);
