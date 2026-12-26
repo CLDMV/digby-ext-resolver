@@ -178,7 +178,7 @@ describe("what resolve hands the walk", () => {
 		const { address, ...settings } = walk.runs[0];
 		expect([typeof address, settings]).toEqual([
 			"function",
-			{ signal, lan: false, isolated: true, deadline: 60000, checking: true, minimise: false }
+			{ signal, lan: false, isolated: true, deadline: 60000, checking: true, unchecked: false, minimise: false }
 		]);
 		expect(walk.finds.map((find) => find.name)).toEqual([WWW, "a.example.org."]);
 		expect(walk.finds[0].call).toBe(walk.finds[1].call);
