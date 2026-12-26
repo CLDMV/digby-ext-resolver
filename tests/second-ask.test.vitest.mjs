@@ -70,6 +70,8 @@ describe("one lost packet", () => {
 		expect(answered(out)).toEqual(["203.0.113.80"]);
 		const [one, two] = sent(world, KNOWN);
 		expect(two.at - over(one)).toBeLessThan(50);
+		// The reply ends it: the lookup isn't waited for.
+		expect(world.clock.now() - two.at).toBeLessThan(700);
 		expect(sent(world, KNOWN)).toHaveLength(2);
 	});
 
