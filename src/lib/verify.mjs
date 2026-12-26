@@ -240,7 +240,8 @@ export function createVerify({ clock, keys, run = cryptoVerify }) {
 
 		/**
 		 * Whether a DNSKEY record with REVOKE set signed the DNSKEY set it is in, at its own zone (RFC 5011 2.1). This is the
-		 * one place such a key is used: only follow.mjs may call it.
+		 * one place such a key is used: only follow.mjs may call it. The dates of the signature don't count: nobody but the key's owner
+		 * can make it, and a revocation doesn't end.
 		 * @param {object} call
 		 * @param {{ zone: string, records: object[], signature: object, record: object }} set
 		 */
@@ -259,7 +260,7 @@ export function createVerify({ clock, keys, run = cryptoVerify }) {
 			}
 			if (key === null) return Promise.resolve(outcome("key"));
 			const { zone, records, signature } = set;
-			return verify.check(call, { owner: zone, type: key.record.type, records, signature, zone, key, dates: true });
+			return verify.check(call, { owner: zone, type: key.record.type, records, signature, zone, key, dates: false });
 		},
 
 		/** @returns {{ running: number, waiting: number }} */

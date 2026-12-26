@@ -290,7 +290,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		},
 
 		/**
-		 * Look for keys that revoke themselves in a set as it came: whatever its date, and whoever else signed it.
+		 * Look for keys that revoke themselves in a set as it came: whatever its dates and Digby's time, and whoever else signed it.
 		 * @param {object} call the lookup's, for the checks
 		 * @param {{ records: object[], signatures: object[] }} set the DNSKEY records and the RRSIG records over them
 		 * @param {object[]} [offered] those of the records whose keys are looked at though they aren't held: somebody offers them. When

@@ -363,8 +363,7 @@ export function createAnchors({
 				alive(round);
 			}
 			// The time first: the dates of the key set are then judged by a clock that may just have moved.
-			// A revocation's signature has dates too: what the clock couldn't judge before is looked at again.
-			if (soa !== null && prove(found.signatures, soa, round.forwarded)) await follow.revoke(round.call, set);
+			if (soa !== null) prove(found.signatures, soa, round.forwarded);
 			alive(round);
 			const { good, reason: why } = counting(found.signatures);
 			if (good.length === 0) {

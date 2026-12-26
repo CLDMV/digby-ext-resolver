@@ -368,8 +368,8 @@ describe("K37c: a revoked key never comes back", () => {
 	});
 
 	/** Once lost, the first address shows C with the mark, signed by C itself too. The others give the older set, which C signed. */
-	async function withdrawn() {
-		const made = await slept();
+	async function withdrawn(more) {
+		const made = await slept(more);
 		const { world, b, c } = made;
 		let first = null;
 		world.zone.answer = (query, { address, type: wanted }) => {
@@ -390,6 +390,35 @@ describe("K37c: a revoked key never comes back", () => {
 		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
 		await restart(world, memory);
 		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
+	});
+
+	const CLOCKS = [
+		["far behind", -5 * 365 * DAY],
+		["far ahead", 40 * DAY]
+	];
+
+	it.each(CLOCKS)("is revoked at an offer by its own signature with the clock %s", async (_how, off) => {
+		const { memory, c } = await withdrawn({ off });
+		expect(memory.value?.keys.find((each) => each.digest === hex(c.ds(2)))?.state).toBe("revoked");
+	});
+
+	it.each(CLOCKS)("is revoked in a round by its own signature with the clock %s, and the other key serves", async (_how, off) => {
+		const world = createAnchorWorld({ off, ds: ({ a, b }) => [a.ds(2), b.ds(2)] });
+		const { a, b } = world.signers;
+		const memory = createMemory(world.clock);
+		// Signed by the revoked key alone: nothing in this set can put the clock right.
+		serve(world, [revoked(a), b], [itself(a)]);
+		await world.start({ kept: memory });
+		const states = () => [a, b].map((signer) => world.made.anchors.status().anchors.find((each) => each.tag === keyTag(signer.key.data))?.state);
+		expect(states()).toEqual(["revoked", "valid"]);
+		expect(memory.value?.keys.find((each) => each.digest === hex(a.ds(2)))?.state).toBe("revoked");
+
+		serve(world, [revoked(a), b], [b, itself(a)]);
+		// A clock that is behind is put right by the root itself, one that is ahead by a person.
+		if (off > 0) world.clock.shift(-off);
+		await world.clock.run(120_000);
+		expect([state(world.made.anchors), states()]).toEqual([["known", null], ["revoked", "valid"]]);
+		expect(await works(world)).toBe(true);
 	});
 
 	it("is refused when what was stored of its revocation is damaged and Digby starts again", async () => {
@@ -679,7 +708,7 @@ describe("random sets and offers", () => {
 			if (out.value.taken !== null) {
 				if (!signs || old || banned) broken.push(`seed ${seed}: taken`);
 				if (off > 0) broken.push(`seed ${seed}: taken with a clock ahead`);
-			} else if (confirmed && !banned && !old && off === 0) {
+			} else if (confirmed && !banned) {
 				const stored = memory.value?.keys.find((each) => each.digest === hex(offered.ds(2)))?.state;
 				if (stored !== "revoked") broken.push(`seed ${seed}: its own revocation isn't kept`);
 				revocations++;
