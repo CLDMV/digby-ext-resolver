@@ -49,7 +49,7 @@ import { createWhere, unzoned } from "./where.mjs";
  *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
  *   that was answered the late way (rescue.mjs); without `listed` there is no late way. `homes` (homes.mjs) is told
  *   what forwarders say; with `held` its names go to no server without a route. `stuck(reason)` is told after each round for the
- *   root's keys that ended in `lost`, and `open(name)` says which name is answered without a check meanwhile, see takeover.mjs
+ *   root's keys that ended in `lost`, and `opens(name)` says which name is answered without a check meanwhile, see takeover.mjs
  * @returns {Readonly<object>}
  */
 export function createGraph({
@@ -75,7 +75,7 @@ export function createGraph({
 	held,
 	apart,
 	stuck,
-	open
+	opens
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -197,7 +197,7 @@ export function createGraph({
 		return createRescue({ resolve, strict, late, listed, span: time.span, note, clock: time });
 	}
 	const checked = policy.validation === "on" && listed !== undefined ? rescuing() : resolve;
-	const answer = policy.validation === "off" || open === undefined ? checked : createOpening({ resolve, checked, open });
+	const answer = policy.validation === "off" || opens === undefined ? checked : createOpening({ resolve, checked, open: opens });
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 

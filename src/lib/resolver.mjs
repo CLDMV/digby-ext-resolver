@@ -248,7 +248,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			note,
 			apart,
 			stuck: fetching.look,
-			open: fetching.open
+			opens: fetching.open
 		};
 		const rows = wanted.exceptions;
 		const graph =
