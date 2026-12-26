@@ -68,7 +68,7 @@ function networksOf(interfaces) {
 export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, apart = (fn) => fn(), ds, hints, run }) {
 	/** A stored value whose read ends: the clock's and the root keys' starts wait for it. */
 	const bounded = (part) => (part?.read === undefined ? part : { ...part, read: within(part.read, clock.timers) });
-	const time = createTime({ clock, memory: bounded(memory.clock) });
+	const time = createTime({ clock, memory: bounded(memory.clock), say: warn });
 	const keys = createKeys({ run });
 	/** One for all sets, with checks of its own: a set that was replaced must not write its older states over a revocation. */
 	const follow = createFollow({
@@ -272,6 +272,22 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			current = null;
 		},
 
+		/** What rummage's time service says; at each turn. The next `look` sees what it changed. @param {{ reading: object|null }} got */
+		measured({ reading }) {
+			time.measured(reading);
+		},
+
+		/** The administrator's word on the difference shown (time.mjs): a change of the time makes a new set at once. */
+		async decide(request) {
+			await time.decide(request);
+			look();
+		},
+
+		async clear(request) {
+			await time.clear(request);
+			look();
+		},
+
 		test: ({ to }) => on((graph) => graph.test({ to })),
 
 		/** Why this list can't be asked at all, or null, also where no set could say. */
@@ -301,7 +317,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 				mode: policy?.mode ?? null,
 				ready: reason === null && way && keyed,
 				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
-				clock: time.status(),
+				clock: { ...time.status(), ...time.difference() },
 				validation: policy?.validation ?? null,
 				ipv6: policy?.ipv6 ?? null,
 				algorithms: { unsupported: keys.unsupported() },
