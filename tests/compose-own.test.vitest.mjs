@@ -19,9 +19,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { wire } from "./helpers/codec.mjs";
 import { ADMIN, compose, FWD, LISTEN, standIn } from "./helpers/composed.mjs";
 
 const PACKET = new Uint8Array(12);
+/** What the server gives with a question of somebody inside: a name of the public DNS, and none of its own zones. */
+const ASKING = Object.freeze({ lan: true, route: null, address: () => undefined, stop: () => false });
+const question = (name) => ({ name, type: 1, class: 1 });
+/** Does this packet ask for `name`? The resolver mixes capital letters in. */
+const asksFor = (name) => (each) => wire.decode(each.data).questions[0].name.toLowerCase() === name;
 
 describe("resolver.listeners.own, composed", () => {
 	let t;
@@ -54,12 +60,21 @@ describe("resolver.listeners.own, composed", () => {
 		await t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], ADMIN);
 		expect(sent.map((each) => said(each.data))).toContain("back");
 
-		// A question that is still out is one of ours.
+		// Names go to the forwarder: the stand-in has nobody at the real root's addresses, so without one every name waits for the root.
+		// Checking is off, since the built-in keys don't sign the stand-in's tree.
+		await t.save({ mode: "forward", forward: { to: [{ address: FWD }] }, validation: "off" });
+		await t.tick();
+		expect(await t.status()).toMatchObject({ mode: "forward", reason: null });
+		const { answers } = await t.api.resolver.resolve(question("www.example.com."), ASKING);
+		expect(answers.map((record) => record.data.address)).toEqual(["203.0.113.80"]);
+
+		// A question that is still out is one of ours. That it comes back ends it, so its own outcome says nothing.
 		holding = true;
 		sent.length = 0;
-		const asked = t.api.resolver.resolve({ name: "www.example.com.", type: 1, class: 1 }, {}).catch(() => null);
-		await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
-		expect(said(sent[0].data)).toBe(true);
+		const asked = t.api.resolver.resolve(question("mail.example.com."), ASKING).catch(() => null);
+		const out = () => sent.find(asksFor("mail.example.com."));
+		await vi.waitFor(() => expect(out()).toBeDefined());
+		expect(said(out().data)).toBe(true);
 		holding = false;
 		for (const each of sent) each.go();
 		await asked;

@@ -21,7 +21,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { self } from "@cldmv/rummage/runtime";
 import { UUID } from "@cldmv/rummage/uuid";
-import { ADMIN, compose, PERSON } from "./helpers/composed.mjs";
+import { ADMIN, compose, FWD, PERSON } from "./helpers/composed.mjs";
 import { view } from "../src/lib/view.mjs";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -78,7 +78,10 @@ describe("the composed package", () => {
 
 	it("D11: tries keys for a person with the permission only", async () => {
 		const tried = (args, who) => t.actions.act("resolver.trust.test", [args], who);
-		const args = { name: "example.com.", keys: [LINE] };
+		// By a route, as the server gives it: the stand-in has nobody at the real root's addresses. Whoever is let through gets a result, so
+		// the refusals below are the permission's.
+		const route = { kind: "stub", id: `stub#example.com.#${FWD}`, zone: "example.com.", to: [FWD] };
+		const args = { name: "example.com.", keys: [LINE], route };
 		for (const who of [PERSON, null]) await expect(tried(args, who)).rejects.toThrow();
 		await expect(tried(args, { ...ADMIN, readOnly: true })).rejects.toMatchObject({ code: "read-only" });
 		await expect(tried({ ...args, keys: ["nonsense"] }, ADMIN)).rejects.toMatchObject({ code: "line", field: "keys.0" });
