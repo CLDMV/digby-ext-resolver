@@ -26,6 +26,9 @@
  *
  * Whose fault a "bogus" is, is decided where it is found and goes along with it (`FAULTS`). Whoever gets one from another zone hands
  * it on as it is.
+ *
+ * An administrator's entry for one domain (exceptions.mjs) changes this for that domain and what is below it, and for nothing else:
+ * either nothing there is checked for a while, or its own keys are the top of its chain.
  */
 
 import { rejection } from "./ask.mjs";
@@ -121,12 +124,16 @@ function way(how, name) {
 	}
 	const gate = start.above === "public" || start.above === "signed" ? start.above : "none";
 	const shown = gate === "public" ? "all" : gate;
+	const routed = side({ start, apart: false }, [start.origin]);
+	// Own keys for a name the route serves (`judged`): everything is the route's to say, and no parent is asked about it.
+	if (how.keys !== undefined && name !== undefined && within(name, how.keys)) {
+		return { gate: "all", how, ds: routed, own: routed, verdict: same(name, start.zone) ? start.origin : null };
+	}
 	if (shown === "none" || name === undefined) return { gate: shown };
 	const quietly = shown === "signed";
 	if (!within(name, start.zone)) {
 		return way(quietly ? { start: null, apart: true, outer: true } : { start: null, apart: false }, name);
 	}
-	const routed = side({ start, apart: false }, [start.origin]);
 	if (!same(name, start.zone)) return { gate: shown, how, ds: routed, own: routed, verdict: null };
 	const parent = side({ start: null, apart: quietly }, ["public", start.origin], {
 		drop: quietly ? [start.origin] : ["public", start.origin],
@@ -138,10 +145,10 @@ function way(how, name) {
 /**
  * @param {object} options `walk` from iterate.mjs; `verify`, `keys`, `denial`, `store`, `anchors` as their files make them; `clock`
  *   the one `verify` was made with: `{ now, wall }`. `hidden` from where.mjs; without it no zone of ours is checked for a client
- *   outside. `proofs` from proof.mjs: a zone's kept proofs go when its keys do
+ *   outside. `proofs` from proof.mjs: a zone's kept proofs go when its keys do. `exceptions` from exceptions.mjs: left out, none
  * @returns {Readonly<object>}
  */
-export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden, proofs }) {
+export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden, proofs, exceptions }) {
 	/** Does it write nothing to the memory, and drop nothing there? */
 	const alone = (work, how) => Boolean(work.call.isolated) || how.apart === true;
 	const handle = (work, how) => {
@@ -170,6 +177,23 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	function live(work) {
 		if (work.over || work.call.signal?.aborted) throw rejection("timeout", "the call was aborted", { aborted: true });
 	}
+
+	/**
+	 * The one place that says which entry of the administrator counts for a record of a name. A DS record of a name belongs to the zone
+	 * above it, so there that name is looked up. A check that is left out for it is noted in the call, unless `noting` is false.
+	 */
+	function exceptionAt(work, name, type, noting = true) {
+		if (exceptions === undefined) return null;
+		const of = type === types().DS && count(name) > 0 ? (count(name) === 1 ? "." : last(name, count(name) - 1)) : name;
+		const entry = exceptions.closest(of, { strict: work.strict });
+		if (noting && entry?.kind === "unchecked") work.unchecked.add(entry.name);
+		return entry;
+	}
+
+	/** Below a name with own keys nothing above it counts: a signer is looked for from there down, and so is what isn't signed. */
+	const floorOf = (entry, floor) => (entry?.kind === "keys" && within(entry.name, floor) ? entry.name : floor);
+	/** Seconds a check that is switched off has left. */
+	const remains = (entry) => Math.max(0, Math.floor(entry.until - clock.wall()));
 
 	/** One at a time, in the order asked: a call has one check outstanding, and one count of hashing rounds. */
 	function turn(work, fn) {
@@ -291,6 +315,12 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/** The promise of a zone's state, made once in a call. */
 	function stateOf(work, how, name) {
 		if (same(name, ".")) return root(work);
+		// Before anything of the root is waited for: nothing is checked here.
+		const entry = exceptionAt(work, name);
+		if (entry?.kind === "unchecked") {
+			const until = clock.now() + (entry.until - clock.wall()) * 1000;
+			return Promise.resolve(insecure(entry.name, { origin: "none", until, rest: false }));
+		}
 		const id = idOf(name, how);
 		let state = work.zones.get(id);
 		if (state === undefined) {
@@ -392,7 +422,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	const atRest = (work, how, name) => (resting(read(work, how, "bad", name)) ? bogus(name, "signature", "resting", { rest: false }) : null);
 
 	/** What the memory says of a zone, or null. */
-	function remembered(work, how, name) {
+	function remembered(work, how, name, entry) {
 		const bad = atRest(work, how, name);
 		if (bad !== null) return bad;
 		const kept = read(work, how, "keys", name);
@@ -402,7 +432,9 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 			return secure(name, { keys: kept.value.keys, origin: kept.origin, until: kept.end, rest: !young(kept.value.at) });
 		}
 		// Below an unsigned zone nothing is asked about signatures.
-		for (let labels = count(name); labels > 0; labels--) {
+		// With own keys at a name, what is kept of it and above it says nothing.
+		const top = entry?.kind === "keys" ? count(entry.name) : 0;
+		for (let labels = count(name); labels > top; labels--) {
 			const above = read(work, how, "ds", fold(last(name, labels)));
 			if (above?.value.state === "insecure") return insecure(name, { origin: above.origin, until: above.end, rest: false });
 		}
@@ -411,11 +443,13 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 	async function compute(work, how, name) {
 		const id = idOf(name, how);
-		// The root's keys come first: before them `sift` leaves nothing, and every zone would look unsigned.
-		await root(work);
+		// The root's keys come first: before them `sift` leaves nothing, and every zone would look unsigned. Own keys are the top of
+		// their chain: below them only the algorithms' own check is waited for.
+		const entry = exceptionAt(work, name);
+		await (entry?.kind === "keys" ? anchors.proved() : root(work));
 		live(work);
 		if (!work.renewed.has(id)) {
-			const kept = remembered(work, how, name);
+			const kept = remembered(work, how, name, entry);
 			if (kept !== null) return kept;
 		}
 		let state = await chain(work, how, name);
@@ -456,7 +490,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		// A private zone's DS that was read from what is kept in public is kept for the route too: there it shows that the zone signs.
 		const borrowed = aside !== null && said.v === "ds" && said.origin !== verdict;
 		// Not for a quiet reply: what others asked for in public would then hold an unsigned home copy bogus for longer and longer.
-		if (verdict !== null && said.v !== "bogus" && (said.kept ? borrowed && !sealed(how, name) : none || aside !== null)) {
+		// Own keys are filed nowhere as a DS record: they are the entry's to say.
+		if (verdict !== null && said.v !== "bogus" && !said.own && (said.kept ? borrowed && !sealed(how, name) : none || aside !== null)) {
 			const state = said.v === "ds" ? "secure" : "insecure";
 			const value = { state, records: said.records, at: clock.now() };
 			const filed = aside === null ? { said: said.filing?.said, under: said.filing?.under } : { said: rested };
@@ -577,27 +612,35 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	 * verdict). `mem`: it comes from the memory, and not from a moment ago.
 	 */
 	function parentOf(work, how, name) {
+		const entry = exceptionAt(work, name);
+		// Nothing is asked and nothing noted about a name whose check is off. Own keys at a name are its DS: no parent is asked.
+		if (entry?.kind === "unchecked") return Promise.resolve({ v: "insecure", ttl: remains(entry), origin: "none", mem: false });
+		if (entry !== null && same(entry.name, name)) {
+			return Promise.resolve({ v: "ds", records: entry.records, ttl: limits.keep.most, origin: "public", mem: false, own: true });
+		}
 		const id = idOf(name, how);
 		let said = work.parents.get(id);
 		if (said === undefined) {
-			said = askParent(work, way(how, name).how, fold(name));
+			said = askParent(work, way(how, name).how, fold(name), entry);
 			work.parents.set(id, said);
 		}
 		return said;
 	}
 
 	/** The closest zone above a name that a walk stood at or that the memory has a cut of; the root when there is none. */
-	function nearest(work, how, name) {
+	function nearest(work, how, name, entry) {
 		for (let labels = count(name) - 1; labels > 0; labels--) {
 			const zone = fold(last(name, labels));
 			// What lies below a route's zone never looks above it.
 			if (how.start && same(zone, how.start.zone)) return zone;
+			// Nor does what lies below own keys.
+			if (entry?.kind === "keys" && same(zone, entry.name)) return zone;
 			if (work.cuts.has(zone) || keptCut(work, how, zone) !== null) return zone;
 		}
 		return ".";
 	}
 
-	async function askParent(work, how, name) {
+	async function askParent(work, how, name, entry) {
 		if (!work.renewed.has(idOf(name, how))) {
 			const bad = atRest(work, how, name);
 			if (bad !== null) return { v: "bogus", failed: bad, mem: false };
@@ -615,7 +658,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 				const out = await judge(work, how, name, {
 					answers: cut.ds.records.filter((record) => record.type === DS || record.data.typeCovered === DS),
 					authorities: cut.ds.records.filter((record) => record.type !== DS && record.data.typeCovered !== DS),
-					limit: cut.limit,
+					limit: floorOf(entry, cut.limit),
 					origin: cut.origin,
 					said: cut.entry?.said,
 					under: cut.entry,
@@ -639,7 +682,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		};
 		// Below an unsigned zone nobody is asked for a DS: its servers needn't know the type, and their silence would fail the name.
 		// Only "insecure" counts. Anything else, also no answer, changes nothing: the "zone" above may be one forged referral.
-		const up = await stateOf(work, how, nearest(work, how, name)).catch((error) => {
+		const up = await stateOf(work, how, nearest(work, how, name, entry)).catch((error) => {
 			if (error.code === "limit" || error.aborted) throw error;
 			return null;
 		});
@@ -649,7 +692,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 				answers: got.reply.message.answers,
 				authorities: got.reply.message.authorities,
 				// Always above the name: a walk for DS starts above it, and a referral to the name itself counts as lame (ask.mjs).
-				limit: got.zone,
+				limit: floorOf(entry, got.zone),
 				origin: got.origin,
 				said: got.said,
 				under: got.entry,
@@ -777,13 +820,16 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const { name, type } = set;
 		const none = { ttl: set.ttl, signature: null, labels: null, wildcard: false };
 		const failed = (zone, reason, fault, from) => ({ ...none, ...bogus(zone, reason, fault, { origin: from }) });
+		const entry = exceptionAt(work, name, type);
+		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name) };
 		if (set.records.length > limits.check.records) return failed(floor, "signature", "reply", "public");
 		const { DS, DNSKEY } = types();
 		const strictly = above || type === DS;
-		const zone = signer(set.signatures, name, floor, strictly);
+		const top = floorOf(entry, floor);
+		const zone = signer(set.signatures, name, top, strictly);
 		if (zone === null) {
 			if (raw) return failed(floor, "missing", "reply");
-			const out = await missing(work, how, name, floor, strictly);
+			const out = await missing(work, how, name, top, strictly);
 			return { ...none, ...out, ttl: Math.min(set.ttl, out.ttl ?? set.ttl) };
 		}
 		let used = stateOf(work, how, zone);
@@ -849,12 +895,16 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/** Is it proven that `name` has no `type`? `shown` with "insecure": these records show it, and no zone above does. */
 	async function deny(work, how, { name, type, found, raw = false }) {
 		const none = { verdict: null, optout: false, cut: null, sets: [] };
+		const entry = exceptionAt(work, name, type);
+		// Without `shown` and without sets: the reply goes out as it came.
+		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name, { ttl: limits.keep.most }) };
 		const strictly = type === types().DS;
 		const list = proofSets(found.reply);
+		const top = floorOf(entry, found.zone);
 		// First by signer, before anything is counted or checked: a proof of a zone that isn't above the name says nothing.
-		const zone = signer(list.flatMap((set) => set.signatures), name, found.zone, strictly);
+		const zone = signer(list.flatMap((set) => set.signatures), name, top, strictly);
 		if (zone === null) {
-			return { ...none, ...(raw ? bogus(found.zone, "missing", "reply") : await missing(work, how, name, found.zone, strictly)) };
+			return { ...none, ...(raw ? bogus(found.zone, "missing", "reply") : await missing(work, how, name, top, strictly)) };
 		}
 		const state = await stateOf(work, how, zone);
 		if (state.state !== "secure") return { ...none, ...handed(state) };
@@ -870,6 +920,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/** Is it proven that nothing closer to `name` exists than the wildcard an answer was made from? */
 	async function expansion(work, how, { name, labels, zone, found }) {
 		const none = { optout: false, sets: [] };
+		const entry = exceptionAt(work, name);
+		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name, { ttl: limits.keep.most }) };
 		const state = await stateOf(work, how, zone);
 		if (state.state !== "secure") return { ...none, ...handed(state) };
 		const { any, good, limited, origin } = await proven(work, how, proofSets(found.reply), zone, found.origin);
@@ -918,13 +970,19 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	 * signed is, unless we know that it signs: then every one is, `quiet` where that may not ask outside.
 	 * @param {object} [found] what the walk came back with, its reply being judged
 	 * @param {string} [name] what the reply says something about
+	 * @param {number} [type] its type, for a DS record
+	 * @param {string} [of] the name whose own keys count: `name`, or a zone that is asked about
 	 */
-	function judged(work, how, found, name) {
+	function judged(work, how, found, name, type, of = name) {
 		if (!how.start) return how;
 		// A zone's forwarder says what it likes of names outside its zone: that is unsigned, and nothing is asked about it.
 		if (name !== undefined && how.start.from?.kind === "forward" && !within(name, how.start.zone)) return null;
 		// What a zone's own servers say of its DS is not theirs to say. It is handed on as it came and never bogus (design 5.2).
 		if (found?.itself) return null;
+		// Own keys at or below the route's zone: a name they hold is checked whatever the route says, for every client. Whether a
+		// check is left out is noted where it is left out, not here.
+		const entry = of === undefined ? null : exceptionAt(work, of, type, false);
+		if (entry?.kind === "keys" && within(entry.name, how.start.zone)) return { ...how, keys: entry.name };
 		const { gate } = way(how);
 		if (gate === "none" || shielded(work, how.start.zone)) return null;
 		if (gate === "all" || (found !== undefined && signedFrom(found.reply, how.start.zone))) return how;
@@ -932,11 +990,14 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	}
 
 	return Object.freeze({
-		/** Everything one call remembers. One for each walk.run. */
-		begin(call) {
+		/** Everything one call remembers. One for each walk.run. `strict`: no check is left out for this call. */
+		begin(call, { strict = false } = {}) {
 			const work = {
 				over: false,
 				call,
+				strict,
+				// The names of the entries a check was left out for.
+				unchecked: new Set(),
 				zones: new Map(),
 				parents: new Map(),
 				dnskeys: new Map(),
@@ -978,7 +1039,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		 */
 		async zone(work, name, how = {}) {
 			live(work);
-			const to = judged(work, how);
+			const to = judged(work, how, undefined, undefined, undefined, name);
 			if (to === null) return { ...off, zone: fold(name), keys: null, origin: "none", left: 0 };
 			const { state, reason, zone, keys: held, origin = "none", until, final } = await stateOf(work, to, name);
 			return { state, reason, zone, keys: held, origin, left: until === undefined ? 0 : leftOf(until), final };
@@ -992,7 +1053,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		async set(work, rrset, { found, how = {} }) {
 			live(work);
 			const name = spokenOf(how, rrset);
-			const to = judged(work, how, found, name);
+			const to = judged(work, how, found, name, rrset.type);
 			if (to === null) return { ...off, zone: found.zone, ttl: rrset.ttl, signature: null, labels: null, wildcard: false };
 			absorb(work, to, found);
 			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, to, { ...rrset, name }, found.zone, { origin: found.origin });
@@ -1005,7 +1066,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		 */
 		async denies(work, { name, type, found, how = {} }) {
 			live(work);
-			const to = judged(work, how, found, name);
+			const to = judged(work, how, found, name, type);
 			if (to === null) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [], origin: "none" };
 			absorb(work, to, found);
 			const { state, reason, zone, verdict, optout, cut, sets: used, final, origin } = await deny(work, to, { name, type, found });

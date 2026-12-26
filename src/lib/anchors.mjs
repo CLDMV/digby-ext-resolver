@@ -444,6 +444,9 @@ export function createAnchors({
 	}
 
 	return Object.freeze({
+		/** The algorithms' own check, for a chain that doesn't begin at the root (trust.mjs). */
+		proved,
+
 		/** Proves the algorithms, reads the stored time, then fetches at once and from then on by `later`. A second start does nothing. */
 		start() {
 			if (started) return;
