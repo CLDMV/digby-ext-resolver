@@ -47,6 +47,26 @@ describe("a check that is off", () => {
 		expect(await ask(world, "a.wild.broken.com.")).toEqual(UNCHECKED("203.0.113.103", "broken.com."));
 	});
 
+	it("D1d: a denial goes out as it came though the zone above the entry signed its SOA wrongly", async () => {
+		const world = await excepting();
+		await world.entries([off("www.broken.com.")]);
+		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "www.broken.com."));
+		for (const [name, rcode] of [
+			["www.broken.com.", 0],
+			["below.www.broken.com.", 3]
+		]) {
+			const out = await world.question(name, { type: "TXT" });
+			expect([out.error?.code, out.value?.rcode, out.value?.authenticated, out.value?.unchecked], name).toEqual([
+				undefined,
+				rcode,
+				false,
+				["www.broken.com."]
+			]);
+			expect(out.value.authorities.some((record) => record.type === 6), name).toBe(true);
+		}
+		expect((await world.question("mail.broken.com.", { type: "TXT" })).error?.code).toBe("bogus");
+	});
+
 	it.each([
 		["a sibling of the zone", off("other.com."), "ox.com.", "A", 3],
 		["a sibling inside a zone", off("host.other.com."), "i.other.com.", "A", 3],
@@ -83,6 +103,20 @@ describe("a check that is off", () => {
 		world.resolver.look();
 		await world.clock.run(0);
 		expect(await world.forgotten()).toBe(true);
+	});
+
+	it("D3g: gives no answer when its time is over before the call is, with no turn of the job", async () => {
+		const world = await excepting();
+		await world.entries([off("broken.com.", { until: REAL + 1 })]);
+		world.hold = true;
+		// The alias isn't checked; its target is, and that check waits.
+		const call = watched(world.resolve("back.broken.com."));
+		await world.clock.run(0);
+		expect(call.done).toBe(null);
+		await world.clock.run(1000);
+		await world.release();
+		await world.clock.run(1000);
+		expect([call.done?.value?.answers.length, call.done?.error?.code]).toEqual([undefined, "unready"]);
 	});
 
 	it("D3b: lets no answer live longer than the check is off, whichever link it is", async () => {

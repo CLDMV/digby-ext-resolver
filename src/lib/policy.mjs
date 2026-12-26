@@ -4,6 +4,7 @@
  */
 
 import { isIP } from "node:net";
+import { demand, reading, STORED } from "./record.mjs";
 
 const freeze = (value) => {
 	if (value !== null && typeof value === "object") {
@@ -25,22 +26,7 @@ const DEFAULTS = freeze({
 	limit: { total: 1500, memory: 33_554_432 }
 });
 
-/** What the store adds to a record. */
-const STORED = ["id", "rowVersion"];
-
-/** A refused field and why. */
-class Refused extends Error {
-	constructor(field, reason) {
-		super(field);
-		this.field = field;
-		this.reason = reason;
-	}
-}
-
 const plain = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const demand = (ok, field, reason = "value") => {
-	if (!ok) throw new Refused(field, reason);
-};
 const within = (value, least, most) => Number.isInteger(value) && value >= least && value <= most;
 const oneOf = (...list) => (value) => list.includes(value);
 
@@ -112,13 +98,10 @@ const SHAPE = {
  * @returns {{ policy: object } | { field: string, reason: "value" | "unknown" | "fallback" }} the policy is whole and frozen
  */
 export function read(record) {
-	try {
+	return reading(() => {
 		const fields = Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !STORED.includes(key)));
 		return { policy: freeze(object(fields, "", SHAPE, DEFAULTS)) };
-	} catch (err) {
-		if (!(err instanceof Refused)) throw err;
-		return { field: err.field, reason: err.reason };
-	}
+	});
 }
 
 const NOT_RUNNING = "The resolver isn't running yet.";

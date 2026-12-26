@@ -4,6 +4,8 @@
 
 import { describe, expect, it } from "vitest";
 import { another, CORP, excepting, off, own, said } from "./helpers/excepting.mjs";
+import { createMemory } from "./helpers/anchors.mjs";
+import { watched } from "./helpers/resolving.mjs";
 import { REAL } from "./helpers/trusting.mjs";
 
 const ask = async (world, name, more) => said(await world.question(name, more));
@@ -68,6 +70,18 @@ describe("own keys", () => {
 		const world = await excepting({ tree: { drop: [{ at: "198.51.100.1", type: "DNSKEY" }] } });
 		await world.entries([own("other.com.", [world.line("other.com.")])]);
 		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
+	});
+
+	it("D6b: wait for the stored time, which the dates are compared with", async () => {
+		// The store never answers: it is given up after 2 s.
+		const memory = (clock) => ({ clock: { ...createMemory(clock), read: () => new Promise(() => {}) } });
+		const world = await excepting({ parent: ["other.com."], memory });
+		await world.entries([own("other.com.", [world.line("other.com.")])]);
+		const call = watched(world.resolve("www.other.com."));
+		await world.clock.run(1000);
+		expect(call.done).toBe(null);
+		await world.clock.run(1500);
+		expect(said(call.done)).toEqual([["203.0.113.121"], true, []]);
 	});
 
 	it("D6b: count, and nothing the parent says does", async () => {

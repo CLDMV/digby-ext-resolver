@@ -288,6 +288,8 @@ function shaped(parts, question) {
  */
 function left(result, names, exceptions) {
 	const most = Math.min(...names.map((name) => exceptions.left(name)));
+	// One of them ended while the call ran: what wasn't checked doesn't go out any more.
+	if (most === 0) throw rejection("unready", "a check that was switched off is on again");
 	const capped = (records) => Object.freeze(records.map((record) => (record.ttl > most ? { ...record, ttl: most } : record)));
 	return Object.freeze({
 		...result,
@@ -493,7 +495,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			if (denial.soa !== undefined) {
 				const authority = sets(spoken(reply.message.authorities, area));
 				const set = authority.find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
-				soa = await judgedSet(got, set);
+				// Where an entry left the check of the denial out, its SOA goes out as it came too, though it belongs to a zone above.
+				soa = out.left === true ? { ttl: set.ttl, proofs: [], checks: [UNCHECKED] } : await judgedSet(got, set);
 				if (soa.bogus !== undefined) return soa;
 				held = timed([...set.records, ...set.signatures], soa.ttl);
 				const [check] = soa.checks;

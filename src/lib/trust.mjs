@@ -443,9 +443,9 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	async function compute(work, how, name) {
 		const id = idOf(name, how);
 		// The root's keys come first: before them `sift` leaves nothing, and every zone would look unsigned. Own keys are the top of
-		// their chain: below them only the algorithms' own check is waited for.
+		// their chain: below them only what every check needs is waited for.
 		const entry = exceptionAt(work, name);
-		await (entry?.kind === "keys" ? anchors.proved() : root(work));
+		await (entry?.kind === "keys" ? anchors.based() : root(work));
 		live(work);
 		if (!work.renewed.has(id)) {
 			const kept = remembered(work, how, name, entry);
@@ -898,8 +898,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	async function deny(work, how, { name, type, found, raw = false }) {
 		const none = { verdict: null, optout: false, cut: null, sets: [] };
 		const entry = exceptionAt(work, name, type);
-		// Without `shown` and without sets: the reply goes out as it came.
-		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name, { ttl: limits.keep.most }) };
+		// Without `shown` and without sets, but with `left`: the reply goes out as it came.
+		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name, { ttl: limits.keep.most }), left: true };
 		const strictly = type === types().DS;
 		const list = proofSets(found.reply);
 		const top = floorOf(entry, found.zone);
@@ -1064,15 +1064,16 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 		/**
 		 * @returns {Promise<{ state: string, reason: string|null, zone: string, verdict: "nxdomain"|"nodata"|null, optout: boolean,
-		 *   cut: boolean|null, sets: object[], final: boolean, origin: string }>} `origin`: of the keys the proof was good with
+		 *   cut: boolean|null, sets: object[], final: boolean, origin: string, left?: true }>} `origin`: of the keys the proof was good
+		 *   with; `left`: the check was left out by an entry of the administrator, and so is that of the reply's SOA
 		 */
 		async denies(work, { name, type, found, how = {} }) {
 			live(work);
 			const to = judged(work, how, found, name, type);
 			if (to === null) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [], origin: "none" };
 			absorb(work, to, found);
-			const { state, reason, zone, verdict, optout, cut, sets: used, final, origin } = await deny(work, to, { name, type, found });
-			return { state, reason, zone, verdict, optout, cut, sets: used, final, origin: origin ?? "none" };
+			const { state, reason, zone, verdict, optout, cut, sets: used, final, origin, left } = await deny(work, to, { name, type, found });
+			return { state, reason, zone, verdict, optout, cut, sets: used, final, origin: origin ?? "none", ...(left && { left }) };
 		},
 
 		/** @returns {Promise<{ state: string, reason: string|null, zone: string, optout: boolean, sets: object[], final: boolean }>} */
