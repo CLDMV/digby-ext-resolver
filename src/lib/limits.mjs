@@ -136,13 +136,18 @@ export const limits = freeze({
 	referral: { records: 32 },
 	// The root's keys. `tries`: root addresses one question of a round goes to. `empty`: milliseconds between rounds while there is no
 	// set in date. `renew` after a good round and `retry` after a failed one with a set in hand are seconds, and `share` is what the TTL
-	// and the time left on the signature are divided by for each (RFC 5011 2.3).
+	// and the time left on the signature are divided by for each (RFC 5011 2.3). `hold`: seconds a new key is in the set before it is
+	// trusted (RFC 5011 2.4.1); `gap`: the most seconds between the starts of two sets that count for that, so that none was missed;
+	// `held`: keys kept in all, a count.
 	anchors: {
 		tries: 4,
 		empty: { first: 5_000, most: 60_000 },
 		renew: { least: 3_600, most: 1_296_000 },
 		retry: { least: 3_600, most: 86_400 },
-		share: { good: 2, failed: 10 }
+		share: { good: 2, failed: 10 },
+		hold: 2_592_000,
+		gap: 1_296_000,
+		held: 16
 	},
 	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
 	// written when it began that much later than the one stored.

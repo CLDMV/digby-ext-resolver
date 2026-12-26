@@ -23,7 +23,7 @@ import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 
 /** DNSKEY flags (RFC 4034 2.1.1, RFC 5011 7). */
-export const flag = Object.freeze({ zone: 0x100, revoke: 0x80 });
+export const flag = Object.freeze({ zone: 0x100, revoke: 0x80, sep: 0x01 });
 
 /** By algorithm number: the hash that is signed with, and how the public key is read. */
 export const algorithms = Object.freeze({

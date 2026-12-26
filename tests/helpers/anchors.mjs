@@ -142,7 +142,7 @@ export function createAnchorWorld({ seed = 1, off = 0, ds, hosts = HOSTS, run = 
 		};
 	};
 
-	function build({ memory, floor, prove } = {}) {
+	function build({ memory, floor, prove, kept } = {}) {
 		const real = createKeys({ run });
 		made.keys = {
 			...real,
@@ -171,6 +171,7 @@ export function createAnchorWorld({ seed = 1, off = 0, ds, hosts = HOSTS, run = 
 			random: world.random,
 			later,
 			ds: trusted ?? undefined,
+			memory: kept,
 			ipv6
 		});
 	}

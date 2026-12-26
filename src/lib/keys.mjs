@@ -29,6 +29,13 @@ const digests = Object.freeze({ 1: "sha1", 2: "sha256", 4: "sha384" });
 
 const strong = (record) => record.data.digestType === 2 || record.data.digestType === 4;
 
+/** The digest of a DS record over a DNSKEY record's data (RFC 4034 5.1.4): the owner name and the DNSKEY rdata. */
+const digestOf = (owner, data, digestType) =>
+	createHash(digests[digestType])
+		.update(wire().domain.octets(owner))
+		.update(wire().rdata.canonical(wire().constants.type().DNSKEY, data))
+		.digest();
+
 /**
  * @param {{ run?: typeof cryptoVerify }} [options] - `run` stands in for crypto.verify in tests
  * @returns {Readonly<object>}
@@ -102,23 +109,29 @@ export function createKeys({ run = cryptoVerify } = {}) {
 		},
 
 		/**
+		 * Which key is this, revoked or not? The REVOKE bit changes a key's tag and digest, so both are taken with it cleared.
+		 * @param {object} record - a DNSKEY record of a supported algorithm
+		 * @returns {{ tag: number, algorithm: number, digest: string }} `digest`: SHA-256, in hex
+		 */
+		fingerprint(record) {
+			const data = { ...record.data, flags: record.data.flags & ~flag.revoke };
+			return { tag: wire().key.tag(data), algorithm: data.algorithm, digest: digestOf(record.name, data, 2).toString("hex") };
+		},
+
+		/**
 		 * @param {string} zone - the owner of the keys and the DS records
 		 * @param {object[]} ds - DS records, as sift() kept them
 		 * @param {ReadonlyArray<object>} loaded - from load()
 		 * @returns {ReadonlyArray<object>} the loaded keys that one of the DS records names
 		 */
 		match(zone, ds, loaded) {
-			const owner = wire().domain.octets(zone);
-			const { DNSKEY } = wire().constants.type();
 			return Object.freeze(
-				loaded.filter((entry) => {
-					const rdata = wire().rdata.canonical(DNSKEY, entry.record.data);
-					return ds.some(({ data }) => {
+				loaded.filter((entry) =>
+					ds.some(({ data }) => {
 						if (data.keyTag !== entry.tag || data.algorithm !== entry.algorithm || !Object.hasOwn(digests, data.digestType)) return false;
-						// RFC 4034 5.1.4: the digest covers the owner name and the DNSKEY rdata.
-						return createHash(digests[data.digestType]).update(owner).update(rdata).digest().equals(data.digest);
-					});
-				})
+						return digestOf(zone, entry.record.data, data.digestType).equals(data.digest);
+					})
+				)
 			);
 		}
 	});

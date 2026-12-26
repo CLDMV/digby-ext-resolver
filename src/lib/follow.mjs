@@ -1,0 +1,340 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: src/lib/follow.mjs
+ *	@Date: 2026-12-25T18:02:24-08:00 (1798250544)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T18:02:24-08:00 (1798250544)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Which keys of the root are trusted, and how that changes (RFC 5011). Trust is gained only through a set that a
+ * trusted key has signed and after 30 days of patience, and it is lost at once when a key revokes itself. Nobody else can revoke it.
+ *
+ * A key is told apart by its fingerprint: the SHA-256 digest of its record with the REVOKE bit cleared, so it stays the same key
+ * once it is revoked. What is trusted is a list of DS records, as for the built-in keys.
+ */
+
+import { wire } from "./codec.mjs";
+import { flag } from "./dnskey.mjs";
+import { limits } from "./limits.mjs";
+import { due } from "./time.mjs";
+import { near } from "./verify.mjs";
+
+const { anchors: rules, check } = limits;
+
+/** The stored value's version. */
+const VERSION = 1;
+const STATES = Object.freeze(["pending", "valid", "missing", "revoked"]);
+const HEX = "0123456789abcdef";
+
+/**
+ * A trusted key as a DS record of the codec's shape.
+ * @param {{ tag: number, algorithm: number, digestType: number, digest: string }} key `digest` in hex
+ */
+export function delegation({ tag, algorithm, digestType, digest }) {
+	const { type, class: classes } = wire().constants;
+	return {
+		name: ".",
+		type: type().DS,
+		class: classes().IN,
+		ttl: 0,
+		data: { keyTag: tag, algorithm, digestType, digest: new Uint8Array(Buffer.from(digest, "hex")) }
+	};
+}
+
+const isDigest = (value) => typeof value === "string" && value.length === 64 && [...value].every((c) => HEX.includes(c));
+const isWord = (value, most) => Number.isInteger(value) && value >= 0 && value <= most;
+const orNull = (value, fits) => value === null || fits(value);
+
+/** What a pending key was first seen with, or null when it doesn't fit. */
+function firstSeen(first) {
+	if (first === null || typeof first !== "object") return null;
+	const { at, start, ttl, by } = first;
+	if (![at, start, ttl].every(Number.isFinite) || !Array.isArray(by) || by.length === 0 || by.length > check.keys || !by.every(isDigest)) return null;
+	return { at, start, ttl, by: [...by] };
+}
+
+/** One stored key, or null when it doesn't fit. */
+function fit(entry) {
+	if (entry === null || typeof entry !== "object") return null;
+	const { tag, algorithm, digest, state, since } = entry;
+	if (!isWord(tag, 65_535) || !isWord(algorithm, 255) || !isDigest(digest) || !STATES.includes(state) || !orNull(since, Number.isFinite)) return null;
+	const first = state === "pending" ? firstSeen(entry.first) : null;
+	if (state === "pending" ? first === null : entry.first !== null) return null;
+	return { tag, algorithm, digest, state, since, first };
+}
+
+/** The stored value as a whole, or null when any of it doesn't fit: then none of it is used. */
+function unpack(value) {
+	if (value === null || typeof value !== "object" || value.version !== VERSION) return null;
+	const { seen, keys } = value;
+	if (seen === null || typeof seen !== "object" || !Array.isArray(keys)) return null;
+	const { start, boot, uptime } = seen;
+	if (!orNull(start, Number.isFinite) || !orNull(boot, (name) => typeof name === "string") || !orNull(uptime, Number.isFinite)) return null;
+	const entries = keys.map(fit);
+	if (entries.includes(null)) return null;
+	if (new Set(entries.map((entry) => entry.digest)).size !== entries.length) return null;
+	return { seen: { start, boot, uptime }, keys: entries };
+}
+
+/**
+ * @param {object} options `keys` and `verify` are R7's, `time` `createTime`'s. `memory` is where the one value is kept:
+ *   `{ read?, write?, uptime?, boot? }`; `uptime` and `boot` are the machine's and only noted beside the newest set's start. `ds` are
+ *   the built-in records, SHA-256 ones as IANA's are.
+ */
+export function createFollow({ keys, verify, time, memory = {}, ds }) {
+	/** The built-in keys, valid without waiting. */
+	const builtin = () =>
+		ds.map(({ data }) => ({
+			tag: data.keyTag,
+			algorithm: data.algorithm,
+			digest: Buffer.from(data.digest).toString("hex"),
+			state: "valid",
+			since: null,
+			first: null
+		}));
+	/** The keys by fingerprint: the built-in ones first, in their order. An entry is replaced, never changed. */
+	let held = new Map(builtin().map((entry) => [entry.digest, entry]));
+	const named = new Set(held.keys());
+	/** The newest valid set of the root: its start, and the machine's boot and uptime then. */
+	let newest = { start: null, boot: null, uptime: null };
+	/** The start as it was read or written last. */
+	let written = null;
+	/** What came of reading: null, "none" or "unreadable". A write that worked ends it. */
+	let stored = null;
+	/** The last read didn't work: what is stored isn't known, and nothing is written over it. */
+	let unread = false;
+	/** The newest set had a new key for which there was no room. */
+	let full = false;
+	/** A state changed since the last write; the last write didn't work. */
+	let changed = false;
+	let failed = false;
+	let writing = Promise.resolve();
+	let loading = null;
+
+	/** Is a key in this state trusted? */
+	const stands = (entry) => entry?.state === "valid" || entry?.state === "missing";
+	/** The newest start among signatures, read near now. */
+	const startOf = (signatures) => Math.max(...signatures.map((signature) => near(signature.inception, time.wall())));
+	/** A set that began before the newest one seen changes nothing but revocations. */
+	const older = (start) => newest.start !== null && start < newest.start;
+
+	/** A key takes a state. */
+	function put(entry, state, first = null) {
+		held.set(entry.digest, { ...entry, state, since: time.wall(), first });
+		changed = true;
+	}
+
+	function drop(entry) {
+		held.delete(entry.digest);
+		changed = true;
+	}
+
+	/**
+	 * Is there room for one more key? When it is full, the key that was revoked longest ago goes that is neither built in nor in the
+	 * newest set, whose keys are `present`.
+	 */
+	function room(present) {
+		if (held.size < rules.held) return true;
+		const [oldest] = [...held.values()]
+			.filter(({ digest, state }) => state === "revoked" && !named.has(digest) && !present.has(digest))
+			.sort((one, other) => one.since - other.since);
+		if (oldest === undefined) return false;
+		drop(oldest);
+		return true;
+	}
+
+	/**
+	 * The keys held and those that were stored, as one. A key that either has as revoked is revoked, else one that either trusts is
+	 * trusted: so one that is built in now waits no longer. Which keys wait is said by the side that saw the newer set, `ahead` when
+	 * that is this one.
+	 */
+	function joined(theirs, ahead) {
+		const out = new Map();
+		for (const digest of new Set([...held.keys(), ...theirs.keys()])) {
+			const mine = held.get(digest);
+			const other = theirs.get(digest);
+			const [newer, older] = ahead ? [mine, other] : [other, mine];
+			const entry = [newer, older].find((each) => each?.state === "revoked") ?? [newer, older].find(stands) ?? newer;
+			if (entry !== undefined) out.set(digest, entry);
+		}
+		return out;
+	}
+
+	async function read() {
+		let value;
+		try {
+			value = (await memory.read?.()) ?? null;
+		} catch {
+			stored = "unreadable";
+			unread = true;
+			return;
+		}
+		unread = false;
+		if (value === null) {
+			stored = "none";
+			return;
+		}
+		const taken = unpack(value);
+		if (taken === null) {
+			stored = "unreadable";
+			return;
+		}
+		stored = null;
+		// Sets may have been seen since a first read failed.
+		const { start } = taken.seen;
+		const ahead = newest.start !== null && (start === null || newest.start > start);
+		held = joined(new Map(taken.keys.map((entry) => [entry.digest, entry])), ahead);
+		if (!ahead) newest = taken.seen;
+		written = start;
+	}
+
+	/** What a pending key still has to pass: 30 days, or its TTL, on the clock, and 30 days between the starts of the two sets. */
+	const ripe = ({ at, start, ttl }, now, begun) => now - at >= Math.max(rules.hold, ttl) && begun - start >= rules.hold;
+
+	return Object.freeze({
+		/** Reads what was stored: once, but again after a read that failed. Never rejects. */
+		load() {
+			loading ??= read().finally(() => {
+				if (unread) loading = null;
+			});
+			return loading;
+		},
+
+		/** The DS records of every key that is trusted now. */
+		trusted: () =>
+			[...held.values()]
+				.filter(stands)
+				.map(({ tag, algorithm, digest }) => delegation({ tag, algorithm, digestType: 2, digest })),
+
+		/** Is the key of this fingerprint digest one of those `trusted` gives? */
+		trusts: (digest) => stands(held.get(digest)),
+
+		/** Has the key of this DNSKEY record, of a supported algorithm, revoked itself? */
+		revoked: (record) => held.get(keys.fingerprint(record).digest)?.state === "revoked",
+
+		/**
+		 * Look for keys that revoke themselves in a set as it came: whatever its date, and whoever else signed it.
+		 * @param {object} call the lookup's, for the checks
+		 * @param {{ records: object[], signatures: object[] }} set the DNSKEY records and the RRSIG records over them
+		 */
+		async revoke(call, { records, signatures }) {
+			for (const record of records) {
+				const { flags, algorithm } = record.data;
+				if (!(flags & flag.sep) || !(flags & flag.revoke) || !keys.supports(algorithm)) continue;
+				const { digest } = keys.fingerprint(record);
+				const known = held.get(digest);
+				if (known === undefined || known.state === "revoked") continue;
+				const tag = wire().key.tag(record.data);
+				const own = signatures.filter((signature) => signature.data.keyTag === tag && signature.data.algorithm === algorithm);
+				for (const signature of own.slice(0, check.tag)) {
+					const { ok } = await verify.own(call, { zone: ".", records, signature, record });
+					if (!ok) continue;
+					const entry = held.get(digest);
+					if (entry !== undefined) put(entry, "revoked");
+					break;
+				}
+			}
+		},
+
+		/**
+		 * A valid set of the root has been stored.
+		 * @param {object} set `records` are its DNSKEY records; `signatures` the RRSIG fields of those that are good and in date; `by`
+		 *   the fingerprints of the keys that made them
+		 */
+		seen({ records, signatures, by }) {
+			const start = startOf(signatures);
+			if (older(start)) return;
+			// A key may have been withdrawn in a set in between, which nobody here saw.
+			const missed = newest.start !== null && start - newest.start > rules.gap;
+			if (start !== newest.start) newest = { start, boot: memory.boot?.() ?? null, uptime: memory.uptime?.() ?? null };
+			const now = time.wall();
+
+			// A set was missed, or whoever vouched for a waiting key is trusted no more: it starts over.
+			for (const entry of [...held.values()]) {
+				if (entry.state === "pending" && (missed || !entry.first.by.some((digest) => stands(held.get(digest))))) drop(entry);
+			}
+
+			/** The keys of the set by fingerprint; one that stands there without the REVOKE bit counts that way. */
+			const present = new Map();
+			for (const record of records) {
+				if (!keys.supports(record.data.algorithm)) continue;
+				const { tag, algorithm, digest } = keys.fingerprint(record);
+				const revoked = (record.data.flags & flag.revoke) !== 0;
+				if (present.get(digest)?.revoked !== false) present.set(digest, { tag, algorithm, digest, record, revoked });
+			}
+
+			for (const entry of [...held.values()]) {
+				const item = present.get(entry.digest);
+				if (item === undefined) {
+					if (entry.state === "pending") drop(entry);
+					else if (entry.state === "valid") put(entry, "missing");
+				} else if (entry.state === "missing") {
+					put(entry, "valid");
+				} else if (entry.state === "pending" && !item.revoked && ripe(entry.first, now, start)) {
+					put(entry, "valid");
+				}
+			}
+
+			const ttl = Math.max(...signatures.map((signature) => signature.originalTtl));
+			full = false;
+			for (const { tag, algorithm, digest, record } of present.values()) {
+				// `load` takes no key with the REVOKE bit.
+				if (held.has(digest) || !(record.data.flags & flag.sep) || keys.load([record]).length === 0) continue;
+				if (!room(present)) {
+					full = true;
+					break;
+				}
+				put({ tag, algorithm, digest }, "pending", { at: now, start, ttl, by: [...by] });
+			}
+		},
+
+		/**
+		 * Writes what has to be written, after an exchange: a state that changed, the newest start when it has moved far enough, and
+		 * whatever a failed write left. A write that fails costs nothing but what it would have saved. While what is stored couldn't be
+		 * read, that is tried again instead: it may hold a revocation.
+		 */
+		keep() {
+			if (unread) {
+				this.load().then(() => {
+					if (!unread) this.keep();
+				});
+				return;
+			}
+			if (typeof memory.write !== "function") return;
+			if (!changed && !failed && !(newest.start !== null && due(written, newest.start))) return;
+			changed = false;
+			written = newest.start;
+			const value = {
+				version: VERSION,
+				seen: { ...newest },
+				keys: [...held.values()].map((entry) => ({ ...entry, first: entry.first === null ? null : { ...entry.first, by: [...entry.first.by] } }))
+			};
+			writing = writing
+				.then(() => memory.write(value))
+				.then(
+					() => {
+						failed = false;
+						stored = null;
+					},
+					() => {
+						failed = true;
+					}
+				);
+		},
+
+		/** @returns {{ stored: null|"none"|"unreadable"|"failed", full: boolean, keys: { tag: number, algorithm: number, digest: string, state: string, since: number|null }[] }} */
+		status: () => ({
+			stored: failed ? "failed" : stored,
+			full,
+			keys: [...held.values()].map(({ tag, algorithm, digest, state, since }) => ({ tag, algorithm, digest, state, since }))
+		})
+	});
+}

@@ -233,7 +233,7 @@ export function createVerify({ clock, keys, run = cryptoVerify }) {
 
 		/**
 		 * Whether a DNSKEY record with REVOKE set signed the DNSKEY set it is in, at its own zone (RFC 5011 2.1). This is the
-		 * one place such a key is used: only anchors.mjs may call it.
+		 * one place such a key is used: only follow.mjs may call it.
 		 * @param {object} call
 		 * @param {{ zone: string, records: object[], signature: object, record: object }} set
 		 */

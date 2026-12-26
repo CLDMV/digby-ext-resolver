@@ -38,6 +38,13 @@ const fits = (value) =>
 	value.start <= value.end;
 
 /**
+ * Is a newer start of a signature far enough from the stored one to be written? `stored` is null while there is none.
+ * @param {number|null} stored
+ * @param {number} start
+ */
+export const due = (stored, start) => stored === null || start - stored >= limits.time.store;
+
+/**
  * @param {{ clock: { now: () => number, wall: () => number, timers?: object }, floor?: number,
  *   memory?: { read?: () => Promise<object|null>, write?: (value: object) => Promise<void>, uptime?: () => number, boot?: () => string|null } }} options
  *   `clock` is the machine's: `now` monotonic milliseconds, `wall` Unix seconds; its `timers` are handed on. `floor` is Unix seconds.
@@ -74,7 +81,7 @@ export function createTime({ clock, floor = FLOOR, memory = {} }) {
 	 */
 	function keep() {
 		if (typeof memory.write !== "function") return;
-		if (stored !== null && newest.start - stored < limits.time.store) return;
+		if (!due(stored, newest.start)) return;
 		stored = newest.start;
 		const value = { start: newest.start, end: newest.end, uptime: up() - (line() - newest.start), boot: boot() };
 		// A write that fails costs nothing but what it would have saved.
