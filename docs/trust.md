@@ -49,6 +49,12 @@ An entry changes how one domain and everything below it is checked, by whole lab
 
 An entry holds for the check Digby makes. A client that checks for itself still refuses such a domain.
 
+**Repair.** A check that is off is looked at again an hour after it was switched off, and every hour after that. Digby asks for the name's SOA and address records, and for the addresses of the name that had failed where the entry has one, as a lookup from inside that is checked in full. Two good rounds in a row, an hour apart, take the entry away. An answer that isn't signed counts as good, since the owner may have taken the signing back. An entry is only looked at once a client has asked below it (and for the name that had failed) without a route, and never when one asked over a route: the resolver doesn't know the routes, and a private name mustn't go to the public DNS. Whatever isn't looked at ends by its time. An entry whose time is over is taken away.
+
+**The test of own keys** (`resolver.trust.test`, for the server) asks whether a zone holds with a given set of key lines, before they are saved. It keeps nothing and answers `key`, `signature`, `expired`, `early` or `missing`, or `silent` when nobody answered.
+
+**Following** (`resolver.trust.follow`, for the server): once a change of the entries is in force and the calls under the old rule have ended, the follower is given the names of the entries that came, went or changed.
+
 No proof of absence is kept or used for a name with an entry. When an entry is added, changed, taken away or runs out, what was learnt is forgotten and calls that were under way are ended (`unready`).
 
 A stored entry that can't be read makes things stricter, never looser: one that may have held keys counts as keys with no key in it, so everything below its name fails; one that only switched the check off counts for nothing.

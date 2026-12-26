@@ -62,6 +62,8 @@ export default {
 		resolve: ["@cldmv/digby-ext-server"],
 		"listeners.set": ["@cldmv/digby-ext-server"],
 		"listeners.own": ["@cldmv/digby-ext-server"],
+		"trust.test": ["@cldmv/digby-ext-server"],
+		"trust.follow": ["@cldmv/digby-ext-server"],
 		status: ["@cldmv/digby-ext-server", "@cldmv/digby-ext-health"]
 	}
 };

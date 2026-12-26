@@ -55,6 +55,8 @@ export function view(full = {}, { problem, stale }, who) {
 		keys: { stored: anchors?.stored ?? null, full: anchors?.full === true },
 		ranges: full.ranges ?? null,
 		running: full.running ?? 0,
+		// The entries for single domains, only where there are any.
+		...(full.trust && { trust: full.trust }),
 		time: { problem }
 	});
 	if (who === "health") return out;

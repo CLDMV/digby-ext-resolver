@@ -36,6 +36,7 @@ import { createTurn } from "../../lib/turn.mjs";
 import { hold } from "../../lib/live.mjs";
 import { createMemory, createTimeServers, within } from "../../lib/memory.mjs";
 import { exchangeOf } from "../../lib/network.mjs";
+import { createRepair } from "../../lib/repair.mjs";
 import { createResolver } from "../../lib/resolver.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
@@ -174,15 +175,31 @@ function begin(context) {
 	// Never `time.now()`: it follows any two servers, and here the difference is judged first.
 	const timeRead = host.time?.read;
 	const timeServers = host.time?.servers;
+	const recordsApply = host.records.apply;
+	// An entry is taken away as this package's own work, and only as it was read: one that was saved again since stays.
+	const remove = (row) =>
+		apart(() =>
+			run("resolver.repair", async () => {
+				const out = await recordsApply({ recordType: "resolver-trust", op: "delete", id: row.id, ifRevision: row.rowVersion });
+				if (out?.status === "review") throw new Error("the entry was saved again meanwhile");
+			})
+		);
+	const repair = createRepair({
+		resolver,
+		time: { wall: () => resolver.now(), now: () => performance.now() },
+		remove,
+		warn: (line) => console.warn(line)
+	});
 	const turn = createTurn({
 		resolver,
+		repair,
 		clock: timeRead && timeServers ? () => ({ reading: timeRead(), servers: timeServers() }) : undefined,
 		record: () => recordsQuery("resolver-policy"),
 		ranges: () => settingsGet("privateRanges"),
 		exceptions: () => recordsQuery("resolver-trust"),
 		interfaces
 	});
-	hold({ resolver, apart, times, stale: turn.stale, mark: turn.mark });
+	hold({ resolver, apart, times, stale: turn.stale, mark: turn.mark, remove });
 
 	// A listener only marks: what it started would run as the person whose save set it off.
 	offs.push(

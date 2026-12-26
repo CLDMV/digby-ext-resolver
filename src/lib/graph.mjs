@@ -161,6 +161,40 @@ export function createGraph({
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 
+	/**
+	 * Does the zone at `name` hold with the keys of `entries` alone (exceptions.mjs, made of that one)? It has a check of its own with an empty
+	 * memory, and the walk is isolated: nothing that was learnt counts, and nothing is kept.
+	 */
+	async function tried(entries, name, { route, address = () => null }) {
+		const own = createTrust({
+			walk,
+			verify,
+			keys,
+			denial,
+			store: createStore({ clock, size: sizes.store }),
+			clock: time,
+			anchors,
+			hidden: where.hidden,
+			exceptions: entries
+		});
+		const options = { address, signal: life.signal, lan: true, isolated: true, minimise: policy.minimise, unchecked: false, checking: true };
+		try {
+			const state = await walk.run({ ...options, timeout: policy.timeout, ipv6: policy.ipv6 }, async (call) => {
+				const begin = where.start(name, { route, address: walk.question(call), lan: true, isolated: true });
+				const work = own.begin(call, { strict: true });
+				try {
+					return await own.zone(work, name, { start: begin.start, apart: begin.apart });
+				} finally {
+					own.end(work);
+				}
+			});
+			return state.state === "secure" ? { ok: true, reason: null } : { ok: false, reason: state.reason };
+		} catch (error) {
+			if (life.signal.aborted || (error.code !== "timeout" && error.code !== "unreachable")) throw error;
+			return { ok: false, reason: "silent" };
+		}
+	}
+
 	const addresses = () => mine.interfaces.map((each) => each.address);
 
 	/** A call that a set which is replaced still waits for. */
@@ -220,6 +254,9 @@ export function createGraph({
 			const signal = options.signal ? AbortSignal.any([options.signal, life.signal]) : life.signal;
 			return counted(() => resolve(question, { ...options, signal }));
 		},
+
+		/** The test of own keys, see `tried`. */
+		check: (entries, name, way) => counted(() => tried(entries, name, way)),
 
 		/** How many calls run, a test of forwarders among them. */
 		running: () => running,

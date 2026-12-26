@@ -370,6 +370,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		const reach = { ...options, address: walk.question?.(call) ?? options.address };
 		const unseen = options.lan === true ? null : (name) => hidden(fold(name), reach) !== false;
 		const asks = { type, wanted: options.dnssec?.wanted === true, unseen };
+		// A strict call is checked in full: what fails isn't handed out, whatever the setting says.
+		const held = options.strict === true && mode === "permissive" ? "on" : mode;
 
 		/** The `from` of the reply that named the next target; left out for the question's own name. */
 		let from;
@@ -377,6 +379,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		async function fetch(name, again) {
 			const begin = start(name, reach, from);
 			const how = { start: begin.start, apart: begin.apart };
+			// Which names of an entry may be asked without a route is learnt from what the clients asked.
+			if (!options.isolated) exceptions?.asked(name, begin.start !== null);
 			/** Of the reply the walk took: the last one it put to `accept`. */
 			let reading = null;
 			/** The verdict `denied` ended the walk with: it is not asked for again. */
@@ -540,7 +544,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			try {
 				return await genuine(got, place, name);
 			} catch (error) {
-				if (mode !== "permissive" || !unfinished(error)) throw error;
+				if (held !== "permissive" || !unfinished(error)) throw error;
 				return asCame(got, place, name);
 			}
 		}
@@ -560,12 +564,12 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 					if (second.bogus === undefined) return { got: other, place: 0, part: second };
 				} catch (error) {
 					// The first verdict stands, whatever went wrong with the second try; only the call's own end and limit don't.
-					if (error.aborted || (error.code === "limit" && mode !== "permissive")) throw error;
+					if (error.aborted || (error.code === "limit" && held !== "permissive")) throw error;
 				}
 			}
 			if (!options.isolated) noted(options.lan, fold(question.name), part.bogus);
 			const { reason, zone } = part.bogus;
-			if (mode !== "permissive") throw rejection("bogus", "a check failed", { reason, zone });
+			if (held !== "permissive") throw rejection("bogus", "a check failed", { reason, zone });
 			// The first reply: what the client would have got without checking, and the second may have come from a worse server.
 			part = asCame(got, place, name);
 			return { got, place, part };

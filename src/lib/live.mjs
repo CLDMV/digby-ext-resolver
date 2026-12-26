@@ -7,7 +7,7 @@ import { rejection } from "./ask.mjs";
 
 let held = null;
 
-/** `{ resolver, apart, times, stale, mark }`, or null: `apart` runs a function as the package's own work, `mark` asks the job to look. */
+/** `{ resolver, apart, times, stale, mark, remove }`, or null: `apart` runs a function as the package's own work, `mark` asks the job to look. */
 export function hold(next) {
 	held = next;
 }
