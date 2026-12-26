@@ -477,8 +477,13 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		// A walk without a start goes to the public DNS. Where that begins is asked here only, once for the call: a change of the
 		// forwarders doesn't reach a call that runs.
 		if (given === null && state.world === undefined) {
-			state.world = where?.world?.({ name, address: state.question, lan: call.lan, isolated: call.isolated }) ?? null;
+			try {
+				state.world = where?.world?.({ name, address: state.question, lan: call.lan, isolated: call.isolated }) ?? null;
+			} catch (error) {
+				state.world = { error };
+			}
 		}
+		if (given === null && state.world?.error) throw state.world.error;
 		const start = given ?? state.world;
 		const { domain, constants } = wire();
 		const types = constants.type();
@@ -519,7 +524,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 
 		let cut;
 		// A forwarder is asked for every name below its zone: a cut that is kept would send it past the forwarder.
-		const entry = start?.list.some(isForwarder)
+		const forwarded = start?.list.some(isForwarder) === true;
+		const entry = forwarded
 			? null
 			: cuts.find(half, full, type, {
 					address: state.question,
@@ -539,7 +545,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		};
 
 		// A forwarder is asked for the whole name.
-		const plain = !state.minimise || (start !== null && start.list.some(isForwarder));
+		const plain = !state.minimise || forwarded;
 		const allowed = limits.call.steps + count;
 		const visits = [];
 		const stood = [cut];
