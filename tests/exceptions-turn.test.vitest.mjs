@@ -48,6 +48,6 @@ describe("the entries", () => {
 		expect(world.resolver.status()).toMatchObject({ ready: false, reason: "policy" });
 		expect(said(await world.question("www.other.com."))).toEqual(["unready"]);
 		await world.entries([]);
-		expect(said(await world.question("www.other.com."))).toEqual([["10.0.32.1"], true, []]);
+		expect(said(await world.question("www.other.com."))).toEqual([["203.0.113.121"], true, []]);
 	});
 });

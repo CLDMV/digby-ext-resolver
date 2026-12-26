@@ -16,20 +16,20 @@ describe("a check that is off", () => {
 		expect(await ask(world, "www.broken.com.")).toEqual(["bogus"]);
 		await world.entries([off("broken.com.")]);
 		for (let i = 0; i < 2; i++) {
-			expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("10.0.30.1", "broken.com."));
-			expect(await ask(world, "mail.broken.com.")).toEqual(UNCHECKED("10.0.30.2", "broken.com."));
+			expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "broken.com."));
+			expect(await ask(world, "mail.broken.com.")).toEqual(UNCHECKED("203.0.113.102", "broken.com."));
 		}
 		expect(await ask(world, "www.notbroken.com.")).toEqual(["bogus"]);
 		expect(await ask(world, "bad.other.com.")).toEqual(["bogus"]);
-		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 	});
 
 	it("D1b: a name inside a zone is left unchecked alone", async () => {
 		const world = await excepting();
 		await world.entries([off("host.other.com.")]);
-		expect(await ask(world, "host.other.com.")).toEqual(UNCHECKED("10.0.32.2", "host.other.com."));
+		expect(await ask(world, "host.other.com.")).toEqual(UNCHECKED("203.0.113.122", "host.other.com."));
 		expect(await ask(world, "bad.other.com.")).toEqual(["bogus"]);
-		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 	});
 
 	it("D1c: proofs that don't hold and wildcards go out as they came", async () => {
@@ -44,13 +44,13 @@ describe("a check that is off", () => {
 		expect(nx.value.authorities.length).toBeGreaterThan(0);
 		const nodata = await world.question("www.broken.com.", { type: "TXT" });
 		expect([nodata.value.rcode, nodata.value.answers, nodata.value.authenticated]).toEqual([0, [], false]);
-		expect(await ask(world, "a.wild.broken.com.")).toEqual(UNCHECKED("10.0.30.3", "broken.com."));
+		expect(await ask(world, "a.wild.broken.com.")).toEqual(UNCHECKED("203.0.113.103", "broken.com."));
 	});
 
 	it("is checked in full for a strict call, and nothing unchecked was kept for it (D3f)", async () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.")]);
-		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("10.0.30.1", "broken.com."));
+		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "broken.com."));
 		expect(await ask(world, "www.broken.com.", { strict: true })).toEqual(["bogus"]);
 	});
 
@@ -64,7 +64,7 @@ describe("a check that is off", () => {
 	it("D3: is on again when its time is over, with no turn of the job", async () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.", { until: REAL + 100 })]);
-		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("10.0.30.1", "broken.com."));
+		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "broken.com."));
 		await world.clock.run(101_000);
 		expect(await ask(world, "www.broken.com.")).toEqual(["bogus"]);
 	});
@@ -73,8 +73,8 @@ describe("a check that is off", () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.", { until: REAL + 1000 })]);
 		for (const [name, address] of [
-			["tobroken.other.com.", "10.0.30.5"],
-			["back.broken.com.", "10.0.32.1"]
+			["tobroken.other.com.", "203.0.113.105"],
+			["back.broken.com.", "203.0.113.121"]
 		]) {
 			const out = await world.question(name);
 			expect(said(out), name).toEqual([[address], false, ["broken.com."]]);
@@ -98,7 +98,7 @@ describe("a check that is off", () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.", { until: REAL + 2000 }), off("notbroken.com.", { until: REAL + 500 })]);
 		const out = await world.question("hop.broken.com.");
-		expect(said(out)).toEqual([["10.0.31.2"], false, ["broken.com.", "notbroken.com."]]);
+		expect(said(out)).toEqual([["203.0.113.112"], false, ["broken.com.", "notbroken.com."]]);
 		for (const record of out.value.answers) expect(record.ttl).toBeLessThanOrEqual(500);
 	});
 
@@ -114,6 +114,7 @@ describe("a check that is off", () => {
 		expect(call.done).toBe(null);
 		await world.entries(after);
 		await world.release();
+		await world.clock.run(1000);
 		expect(call.done?.error?.code).toBe(code);
 	});
 
@@ -126,6 +127,7 @@ describe("a check that is off", () => {
 		await world.clock.run(0);
 		await world.entries(entries, { timeout: 1600 });
 		await world.release();
+		await world.clock.run(1000);
 		expect(call.done?.value?.authenticated).toBe(true);
 	});
 
@@ -148,6 +150,6 @@ describe("a check that is off", () => {
 		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
 		expect(await ask(world, "www.plain.com.")).toEqual([["203.0.113.81"], false, []]);
 		await world.entries([off("other.com.", { until: "never" })]);
-		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 	});
 });

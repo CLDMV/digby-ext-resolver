@@ -58,16 +58,16 @@ export async function excepting({ parent = [], ...more } = {}) {
 		"com.": { at: "198.51.100.2", zone: com, sign: sign("com.") },
 		"broken.com.": {
 			at: BROKEN,
-			zone: `${delegate("sub", "ns1.sub", SUB)}\nwww A 10.0.30.1\nmail A 10.0.30.2\n*.wild A 10.0.30.3\nlong 86400 A 10.0.30.4\nx 86400 A 10.0.30.5\nback 86400 CNAME www.other.com.\nhop 86400 CNAME x.notbroken.com.`,
+			zone: `${delegate("sub.broken.com.", "ns1.sub.broken.com.", SUB)}\nwww A 203.0.113.101\nmail A 203.0.113.102\n*.wild A 203.0.113.103\nlong 86400 A 203.0.113.104\nx 86400 A 203.0.113.105\nback 86400 CNAME www.other.com.\nhop 86400 CNAME x.notbroken.com.`,
 			sign: sign("broken.com.", { after: broken })
 		},
-		"notbroken.com.": { at: NOTBROKEN, zone: "www A 10.0.31.1\nx 86400 A 10.0.31.2", sign: sign("notbroken.com.", { after: broken }) },
+		"notbroken.com.": { at: NOTBROKEN, zone: "www A 203.0.113.111\nx 86400 A 203.0.113.112", sign: sign("notbroken.com.", { after: broken }) },
 		"other.com.": {
 			at: OTHER,
-			zone: "www A 10.0.32.1\nhost A 10.0.32.2\nbad A 10.0.32.3\nlong 86400 A 10.0.32.4\ntobroken 86400 CNAME x.broken.com.",
+			zone: "www A 203.0.113.121\nhost A 203.0.113.122\nbad A 203.0.113.123\nlong 86400 A 203.0.113.124\ntobroken 86400 CNAME x.broken.com.",
 			sign: sign("other.com.", { after: spoiled("host.other.com.", "bad.other.com.") })
 		},
-		"sub.broken.com.": { at: SUB, zone: "www A 10.0.33.1\nbad A 10.0.33.2", sign: sign("sub.broken.com.", { after: spoiled("bad.sub.broken.com.") }) },
+		"sub.broken.com.": { at: SUB, zone: "www A 203.0.113.131\nbad A 203.0.113.132", sign: sign("sub.broken.com.", { after: spoiled("bad.sub.broken.com.") }) },
 		"corp.home.": { at: CORP, zone: "www A 10.0.34.1", sign: sign("corp.home.", { give: false }) }
 	});
 	const world = await createWorld({ ...more, texts }).start();

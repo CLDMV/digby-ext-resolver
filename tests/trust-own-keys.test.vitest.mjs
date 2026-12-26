@@ -14,9 +14,9 @@ describe("own keys", () => {
 	it("D2: at a name below a domain that isn't checked, they are the closest entry", async () => {
 		const world = await excepting();
 		await world.entries([off("broken.com."), own("sub.broken.com.", [world.line("sub.broken.com.")])]);
-		expect(await ask(world, "www.sub.broken.com.")).toEqual([["10.0.33.1"], true, []]);
+		expect(await ask(world, "www.sub.broken.com.")).toEqual([["203.0.113.131"], true, []]);
 		expect(await ask(world, "bad.sub.broken.com.")).toEqual(["bogus"]);
-		expect(await ask(world, "www.broken.com.")).toEqual([["10.0.30.1"], false, ["broken.com."]]);
+		expect(await ask(world, "www.broken.com.")).toEqual([["203.0.113.101"], false, ["broken.com."]]);
 		expect(dsAsked(world, "sub.broken.com.")).toEqual([]);
 	});
 
@@ -24,7 +24,7 @@ describe("own keys", () => {
 		const world = await excepting();
 		expect(await ask(world, "www.sub.broken.com.")).toEqual(["bogus"]);
 		await world.entries([own("sub.broken.com.", [world.line("sub.broken.com.")])]);
-		expect(await ask(world, "www.sub.broken.com.")).toEqual([["10.0.33.1"], true, []]);
+		expect(await ask(world, "www.sub.broken.com.")).toEqual([["203.0.113.131"], true, []]);
 	});
 
 	it.each([undefined, "none", "signed", "public"])("D6: check a private zone behind a route that says %s, for every client", async (above) => {
@@ -49,14 +49,14 @@ describe("own keys", () => {
 	it("D6b: wait for no root key", async () => {
 		const world = await excepting({ tree: { drop: [{ at: "198.51.100.1", type: "DNSKEY" }] } });
 		await world.entries([own("other.com.", [world.line("other.com.")])]);
-		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 	});
 
 	it("D6b: count, and nothing the parent says does", async () => {
 		const world = await excepting({ parent: ["other.com."] });
 		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
 		await world.entries([own("other.com.", [world.line("other.com.")])]);
-		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 		await world.entries([own("other.com.", [world.line("other.com.", another("other.com."))])]);
 		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
 	});
@@ -65,7 +65,7 @@ describe("own keys", () => {
 		const world = await excepting();
 		await world.entries([own("www.other.com.", [world.line("other.com.")])]);
 		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
-		expect(await ask(world, "long.other.com.")).toEqual([["10.0.32.4"], true, []]);
+		expect(await ask(world, "long.other.com.")).toEqual([["203.0.113.124"], true, []]);
 	});
 
 	it("D7: with a line for the old key and one for the new, hold before and after the change", async () => {
@@ -75,7 +75,7 @@ describe("own keys", () => {
 		expect(lines[0]).not.toBe(lines[1]);
 		for (const world of [before, after]) {
 			await world.entries([own("other.com.", lines)]);
-			expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+			expect(await ask(world, "www.other.com.")).toEqual([["203.0.113.121"], true, []]);
 		}
 	});
 });

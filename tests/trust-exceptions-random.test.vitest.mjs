@@ -9,15 +9,15 @@ import { another, excepting, off, own, said } from "./helpers/excepting.mjs";
 
 /** The names asked: each with its zone, its address, and whether its own A set has a good signature. */
 const NAMES = {
-	"www.broken.com.": ["broken.com.", "10.0.30.1", true],
-	"mail.broken.com.": ["broken.com.", "10.0.30.2", true],
-	"www.notbroken.com.": ["notbroken.com.", "10.0.31.1", true],
-	"www.other.com.": ["other.com.", "10.0.32.1", true],
-	"host.other.com.": ["other.com.", "10.0.32.2", false],
-	"bad.other.com.": ["other.com.", "10.0.32.3", false],
-	"long.other.com.": ["other.com.", "10.0.32.4", true],
-	"www.sub.broken.com.": ["sub.broken.com.", "10.0.33.1", true],
-	"bad.sub.broken.com.": ["sub.broken.com.", "10.0.33.2", false],
+	"www.broken.com.": ["broken.com.", "203.0.113.101", true],
+	"mail.broken.com.": ["broken.com.", "203.0.113.102", true],
+	"www.notbroken.com.": ["notbroken.com.", "203.0.113.111", true],
+	"www.other.com.": ["other.com.", "203.0.113.121", true],
+	"host.other.com.": ["other.com.", "203.0.113.122", false],
+	"bad.other.com.": ["other.com.", "203.0.113.123", false],
+	"long.other.com.": ["other.com.", "203.0.113.124", true],
+	"www.sub.broken.com.": ["sub.broken.com.", "203.0.113.131", true],
+	"bad.sub.broken.com.": ["sub.broken.com.", "203.0.113.132", false],
 	"www.plain.com.": ["plain.com.", "203.0.113.81", true]
 };
 /** Zones whose every signature but the DNSKEY's is wrong. */
@@ -70,7 +70,7 @@ describe("random entries", () => {
 		const apex = Object.keys(world.ds);
 		const plain = {};
 		for (const name of Object.keys(NAMES)) plain[name] = said(await world.question(name));
-		expect(plain["www.other.com."]).toEqual([["10.0.32.1"], true, []]);
+		expect(plain["www.other.com."]).toEqual([["203.0.113.121"], true, []]);
 		expect(plain["www.broken.com."]).toEqual(["bogus"]);
 
 		const counts = { as: 0, off: 0, secure: 0, bogus: 0 };
@@ -87,7 +87,7 @@ describe("random entries", () => {
 			cases.add(JSON.stringify([...entries].sort((a, b) => (a.name < b.name ? -1 : 1))));
 			await world.entries(
 				entries.map(({ name, kind, right }) =>
-					kind === "off" ? off(name) : own(name, [world.line(name, right ? world.ds[name] : another(name))])
+					kind === "off" ? off(name, { from: Math.floor(world.clock.wall()), until: Math.floor(world.clock.wall()) + 3600 }) : own(name, [world.line(name, right ? world.ds[name] : another(name))])
 				)
 			);
 			for (const name of Object.keys(NAMES)) {
