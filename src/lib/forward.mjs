@@ -30,6 +30,22 @@ const UNUSABLE = Object.freeze({ mode: "unusable" });
 /** An entry of the list with what was left out. */
 const entry = (each) => ({ address: each?.address, port: each?.port ?? PORT, outside: each?.outside === true, tls: each?.tls ?? null });
 
+/** Is the list encrypted? `none`, `all` or `mixed`. @param {object[]} to entries as the administrator gave them */
+export function encryption(to) {
+	const encrypted = to.filter((each) => entry(each).tls !== null).length;
+	return encrypted === 0 ? "none" : encrypted === to.length ? "all" : "mixed";
+}
+
+/**
+ * May Digby look names up itself while every server of this list is down? Always with unencrypted ones; with encrypted ones only when
+ * the setting says so, and a setting that is left out is no.
+ * @param {{ to: object[], fallback?: boolean }} forward the policy's
+ */
+export function alone({ to, fallback }) {
+	const encrypted = encryption(to);
+	return encrypted === "none" || (encrypted === "all" && fallback === true);
+}
+
 /**
  * @param {object} options `ranges` from ranges.mjs, `own` from where.mjs
  */
@@ -50,9 +66,9 @@ export function createForward({ ranges, own }) {
 		if (list.some(({ port }) => !isPort(port))) return "port";
 		if (new Set(list.map(({ address, port }) => `${addressKey(address)} ${port}`)).size < list.length) return "twice";
 		if (list.some((each) => own.has(each))) return "own";
-		const encrypted = list.filter((each) => each.tls !== null).length;
-		if (encrypted === 0) return null;
-		return encrypted < list.length ? "mixed" : "encrypted";
+		const encrypted = encryption(to);
+		if (encrypted === "none") return null;
+		return encrypted === "mixed" ? "mixed" : "encrypted";
 	}
 
 	return Object.freeze({

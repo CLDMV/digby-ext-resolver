@@ -25,8 +25,10 @@ import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { fold } from "./cut.mjs";
 import { createExceptions, readEntry } from "./exceptions.mjs";
+import { createFallback } from "./fallback.mjs";
 import { createFollow } from "./follow.mjs";
 import { createGraph } from "./graph.mjs";
+import { createHomes } from "./homes.mjs";
 import { createKeys } from "./keys.mjs";
 import { limits } from "./limits.mjs";
 import { within } from "./memory.mjs";
@@ -106,6 +108,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	}
 	/** What the tests of forwarders found: a result counts for its ten minutes, whatever made a new set meanwhile. */
 	const tested = new Map();
+	/** The names only a forwarder in the home knows: every set of forwarders notes them, a set that walks without them keeps to them. */
+	const homes = createHomes();
 
 	/** The way to send, or null: `use` changes it. */
 	let sending = exchange;
@@ -159,6 +163,13 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	 * slept, costs one flush too.
 	 */
 	function look() {
+		judge();
+		// Are the forwarders down, or back? Also in the set that was just made.
+		current?.graph.look?.();
+	}
+
+	/** Has Digby's time jumped, or has a check that was off come back on? */
+	function judge() {
 		if (current === null) return;
 		const mark = time.mark();
 		current.moved += time.moved(current.mark, mark);
@@ -203,7 +214,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		current = null;
 		if (made === null) return;
 		const { policy, ranges, interfaces, listeners } = wanted;
-		const graph = createGraph({
+		const options = {
 			exchange: sending,
 			clock,
 			random,
@@ -220,9 +231,16 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			hints,
 			run,
 			exceptions: entries,
+			homes,
 			listed,
 			note
-		});
+		};
+		const rows = wanted.exceptions;
+		const graph =
+			policy.mode === "forward"
+				? // A set that walks from the root has entries of its own: what they remember of names asked without a route mustn't be shared.
+					createFallback({ options, create: createGraph, entries: () => createExceptions({ rows, time }), homes, apart, clock, time, warn })
+				: createGraph(options);
 		const ends = rules === null ? Infinity : entries.ends;
 		const kept = rules === null ? null : entries;
 		current = { graph, made, rules, entries: kept, calls: new Set(), ends, mark: time.mark(), moved: 0, ended: false, timer: null };
@@ -331,7 +349,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		},
 
 		/** May the repair check ask the names of the entry at `name` without a route? See exceptions.mjs. */
-		direct: (name, sample) => current?.entries?.direct(name, sample) === true,
+		direct: (name, sample) => (current?.graph.direct?.(name, sample) ?? current?.entries?.direct(name, sample)) === true,
 
 		/** One round of the repair check, see repair.mjs: true, or it rejects. */
 		repaired: (entry) => on((graph) => graph.repaired(entry)),
@@ -358,6 +376,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			stopped = true;
 			wanted = nothing;
 			tested.clear();
+			homes.clear();
 			servers = [];
 			rescued.length = 0;
 			for (const set of [old, current]) if (set !== null) end(set);
@@ -414,6 +433,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		status() {
 			const reason = missing();
 			const parts = current?.graph.status();
+			const fallback = parts?.forward.fallback;
+			// All the forwarders are down and Digby doesn't look names up itself, or can't.
+			const down = fallback != null && fallback.state !== "on";
+			const house = homes.list();
 			const { policy } = wanted;
 			const way = policy?.mode === "forward" ? parts?.forward.mode === "forward" : parts?.root.ready === true;
 			const keyed = policy?.validation === "off" || parts?.anchors.state === "known";
@@ -421,9 +444,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			return {
 				...parts,
 				...(listed.length > 0 && { trust: listed }),
+				...(house.length > 0 && { homes: house }),
 				mode: policy?.mode ?? null,
-				ready: reason === null && way && keyed,
-				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
+				ready: reason === null && !down && way && keyed,
+				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : down ? "down" : null),
 				clock: { ...time.status(), ...time.difference(), rescued: [...rescued] },
 				validation: policy?.validation ?? null,
 				ipv6: policy?.ipv6 ?? null,

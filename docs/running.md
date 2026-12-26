@@ -22,6 +22,10 @@ A new policy, other private ranges or another network of the machine make a whol
 
 Stopping ends everything at once: running questions get `unready`, nothing is sent any more and the memory is gone. A later start makes a new set.
 
+## A second set while the forwarders are down
+
+While every forwarder is down and Digby may look names up itself, a second set that walks from the root stands beside the first, with a memory and entries of its own, so nothing learnt one way is used the other way. The first goes on checking the forwarders. When one is back the second gets no new question and is stopped when its questions have ended, after 10 seconds at the latest. A new policy, `flush`, another network and a jump of Digby's time make both anew, so during an outage it takes some 10 seconds again until names resolve.
+
 ## How a set starts
 
 A resolver that walks from the root asks for the root's servers and tries the address families, then fetches the root's keys. With forwarders nothing is asked of the root, no family is tried, the keys come from the forwarders, and each forwarder is asked a made-up name once, so one that asks Digby back is known before the first question would go round in a circle. No question waits for that. With checking off the keys aren't fetched.

@@ -4,6 +4,7 @@
  */
 
 import { isIP } from "node:net";
+import { encryption } from "./forward.mjs";
 import { demand, reading, STORED } from "./record.mjs";
 
 const freeze = (value) => {
@@ -72,10 +73,7 @@ const SHAPE = {
 			field,
 			{
 				to: list(Infinity, forwarder),
-				fallback: (fallback, path) => {
-					demand(fallback === false, path, "fallback");
-					return fallback;
-				}
+				fallback: taken((fallback) => typeof fallback === "boolean")
 			},
 			DEFAULTS.forward
 		),
@@ -100,7 +98,11 @@ const SHAPE = {
 export function read(record) {
 	return reading(() => {
 		const fields = Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !STORED.includes(key)));
-		return { policy: freeze(object(fields, "", SHAPE, DEFAULTS)) };
+		const policy = object(fields, "", SHAPE, DEFAULTS);
+		// Only for encrypted servers, so that a yes given once doesn't come back by itself after other servers were set.
+		const { to, fallback } = policy.forward;
+		demand(!fallback || (policy.mode === "forward" && encryption(to) === "all"), "forward.fallback", "fallback");
+		return { policy: freeze(policy) };
 	});
 }
 
@@ -127,7 +129,7 @@ export const ROOT_TEXTS = Object.freeze({
 export const TEXTS = Object.freeze({
 	value: "This setting isn't valid.",
 	unknown: "This setting isn't known.",
-	fallback: "Going on without the forwarders isn't built yet.",
+	fallback: "This only goes with encrypted servers.",
 	loop: "This server asks Digby itself, so no name on the internet would work. Choose a public DNS server, or let Digby find names by itself.",
 	unsigned:
 		"This server leaves out the data that proves answers are genuine. With checking on, no name would work. Choose another server, or switch checking off.",
