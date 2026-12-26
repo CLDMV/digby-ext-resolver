@@ -262,8 +262,12 @@ describe("a pending key starts over", () => {
 		const { world, visit, a, b } = setup();
 		await visit(0, { keys: [a.key, b.key], by: [a] });
 		await visit(5);
-		await visit(6, { dates: () => ({ inception: REAL - 2 * DAY, expiration: world.real() + DAY }) });
-		await visit(7, { keys: [a.key], dates: () => ({ inception: REAL - DAY, expiration: world.real() + DAY }) });
+		// Both recorded sets reach one running resolver: nothing is read again in between.
+		world.zone.keyDates = () => ({ inception: REAL - 2 * DAY, expiration: world.real() + DAY });
+		await world.clock.run(25 * HOUR);
+		world.zone.keys = [a.key];
+		world.zone.keyDates = () => ({ inception: REAL - DAY, expiration: world.real() + DAY });
+		await world.clock.run(25 * HOUR);
 		expect(of(world, b), "K6d: the second recorded set").toBe("pending");
 		await visit(31, { keys: [a.key, b.key] });
 		expect(of(world, b), "K6d: after 31 days").toBe("valid");

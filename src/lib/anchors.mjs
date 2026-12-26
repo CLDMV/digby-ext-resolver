@@ -121,11 +121,15 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		return { now, good: signatures.filter((signature, i) => out[i] === null), reason: out[0] };
 	}
 
-	/** The signatures of a key set that count now: in date, and made by a key that is still trusted. */
+	/**
+	 * The signatures of a key set that count: `vouched` are those of a key that is still trusted, `good` those of them in date now, and
+	 * when none is, `reason` says why.
+	 */
 	function counting(signatures) {
-		const { now, good, reason } = dateCheck(signatures);
 		const trusted = new Set(follow.trusted().map(({ data }) => Buffer.from(data.digest).toString("hex")));
-		return { now, good: good.filter((signature) => trusted.has(signature.by)), reason: reason ?? "revoked" };
+		const vouched = signatures.filter((signature) => trusted.has(signature.by));
+		if (vouched.length === 0) return { now: time.wall(), vouched, good: [], reason: "revoked" };
+		return { vouched, ...dateCheck(vouched) };
 	}
 
 	/** Without the keys that have revoked themselves: an older set, or one from before the revocation, still lists them. */
@@ -445,7 +449,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		/**
 		 * What one server gives of the root's keys: for the test of a forwarder, before it is saved. Nothing is kept of it.
 		 * @param {object} server with origin "none", so that nothing is noted of it either
-		 * @returns {Promise<{ tcp: boolean, dnssec: boolean }>} `dnssec`: a signature of the key set holds under a built-in key, its dates
+		 * @returns {Promise<{ tcp: boolean, dnssec: boolean }>} `dnssec`: a signature of the key set holds under a trusted key, its dates
 		 *   aside; `tcp`: it gives the set over TCP too
 		 */
 		async one(server) {
@@ -516,10 +520,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			if (set !== null) return { state: "known", reason: null, since: last.state === "known" ? last.since : null, stored, anchors };
 			if (last.state !== "known") return { ...last, stored, anchors };
 			// The set has ended, or its keys were revoked, since the round that brought it.
-			const [signature] = kept().signatures;
-			const { now, reason } = dateCheck([signature]);
-			const since = reason === "expired" ? near(signature.expiration, now) : null;
-			return { state: "none", reason: reason ?? "revoked", since, stored, anchors };
+			const { now, reason, vouched } = counting(kept().signatures);
+			const since = reason === "expired" ? near(vouched[0].expiration, now) : null;
+			return { state: "none", reason, since, stored, anchors };
 		}
 	});
 }
