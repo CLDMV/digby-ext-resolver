@@ -392,12 +392,13 @@ export function createAnchors({
 	}
 
 	/**
-	 * Is one of the offered keys withdrawn? "stored": it is known as revoked. "marked": it has the mark "revoked" in this set, which
-	 * anybody on the way can put there.
-	 * @param {object[]} offered DS records
-	 * @returns {"stored" | "marked" | null}
+	 * Is one of the offered keys withdrawn? "stored": it is known as revoked, from now on too when it has the mark "revoked" in this
+	 * set and signed the set itself. "marked": it only has the mark, which anybody on the way can put there.
+	 * @param {object} round `records` are the offered DS records
+	 * @returns {Promise<"stored" | "marked" | null>}
 	 */
-	function withdrawn(set, offered) {
+	async function withdrawn(round, set) {
+		const offered = round.records;
 		const revoked = (record) => follow.revoked(record);
 		const theirs = set.records.filter((record) => {
 			if (!keys.supports(record.data.algorithm)) return false;
@@ -405,6 +406,8 @@ export function createAnchors({
 			const unmarked = { ...record, data: { ...record.data, flags: record.data.flags & ~flag.revoke } };
 			return keys.match(".", offered, keys.load([unmarked])).length > 0;
 		});
+		await follow.revoke(round.call, set, theirs);
+		alive(round);
 		if (offered.some(revoked) || theirs.some(revoked)) return "stored";
 		return theirs.some((record) => (record.data.flags & flag.revoke) !== 0) ? "marked" : null;
 	}
@@ -413,7 +416,7 @@ export function createAnchors({
 	const FURTHER = ["unanswered", "absent", "unsigned", "clock"];
 
 	/**
-	 * One round for an offered key: `. DNSKEY` and `. SOA` under the offered records. Nothing of it is kept.
+	 * One round for an offered key: `. DNSKEY` and `. SOA` under the offered records. Nothing of it is kept but a key's own revocation.
 	 * @returns {Promise<{ made: { set: object, found: object, soa: object[], signed: Set<string> } } | { reason: string }>} `signed`:
 	 *   the digests of the offered keys whose own signature of the set is in date
 	 */
@@ -435,9 +438,9 @@ export function createAnchors({
 			const read = await keySet(round, message);
 			if (read === null) return null;
 			const { set, found } = read;
-			const gone = withdrawn(set, round.records);
+			const gone = await withdrawn(round, set);
 			if (gone === "stored") return { reason: "revoked" };
-			// Never taken from such a set. That it is withdrawn takes a second address, or that no other says anything else.
+			// Never taken from such a set. That it is withdrawn takes its own signature, a second address, or that no other says anything else.
 			if (gone === "marked") return ++marks >= 2 ? { reason: "revoked" } : null;
 			if (found === null) return note("absent");
 			if (found.signatures.length === 0) return note("unsigned");
@@ -490,7 +493,11 @@ export function createAnchors({
 		}
 		// A stop: nothing is stored.
 		alive(mine);
-		if (out.made === undefined) return refused(out.reason);
+		if (out.made === undefined) {
+			// The set may have had a revocation.
+			follow.keep();
+			return refused(out.reason);
+		}
 		const { set, found, soa, signed } = out.made;
 		let taken = null;
 		let reason = "full";

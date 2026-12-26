@@ -29,6 +29,8 @@ import { rootServer } from "../src/lib/hints.mjs";
 
 /** The key with the REVOKE bit. */
 const revoked = (signer) => ({ ...signer.key, data: { ...signer.key.data, flags: signer.key.data.flags | 0x80 } });
+/** Signs as the revoked key does: under the tag it has with the bit. */
+const itself = (signer) => ({ sign: (records, dates) => signer.sign(records, { ...dates, tag: keyTag(revoked(signer).data) }) });
 const hex = (ds) => Buffer.from(ds.data.digest).toString("hex");
 const state = (anchors) => {
 	const { state, reason } = anchors.status();
@@ -365,6 +367,39 @@ describe("K37c: a revoked key never comes back", () => {
 		expect(await marked(others)).toEqual(refused("absent"));
 	});
 
+	/** Once lost, the first address shows C with the mark, signed by C itself too. The others give the older set, which C signed. */
+	async function withdrawn() {
+		const made = await slept();
+		const { world, b, c } = made;
+		let first = null;
+		world.zone.answer = (query, { address, type: wanted }) => {
+			if (wanted !== type.DNSKEY) return undefined;
+			first ??= address;
+			return address === first ? world.keyReply(query, { keys: [revoked(c), b.key], by: [b, itself(c)] }) : undefined;
+		};
+		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
+		world.zone.answer = null;
+		// B signs from now on too: a set that only a revoked key signs isn't a stranger's.
+		serve(world, [b, c], [b, c]);
+		return made;
+	}
+
+	it("is revoked for good when it signed the mark itself, whatever other addresses still give", async () => {
+		const { world, memory, c } = await withdrawn();
+		expect(memory.value?.keys.find((each) => each.digest === hex(c.ds(2)))?.state).toBe("revoked");
+		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
+		await restart(world, memory);
+		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
+	});
+
+	it("is refused when what was stored of its revocation is damaged and Digby starts again", async () => {
+		const { world, memory, c } = await withdrawn();
+		memory.value = { ...memory.value, seen: "junk" };
+		await restart(world, memory);
+		expect([world.made.anchors.status().stored, state(world.made.anchors)[0]]).toEqual(["unreadable", "lost"]);
+		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
+	});
+
 	it("is refused when every key was revoked, and one that signs the set now ends that", async () => {
 		const world = createAnchorWorld();
 		const { a, c } = world.signers;
@@ -550,6 +585,21 @@ describe("K42 and what follow.mjs keeps of a key that was taken", () => {
 		expect([follow.unread(), follow.taken()?.by, follow.noted(), follow.taken()]).toEqual([false, "person", null, null]);
 	});
 
+	it("keeps the revocation of a key it doesn't hold only when that key is offered and there is room", async () => {
+		const held = (i) => ({ tag: i, algorithm: 13, digest: String(i).padStart(64, "0"), state: "valid", since: REAL, first: null });
+		const others = (count) => Array.from({ length: count }, (_, i) => held(i));
+		for (const [count, given, kept] of [
+			[0, false, false],
+			[0, true, true],
+			[15, true, false]
+		]) {
+			const { follow, c } = await follower(value(others(count)));
+			const record = revoked(c);
+			await follow.revoke({}, { records: [record], signatures: [itself(c).sign([record])] }, given ? [record] : []);
+			expect([follow.revoked(c.ds(2)), follow.status().keys.length], `${count} ${given}`).toEqual([kept, 1 + count + (kept ? 1 : 0)]);
+		}
+	});
+
 	it("says full when there is no room for one more", async () => {
 		const others = Array.from({ length: 15 }, (_, i) => ({ tag: i, algorithm: 13, digest: String(i).padStart(64, "0"), state: "valid", since: REAL, first: null }));
 		const { follow, c } = await follower(value(others));
@@ -583,6 +633,7 @@ describe("random sets and offers", () => {
 		const cases = new Set();
 		const broken = [];
 		let unsignedInSet = 0;
+		let revocations = 0;
 		for (let seed = 1; seed <= SEEDS; seed++) {
 			const random = createRandom({ seed });
 			const off = [0, 0, 40 * DAY, -40 * DAY][random.int(4)];
@@ -609,10 +660,13 @@ describe("random sets and offers", () => {
 			const signature = ["none", "wrong", "good", "good", "good"][random.int(5)];
 			const old = random.int(5) === 0;
 			const other = offered === b ? c : b;
+			// Drawn last. The key that has the mark signed it itself, or somebody else put it there.
+			const confirmed = marked && random.int(2) === 0;
 			const keys = [...(has ? [marked ? revoked(offered) : offered] : []), ...(random.int(2) === 0 ? [other] : []), stranger];
-			serve(world, keys, [stranger, ...(marked || signature === "none" ? [] : [signature === "wrong" ? spoiled(offered) : offered])]);
+			const theirs = confirmed ? [itself(offered)] : marked || signature === "none" ? [] : [signature === "wrong" ? spoiled(offered) : offered];
+			serve(world, keys, [stranger, ...theirs]);
 			if (old) world.zone.keyDates = ended(world);
-			cases.add([off, banned, has, marked, signature, old, offered === b, keys.length].join());
+			cases.add([off, banned, has, marked, confirmed, signature, old, offered === b, keys.length].join());
 			const signs = has && !marked && signature === "good";
 			const expected = banned || marked ? "revoked" : !has ? "absent" : !signs ? "unsigned" : old || off > 0 ? "clock" : null;
 			if (has && !marked && !signs && !banned) unsignedInSet++;
@@ -625,20 +679,25 @@ describe("random sets and offers", () => {
 			if (out.value.taken !== null) {
 				if (!signs || old || banned) broken.push(`seed ${seed}: taken`);
 				if (off > 0) broken.push(`seed ${seed}: taken with a clock ahead`);
+			} else if (confirmed && !banned && !old && off === 0) {
+				const stored = memory.value?.keys.find((each) => each.digest === hex(offered.ds(2)))?.state;
+				if (stored !== "revoked") broken.push(`seed ${seed}: its own revocation isn't kept`);
+				revocations++;
 			} else {
 				const after = [world.made.anchors.status().anchors, memory.value, world.made.time.status(), memory.writes.length];
 				if (JSON.stringify(after) !== JSON.stringify(before)) broken.push(`seed ${seed}: changed`);
 			}
 			world.stop();
 		}
-		return { reasons, cases, broken, unsignedInSet };
+		return { reasons, cases, broken, unsignedInSet, revocations };
 	}
 
 	it(`takes each key that signed the root's set and no other, says why, and changes nothing otherwise, over ${SEEDS} seeds`, async () => {
-		const { reasons, cases, broken, unsignedInSet } = await drive();
+		const { reasons, cases, broken, unsignedInSet, revocations } = await drive();
 		console.log(`different cases: ${cases.size}; reasons: ${[...reasons].map(([reason, n]) => `${reason} ${n}`).join(", ")}`);
 		expect(broken).toEqual([]);
 		expect(unsignedInSet, "offers that are in the set and didn't sign it").toBeGreaterThan(5);
+		expect(revocations, "offered keys that revoke themselves").toBeGreaterThan(0);
 		expect(cases.size).toBeGreaterThan(80);
 		expect(reasons.get("taken")).toBeGreaterThan(10);
 	}, 600_000);
