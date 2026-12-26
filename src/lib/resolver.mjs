@@ -136,6 +136,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	/** Who is told when the entries for single domains change, and the entries they were told of last. */
 	const followers = new Set();
 	let announced = new Map();
+	/** The names that had own keys when they were told of. */
+	let keyed = new Set();
+	/** Was checking off or permissive, and the followers not told everything since? */
+	let loose = false;
 
 	/** Why there is no set, the first that fits, or null: there can be one. */
 	function missing() {
@@ -194,12 +198,19 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	/**
 	 * Tells the followers the names of the entries that came, went or changed. After the calls under the old rule, `calls`, have ended,
 	 * so that nothing of theirs can still be kept.
+	 *
+	 * `all`: the names don't say enough, so nothing that was kept may be used. That is so after checking was off or permissive
+	 * (`again`), and when own keys came, changed or went: an answer for an alias elsewhere was checked with or without them.
 	 */
-	function announce(entries, calls) {
-		const names = [...new Set([...announced.keys(), ...entries.keys()])].filter((name) => announced.get(name) !== entries.get(name)).sort();
-		if (names.length === 0) return;
-		announced = entries;
-		const change = Object.freeze({ names: Object.freeze(names) });
+	function announce(entries, calls, again) {
+		const { each } = entries;
+		const names = [...new Set([...announced.keys(), ...each.keys()])].filter((name) => announced.get(name) !== each.get(name)).sort();
+		const keys = new Set(entries.listed.filter((entry) => entry.kind === "keys").map((entry) => entry.name));
+		const all = again || names.some((name) => keys.has(name) || keyed.has(name));
+		if (names.length === 0 && !all) return;
+		announced = each;
+		keyed = keys;
+		const change = Object.freeze({ names: Object.freeze(names), ...(all && { all: true }) });
 		const tell = async (fn) => {
 			try {
 				await apart(() => fn(change));
@@ -218,8 +229,13 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		outdated.forEach(end);
 		if (current?.ended) current = null;
 		// With checking off the entries say nothing about any answer.
-		const rules = entries === null || wanted.policy?.validation === "off" ? null : entries.text;
-		if (rules !== null) announce(entries.each, calls);
+		const level = wanted.policy?.validation;
+		const rules = entries === null || level === "off" ? null : entries.text;
+		if (level === "off" || level === "permissive") loose = true;
+		if (rules !== null) {
+			announce(entries, calls, loose && level === "on");
+			if (level === "on") loose = false;
+		}
 		const made = missing() === null ? madeOf(wanted, rules) : null;
 		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
@@ -369,7 +385,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		/** One round of the repair check, see repair.mjs: true, or it rejects. */
 		repaired: (entry) => on((graph) => graph.repaired(entry)),
 
-		/** `fn({ names })` at each change of the entries in force. @returns {() => void} ends it */
+		/** `fn({ names, all })` at each change of what is kept answers by, see `announce`. @returns {() => void} ends it */
 		follow(fn) {
 			followers.add(fn);
 			return () => followers.delete(fn);

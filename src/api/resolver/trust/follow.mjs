@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview `resolver.trust.follow(fn)`: the server is told which domains' entries came, went or changed, once the new rule is in
- * force. It gives back what ends it.
+ * force, and with `all: true` when nothing it has kept may be used any more. It gives back what ends it.
  */
 
 import { running } from "../../../lib/live.mjs";
