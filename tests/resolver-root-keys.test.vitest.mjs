@@ -97,7 +97,7 @@ describe("the states of the root's keys", () => {
 		const first = await start();
 		expect(ofA(first)).toBe("revoked");
 		first.stop();
-		expect(kept.value.keys.map((each) => each.state).sort()).toEqual(["revoked", "valid"]);
+		expect(kept.value?.keys.map((each) => each.state).sort()).toEqual(["revoked", "valid"]);
 
 		state.revoking = false;
 		expect(ofA(await start())).toBe("revoked");

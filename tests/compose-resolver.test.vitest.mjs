@@ -192,12 +192,14 @@ describe("K14d: the time servers", () => {
 	it("stay off after a restart where they were switched off", async () => {
 		const dir = scratchDir("resolver-time-");
 		try {
-			t = await compose({ storage: { dir } });
+			// The app names servers of its own, so an empty list is what the stored one said.
+			const app = { storage: { dir }, time: { servers: [...DEFAULTS] } };
+			t = await compose(app);
 			await t.actions.act("resolver.time.set", [{ servers: [] }], ADMIN);
 			await t.close();
-			t = await compose({ storage: { dir } });
-			await vi.waitFor(async () => expect((await t.status(ADMIN)).time).toEqual({ problem: null }));
-			expect(t.api.host.time.servers()).toEqual([]);
+			t = await compose(app);
+			await vi.waitFor(() => expect(t.api.host.time.servers()).toEqual([]));
+			expect((await t.status(ADMIN)).time).toEqual({ problem: null });
 		} finally {
 			await t?.close();
 			t = undefined;
