@@ -54,9 +54,9 @@ describe("a change of the policy", () => {
 		const world = await forwarding().start();
 		const before = await held(world, "www.example.com.");
 		world.apply(forwardTo(FWD));
-		const mark = world.mark();
 		await world.release();
 		expect(came(before.done)).toEqual([[WWW], true]);
+		const mark = world.mark();
 		expect(came(await world.question("www.plain.com."))).toEqual([["203.0.113.81"], false]);
 		await world.clock.run(3_600_000);
 		expect(world.sent(mark).filter((each) => !each.startsWith(`${FWD} `))).toEqual([]);

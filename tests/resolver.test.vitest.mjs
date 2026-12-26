@@ -163,6 +163,17 @@ describe("what connects the parts", () => {
 		expect([world.resolver.status().reason, world.sent(mark)]).toEqual(["forward", []]);
 	});
 
+	it("drops a zone's proofs when the checking finds that its keys have changed", async () => {
+		const world = await createWorld().start();
+		await world.question("nb.example.com.");
+		await world.clock.run(20_000);
+		world.roll("example.com.");
+		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
+		const mark = world.mark();
+		await world.question("nc.example.com.");
+		expect(world.sent(mark)).toContain("203.0.113.5 nc.example.com. A");
+	});
+
 	it("leaves the one a question came from out of it, when that one asks us back", async () => {
 		const back = (stand, world) => {
 			const through = (send) => (options) => {

@@ -84,7 +84,7 @@ export function createWorld({ texts = tree(), zones = [], tree: treeOptions = {}
 	const exchange = served.exchange;
 	/** Checks of signatures that wait, while `hold` is true. */
 	const held = [];
-	const world = { clock, exchange, held, hold: false };
+	const world = { clock, exchange, held, hold: false, roll: served.roll };
 	const run = (...args) => {
 		const done = args.pop();
 		const good = cryptoVerify(...args);
