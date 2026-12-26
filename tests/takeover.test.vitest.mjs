@@ -339,7 +339,8 @@ describe("K34, K35: a request that brings nothing", () => {
 		s.web.answer = () => new Promise(() => {});
 		await s.begin();
 		await s.run(18_000);
-		expect([s.status().takeover.running, s.web.calls[0].signal.aborted]).toEqual([true, false]);
+		// The rounds have gone on meanwhile, and none of them made a second request.
+		expect([s.status().takeover.running, s.web.calls[0].signal.aborted, s.web.calls.length]).toEqual([true, false, 1]);
 		await s.run(3_000);
 		expect([s.status().takeover.running, s.web.calls[0].signal.aborted, s.reason()]).toEqual([false, true, "unreachable"]);
 	});
