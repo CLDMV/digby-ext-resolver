@@ -42,7 +42,7 @@ import { createWhere } from "./where.mjs";
  * @param {object} options `exchange` rummage's upstream exchange; `clock` the machine's `{ now, wall, timers }`; `random`; `time`
  *   createTime's and `keys` createKeys's, both shared by every set; `policy` as policy.mjs gives it; `ranges` the setting's list;
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
- *   takes it; `tested` the results of forwarders' tests, shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
+ *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
  *   built-in root servers and crypto.verify in tests
  * @returns {Readonly<object>}
  */
@@ -58,6 +58,7 @@ export function createGraph({
 	listeners,
 	later,
 	tested,
+	follow,
 	ds,
 	hints,
 	run
@@ -126,6 +127,7 @@ export function createGraph({
 	walk = createWalk({ ask, cuts, ranges: limited, root, store, where });
 	const verify = createVerify({ clock: time, keys, run });
 	const anchors = createAnchors({
+		follow,
 		ask,
 		root,
 		keys,

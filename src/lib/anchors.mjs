@@ -84,11 +84,24 @@ function counts(message, wanted) {
 /**
  * @param {object} options `ask` is `createAsk`'s, `root` `createRoot`'s, `keys` and `verify` R7's (`verify` made with `time` as its
  *   clock), `time` `createTime`'s, `store` the resolver's memory, `ds` the built-in records unless a test passes its own, `memory`
- *   where the changes of the root's keys are kept (follow.mjs), `ipv6` the setting. `later(ms, fn)` returns a function that cancels it. `world()` gives the start of where.mjs when forwarders take every
+ *   where the changes of the root's keys are kept and `follow` the follower itself (follow.mjs), one for every set of the resolver, `ipv6` the setting. `later(ms, fn)` returns a function that cancels it. `world()` gives the start of where.mjs when forwarders take every
  *   name, null when Digby asks the root itself; left out it is always the root.
  */
-export function createAnchors({ ask, root, keys, verify, time, store, random, later, ds = builtIn(), memory, ipv6 = "auto", world }) {
-	const follow = createFollow({ keys, verify, time, memory, ds });
+export function createAnchors({
+	ask,
+	root,
+	keys,
+	verify,
+	time,
+	store,
+	random,
+	later,
+	ds = builtIn(),
+	memory,
+	follow = createFollow({ keys, verify, time, memory, ds }),
+	ipv6 = "auto",
+	world
+}) {
 	const waiting = createWaiting({ clock: time });
 	/** Aborted by `stop`: what runs hangs on it. `start` makes a new one. */
 	let life = new AbortController();

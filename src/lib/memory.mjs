@@ -1,7 +1,26 @@
 /**
  * @fileoverview What is stored beside the policy record, in the package's key and value store: when the root's newest signature began
- * (`clock`), the states of the root's keys (`anchors`, the shape of R11b) and the time servers (`servers`).
+ * (`clock`), the states of the root's keys (`anchors`, follow.mjs) and the time servers (`servers`).
  */
+
+import { limits } from "./limits.mjs";
+
+/**
+ * A read of the store that ends: it rejects when the read fails or takes too long. It gives null only where nothing is stored, since a
+ * value that is "not there" gets written over.
+ * @param {(...args: unknown[]) => Promise<unknown>} read
+ * @param {{ set: Function, clear: Function }} timers
+ */
+export function within(read, timers) {
+	return (...args) =>
+		new Promise((resolve, reject) => {
+			const id = timers.set(() => reject(new Error("the read took too long")), limits.memory.read);
+			Promise.resolve()
+				.then(() => read(...args))
+				.then((value) => resolve(value ?? null), reject)
+				.finally(() => timers.clear(id));
+		});
+}
 
 /** The time servers when none are stored (rummage's own defaults). */
 export const DEFAULT_SERVERS = Object.freeze({ servers: Object.freeze(["time.cloudflare.com", "time.google.com", "time.nist.gov"]), interval: "6h" });
@@ -16,7 +35,10 @@ const NONE = Object.freeze({ servers: Object.freeze([]), interval: "6h" });
  */
 export function createMemory({ get, write, uptime, boot }) {
 	const stored = (key) => ({ read: () => get(key), write: (value) => write(key, value) });
-	return Object.freeze({ clock: Object.freeze({ ...stored("clock"), uptime, boot }), anchors: Object.freeze(stored("anchors")) });
+	return Object.freeze({
+		clock: Object.freeze({ ...stored("clock"), uptime, boot }),
+		anchors: Object.freeze({ ...stored("anchors"), uptime, boot })
+	});
 }
 
 /** A stored value that says which servers: anything else is as unreadable as a failed read, since `[]` may stand there. */

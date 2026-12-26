@@ -12,7 +12,7 @@ const FULL = {
 	reason: null,
 	validation: "on",
 	root: { ready: true, intercepted: false, since: null, redirected: [4] },
-	anchors: { state: "known", reason: null, since: 5, anchors: [{ tag: 1, algorithm: 8, signed: true }] },
+	anchors: { state: "known", reason: null, since: 5, stored: null, full: false, anchors: [{ tag: 1, algorithm: 8, signed: true }] },
 	clock: { state: "right", root: 7 },
 	forward: { mode: "forward", servers: [{ address: PRIVATE }] },
 	ranges: { warning: null, refused: 0 },
@@ -25,7 +25,7 @@ const FULL = {
 	where: { rules: 0, unread: 0, hidden: ["hidden.example.com."] }
 };
 const BASIC = ["anchors", "clock", "intercepted", "mode", "ready", "reason", "redirected", "root"];
-const HEALTH = [...BASIC, "algorithms", "families", "fault", "forward", "memory", "ranges", "running", "time"].sort();
+const HEALTH = [...BASIC, "algorithms", "families", "fault", "forward", "keys", "memory", "ranges", "running", "time"].sort();
 const ADMIN = [...HEALTH, "bogus", "hidden"].sort();
 const beside = { problem: null, stale: false };
 const keys = (who) => Object.keys(view(FULL, beside, who)).sort();

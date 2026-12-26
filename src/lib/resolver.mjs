@@ -19,14 +19,18 @@
  * with. The old one finishes its calls. While anything is missing there is no set and nothing is sent.
  */
 
+import { builtIn } from "./anchors.mjs";
 import { CODES } from "./answer.mjs";
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { createFollow } from "./follow.mjs";
 import { createGraph } from "./graph.mjs";
 import { createKeys } from "./keys.mjs";
 import { limits } from "./limits.mjs";
+import { within } from "./memory.mjs";
 import { near } from "./ranges.mjs";
 import { createTime } from "./time.mjs";
+import { createVerify } from "./verify.mjs";
 import { unzoned } from "./where.mjs";
 
 /** How often a mistake of ours is written to the log at most, in milliseconds. */
@@ -55,24 +59,24 @@ function networksOf(interfaces) {
 
 /**
  * @param {object} options `exchange` rummage's upstream exchange, null while there is no way to send; `clock` the machine's
- *   `{ now, wall, timers }`; `random`; `memory` is `{ clock: { read, write, uptime, boot }, anchors: { read, write } }`; `later` as
+ *   `{ now, wall, timers }`; `random`; `memory` is `{ clock: { read, write, uptime, boot }, anchors: { read, write, uptime, boot } }`; `later` as
  *   anchors.mjs takes it; `warn(line)` the log; `apart(fn)` runs what starts something, so that it runs as nobody's request but the
  *   package's own. `ds`, `hints` and `run` are for tests, see graph.mjs
  * @returns {Readonly<object>}
  */
 export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, apart = (fn) => fn(), ds, hints, run }) {
-	const { read } = memory.clock ?? {};
-	/** `start` of the root's keys waits for this read: one that hangs counts as nothing stored. */
-	const bounded = () =>
-		new Promise((resolve, reject) => {
-			const id = clock.timers.set(() => resolve(null), limits.memory.read);
-			Promise.resolve()
-				.then(() => read())
-				.then(resolve, reject)
-				.finally(() => clock.timers.clear(id));
-		});
-	const time = createTime({ clock, memory: read === undefined ? memory.clock : { ...memory.clock, read: bounded } });
+	/** A stored value whose read ends: the clock's and the root keys' starts wait for it. */
+	const bounded = (part) => (part?.read === undefined ? part : { ...part, read: within(part.read, clock.timers) });
+	const time = createTime({ clock, memory: bounded(memory.clock) });
 	const keys = createKeys({ run });
+	/** One for all sets, with checks of its own: a set that was replaced must not write its older states over a revocation. */
+	const follow = createFollow({
+		keys,
+		verify: createVerify({ clock: time, keys, run }),
+		time,
+		memory: bounded(memory.anchors),
+		ds: ds ?? builtIn()
+	});
 	/** What the tests of forwarders found: a result counts for its ten minutes, whatever made a new set meanwhile. */
 	const tested = new Map();
 
@@ -149,6 +153,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			listeners,
 			later,
 			tested,
+			follow,
 			ds,
 			hints,
 			run

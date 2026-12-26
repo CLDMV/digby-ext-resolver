@@ -34,7 +34,7 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { setWire } from "../../lib/codec.mjs";
 import { createTurn } from "../../lib/turn.mjs";
 import { hold } from "../../lib/live.mjs";
-import { createMemory, createTimeServers } from "../../lib/memory.mjs";
+import { createMemory, createTimeServers, within } from "../../lib/memory.mjs";
 import { exchangeOf } from "../../lib/network.mjs";
 import { createResolver } from "../../lib/resolver.mjs";
 // Uncomment when you have tables to query:
@@ -141,8 +141,12 @@ function begin(context) {
 			})
 		);
 
+	const timers = {
+		set: (fn, ms) => setTimeout(fn, ms).unref(),
+		clear: (timer) => clearTimeout(timer)
+	};
 	// The time servers first: rummage asks them before it asks anything else.
-	const times = createTimeServers({ get, write, configure: host.time?.configure });
+	const times = createTimeServers({ get: within(get, timers), write, configure: host.time?.configure });
 	apart(() => times.start());
 
 	let booted;
@@ -152,10 +156,7 @@ function begin(context) {
 		clock: {
 			now: () => performance.now(),
 			wall: () => Date.now() / 1000,
-			timers: {
-				set: (fn, ms) => setTimeout(fn, ms).unref(),
-				clear: (timer) => clearTimeout(timer)
-			}
+			timers
 		},
 		random: { int: (max) => randomInt(max), bytes: (size) => randomBytes(size) },
 		memory: createMemory({ get, write, uptime: () => os.uptime(), boot }),
