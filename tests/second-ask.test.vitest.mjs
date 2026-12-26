@@ -4,6 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { answer, asked, createWorld as createAsking, serve, server, settle } from "./helpers/asking.mjs";
 import { wire } from "./helpers/codec.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { answered, basic, createWorld, kept, look, qname, types } from "./helpers/walking.mjs";
@@ -12,19 +13,22 @@ const KNOWN = "203.0.113.5";
 const OTHER = "203.0.113.40";
 const SLOW = ["203.0.113.31", "203.0.113.32", "203.0.113.33", "203.0.113.34"];
 const NAME = "www.example.net.";
+/** A name that example.net. is asked for in two steps: SHORT first. */
+const DEEP = "a.b.example.net.";
+const SHORT = "b.example.net.";
 const CODES = ["timeout", "unreachable", "address", "failed", "busy", "limit"];
 
 /**
  * example.net. has ns1 with glue, one server that is known, and `hosts` in slow.net. whose address has to be looked up. slow.net. says
- * `ns` is `found`, and nothing else. `lose` packets of the name to KNOWN are lost; `change` sees what else is sent.
+ * `ns` is `found`, and nothing else. `lose` packets of the name `lost` to KNOWN are lost; `change` sees what else is sent.
  */
-function setup({ hosts = ["ns"], lose = 0, two = false, silent = [], delay = {}, change, found = OTHER, seed = 1 } = {}) {
+function setup({ hosts = ["ns"], lose = 0, two = false, silent = [], delay = {}, change, found = OTHER, seed = 1, lost = NAME } = {}) {
 	const slow = SLOW.map((address, i) => `slow.net. NS n${i + 1}.slow.net.\nn${i + 1}.slow.net. A ${address}`).join("\n");
 	const names = hosts.map((host) => `example.net. NS ${host}.slow.net.`).join("\n");
 	const second = two ? "example.net. NS ns2.example.net.\nns2.example.net. A 203.0.113.6\n" : "";
 	const zones = {
 		...basic({ net: `${second}${names}\n${slow}` }),
-		"example.net.": { at: [KNOWN, "203.0.113.6", OTHER], zone: "www A 203.0.113.80" },
+		"example.net.": { at: [KNOWN, "203.0.113.6", OTHER], zone: "www A 203.0.113.80\na.b A 203.0.113.80" },
 		"slow.net.": { at: SLOW, zone: `ns A ${found}` }
 	};
 	let left = lose;
@@ -32,7 +36,7 @@ function setup({ hosts = ["ns"], lose = 0, two = false, silent = [], delay = {},
 		seed,
 		tree: {
 			change(message, sent) {
-				if (sent.address === KNOWN && sent.name === NAME && left > 0) {
+				if (sent.address === KNOWN && sent.name === lost && left > 0) {
 					left--;
 					return null;
 				}
@@ -176,6 +180,62 @@ describe("one lost packet", () => {
 	});
 });
 
+describe("a server that the lost packet marks as down", () => {
+	it("S16: gets no second question beside the lookup, and one that isn't down gets it", async () => {
+		/** How many questions for NAME have left while a lookup is waited for, after `before` other names stayed unanswered. */
+		async function during(before) {
+			const world = createAsking();
+			const to = server(KNOWN);
+			serve(world, to, () => null);
+			for (let i = 0; i < before; i++) {
+				await settle(world, world.ask.one(world.call(), { name: `n${i}.example.net.`, type: types.A, server: to, cut: "example.net." }));
+			}
+			const other = server(OTHER);
+			serve(world, other, answer);
+			let count = null;
+			const more = async ({ waits } = {}) => {
+				waits?.();
+				await new Promise((resolve) => world.clock.timers.set(resolve, 100));
+				count = asked(world).length - before;
+				return [other];
+			};
+			const out = await settle(world, world.ask.cut(world.call(), { name: NAME, type: types.A, list: [to], cut: "example.net.", more }));
+			expect(out.value?.server.address).toBe(OTHER);
+			return count;
+		}
+		expect([await during(1), await during(2)]).toEqual([2, 1]);
+	});
+});
+
+describe("one lost packet of a shortened name", () => {
+	const names = (world, address) => sent(world, address).map((call) => qname(call.data));
+
+	it("S13: asks the known server again beside a lookup that hangs, and goes on shortening there", async () => {
+		const world = setup({ lose: 1, lost: SHORT, silent: SLOW });
+		expect(answered(await look(world, DEEP))).toEqual(["203.0.113.80"]);
+		expect(names(world, KNOWN)).toEqual([SHORT, SHORT, DEEP]);
+		const [one, two] = sent(world, KNOWN);
+		expect(two.at - over(one)).toBeLessThan(50);
+		expect(world.clock.now() - two.at).toBeLessThan(700);
+		const cut = world.store.entries().find((entry) => entry.kind === "cut" && entry.value.zone === "example.net.");
+		expect(cut?.value.whole).toBe(false);
+	});
+
+	it("S14: asks for it twice at most, then for the whole name", async () => {
+		const world = setup({ hosts: ["none"], lose: 9, lost: SHORT });
+		expect(answered(await look(world, DEEP))).toEqual(["203.0.113.80"]);
+		expect(names(world, KNOWN)).toEqual([SHORT, SHORT, DEEP]);
+	});
+
+	it("S15: asks a server that the lookup found while the second question is still out", async () => {
+		const world = setup({ silent: [KNOWN] });
+		expect(answered(await look(world, DEEP))).toEqual(["203.0.113.80"]);
+		expect(names(world, KNOWN).slice(0, 2)).toEqual([SHORT, SHORT]);
+		expect(names(world, OTHER)).toEqual([SHORT, DEEP]);
+		expect(sent(world, OTHER)[0].at).toBeLessThan(over(sent(world, KNOWN)[1]));
+	});
+});
+
 describe("lost packets and lookups at random", () => {
 	it("S11: never asks a server twice at once, keeps the limits and answers one lost packet (200 seeds)", async () => {
 		const seen = {};
@@ -192,9 +252,10 @@ describe("lost packets and lookups at random", () => {
 			const two = pick([true, false, false]);
 			const found = pick([OTHER, OTHER, KNOWN]);
 			const isolated = pick([true, false]);
-			const world = setup({ hosts, lose, silent, delay, two, found, seed });
+			const deep = pick([true, false]);
+			const world = setup({ hosts, lose, silent, delay, two, found, seed, lost: deep ? SHORT : NAME });
 			const count = doubled(world);
-			const out = await look(world, NAME, { isolated });
+			const out = await look(world, deep ? DEEP : NAME, { isolated });
 			const label = `seed ${seed}`;
 			expect(out, label).not.toBeNull();
 			expect(count.twice, label).toBe(0);
@@ -202,13 +263,23 @@ describe("lost packets and lookups at random", () => {
 			expect(world.clock.pending(), label).toBe(0);
 			if (lose <= 1) expect(answered(out), label).toEqual(["203.0.113.80"]);
 			if (out.error !== undefined) expect(CODES, `${label}: ${out.error.stack}`).toContain(out.error.code);
-			cases.add(JSON.stringify([hosts, lose, silent, two, found, isolated, delay]));
+			cases.add(JSON.stringify([hosts, lose, silent, two, found, isolated, deep, delay]));
+			if (deep && lose === 1 && silent.includes(SLOW[0]) && hosts.length > 0) note("a shortened name lost beside a lookup that hangs");
 			if (found === KNOWN && hosts.includes("ns")) note("a lookup that names the known address");
 			note(out.error?.code ?? "answer");
 			note(`lost ${lose}`);
 			if (silent.includes(SLOW[0]) && hosts.length > 0) note("a lookup that hangs");
 		}
 		console.log(`second-ask random, seeds 1 to 200: ${JSON.stringify(seen)}; different cases: ${cases.size}`);
-		for (const what of ["answer", "timeout", "lost 1", "a lookup that hangs", "a lookup that names the known address"]) expect(seen[what] ?? 0, what).toBeGreaterThan(0);
+		for (const what of [
+			"answer",
+			"timeout",
+			"lost 1",
+			"a lookup that hangs",
+			"a lookup that names the known address",
+			"a shortened name lost beside a lookup that hangs"
+		]) {
+			expect(seen[what] ?? 0, what).toBeGreaterThan(0);
+		}
 	});
 });

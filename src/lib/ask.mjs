@@ -648,9 +648,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	/**
 	 * One question to the servers of one cut, until one gives a usable reply.
 	 *
-	 * With `short` (a shortened name) each server is asked once. `accept(reply, server, zone)` returning false makes a reply of no use; a
-	 * throw of it ends the question. `more` returns further servers, null when there are none, or false when there may be some
-	 * that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
+	 * With `short` (a shortened name) each server is asked once, but for the one asked again beside a lookup.
+	 * `accept(reply, server, zone)` returning false makes a reply of no use; a throw of it ends the question.
+	 * `more` returns further servers, null when there are none, or false when there may be some that it did not get: then the question shows nothing against the cut. It is called each time every server has had its one
 	 * try. `origin` is the cut's own: left out it is that of the list, and with an empty list it is needed. A
 	 * pause of the cut is read and noted only when every server's origin is that one.
 	 * With `again` this server's reply was of no use: it is left out while another usable one is there that isn't down, and else it is
@@ -738,6 +738,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		let beside = null;
 		let asking = null;
 		let seconded = false;
+		/** Those that got a shortened name and sent nothing: they have left the pool, and may still get that second question. */
+		const unheard = [];
 
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
@@ -766,8 +768,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
 			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
 			// A server that is asked briefly, before or after this, is asked once.
-			const single = short || out.next !== "timeout" || brief || servers.brief(server);
-			if (single && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
+			const missed = out.next === "timeout" && !brief && !servers.brief(server);
+			if (missed && short) unheard.push(server);
+			if ((short || !missed) && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
 
@@ -781,7 +784,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		/** A lookup is waited for: a server with one try and no reply gets its second one now. */
 		function waits() {
 			if (seconded || closed()) return;
-			const due = pool.filter((server) => tries.get(server) === 1 && !servers.down(server));
+			const waiting = short ? unheard : pool;
+			const due = waiting.filter((server) => tries.get(server) === 1 && !servers.down(server) && !over(server));
 			if (due.length === 0) return;
 			seconded = true;
 			asking = chosen(due);
