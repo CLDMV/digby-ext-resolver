@@ -34,7 +34,7 @@
  *   uppercase  silent to a question whose name has a capital letter
  *   noedns     FORMERR to a question with EDNS
  * `change(message, { address, name, type, transport })` sees every reply before it is encoded and may give another one, or null
- * for silence.
+ * for silence. `name` is the question's in small letters, since the resolver mixes them at random; the reply keeps them as they came.
  */
 
 import { wire } from "./codec.mjs";
@@ -263,7 +263,7 @@ export function createTree(texts, { clock = createClock(), lame = [], drop = [],
 		const out = { rcode: rcodes.NOERROR, aa: true, answers: [], authorities: [], additionals: [], proofs: [], wild: new Map() };
 		const withEdns = query.edns !== null;
 		const encoded = (message) => {
-			const changed = change === undefined ? message : change(message, { address, name, type, transport });
+			const changed = change === undefined ? message : change(message, { address, name: name.toLowerCase(), type, transport });
 			return changed === null ? null : wire.encode(changed);
 		};
 		const reply = (more = {}) =>
