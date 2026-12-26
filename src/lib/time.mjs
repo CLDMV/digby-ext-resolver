@@ -130,8 +130,14 @@ export function createTime({ clock, floor = FLOOR, memory = {} }) {
 		now: () => clock.now(),
 		timers: clock.timers,
 
-		/** Does `wall` stand still: the machine's clock is before the floor, and no signature of the root has started the line? */
-		floored: () => line() === null && clock.wall() < floor,
+		/** Where the time is: the steady clock and, both in seconds, the time without the floor. For `moved`. */
+		mark: () => ({ at: clock.now() / 1000, free: Math.max(clock.wall(), line() ?? -Infinity) }),
+
+		/**
+		 * How many seconds the time jumped between two marks: what the steady clock doesn't explain. That it stands still at the floor is
+		 * no jump, and neither is leaving the floor as time passes.
+		 */
+		moved: (from, to) => Math.max(floor, to.free) - Math.max(floor, from.free + (to.at - from.at)),
 
 		/** Whole seconds: the later of the machine's clock and the root line. */
 		wall: () => Math.max(Math.floor(clock.wall()), passed()),

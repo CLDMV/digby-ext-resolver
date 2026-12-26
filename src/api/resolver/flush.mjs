@@ -3,10 +3,11 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
+import { editor } from "../../lib/edit.mjs";
 import { running } from "../../lib/live.mjs";
 
 export async function flush() {
-	await self.host.permissions.require("digby.resolver.edit", "resolver.flush");
+	await editor(self.host, "resolver.flush");
 	const { resolver, apart } = running();
 	apart(() => resolver.flush());
 }

@@ -21,47 +21,51 @@ export function createTurn({ resolver, record, ranges, interfaces, now = () => p
 	let retryAt = Infinity;
 	let pause = RETRY.first;
 	let lookAt = -Infinity;
-	let failed = false;
+	/** What couldn't be read the last time: it is read again at `retryAt`. */
+	const failed = new Set();
 	let stopped = false;
 
 	/** The turn under way: the two jobs don't read beside each other. */
 	let turning = null;
 
-	/** The record, or the defaults where there is none. More than one can't be used. */
-	async function policy() {
-		let rows;
-		try {
-			rows = await record();
-		} catch {
-			// The last policy stays: the running set goes on, and before the first reading there is none, so names are unready.
-			failed = true;
+	const sources = {
+		/** The record, or the defaults where there is none. More than one can't be used. */
+		async policy() {
+			const rows = await record();
+			return rows.length > 1 ? null : (read(rows[0] ?? null).policy ?? null);
+		},
+		ranges: async () => ranges()
+	};
+
+	/**
+	 * Reads what is due from the store. Where that fails the last value stays: the running set goes on. Before the first reading there
+	 * is no policy, so names are unready, and no private ranges but the fixed ones.
+	 * @returns {Promise<boolean>} whether anything was read
+	 */
+	async function stored(again) {
+		const reading = Object.keys(sources).filter((what) => due.has(what) || (again && failed.has(what)));
+		for (const what of reading) {
+			due.delete(what);
+			try {
+				wanted[what] = await sources[what]();
+				failed.delete(what);
+			} catch {
+				failed.add(what);
+			}
+		}
+		if (failed.size === 0) {
+			retryAt = Infinity;
+			pause = RETRY.first;
+		} else if (reading.some((what) => failed.has(what))) {
 			retryAt = now() + pause;
 			pause = Math.min(pause * 2, RETRY.most);
-			return;
 		}
-		failed = false;
-		retryAt = Infinity;
-		pause = RETRY.first;
-		wanted.policy = rows.length > 1 ? null : (read(rows[0] ?? null).policy ?? null);
+		return reading.length > 0;
 	}
 
 	async function turn() {
 		const time = now();
-		let changed = false;
-		if (due.has("policy") || time >= retryAt) {
-			due.delete("policy");
-			await policy();
-			changed = true;
-		}
-		if (due.has("ranges")) {
-			due.delete("ranges");
-			try {
-				wanted.ranges = await ranges();
-			} catch {
-				wanted.ranges = undefined;
-			}
-			changed = true;
-		}
+		let changed = await stored(time >= retryAt);
 		if (due.has("interfaces") || time >= lookAt) {
 			due.delete("interfaces");
 			lookAt = time + limits.network.every;
@@ -82,8 +86,8 @@ export function createTurn({ resolver, record, ranges, interfaces, now = () => p
 		run: () => (turning ??= turn().finally(() => (turning = null))),
 		/** `policy`, `ranges` or `interfaces`: read it at the next turn. */
 		mark: (what) => due.add(what),
-		/** A read of the record failed since the last one that worked. */
-		stale: () => failed,
+		/** The record or the private ranges couldn't be read since their last change. */
+		stale: () => failed.size > 0,
 		/** Nothing is applied after this, also by a turn that is under way. */
 		stop() {
 			stopped = true;

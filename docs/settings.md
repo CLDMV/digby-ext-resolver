@@ -19,13 +19,13 @@ One record of the type `resolver-policy`. Where there is none, the defaults appl
 | `limit.total` | 100 to 1500 | 1500 |
 | `limit.memory` | 8 to 512 MiB, in bytes | 32 MiB |
 
-A field that isn't known is refused. A record that can't be used, or a second record, leaves the resolver unready (`policy`). When the record can't be read, the last policy stays in use and it is read again after 5 seconds, doubling to a minute.
+A field that isn't known is refused. A record that can't be used, or a second record, leaves the resolver unready (`policy`). When the record or the setting `privateRanges` can't be read, the last value stays in use and it is read again after 5 seconds, doubling to a minute; `status` gives the reason `store`.
 
 The list of forwarders is judged only in the mode `forward`. It has to pass `resolver.forward.test` when the list, the mode or the checking changes.
 
 ## Who may change what
 
-The permission `digby.resolver.edit` covers writing the record, `resolver.flush` and `resolver.forward.test`. Who may set the time servers, rummage decides.
+The permission `digby.resolver.edit` covers writing the record, `resolver.flush` and `resolver.forward.test`. A caller that may only read is refused all three, an administrator's read-only key too. Who may set the time servers, rummage decides.
 
 `resolver.resolve` and `resolver.listeners.*` are for the server extension. After the resolver starts again, the server has to pass its listeners again.
 
@@ -33,14 +33,18 @@ The permission `digby.resolver.edit` covers writing the record, `resolver.flush`
 
 `resolver.time.set({ servers, interval })` tells rummage and stores the list. An empty list switches the checks off. At the start the stored list is passed on, or the defaults (`time.cloudflare.com`, `time.google.com`, `time.nist.gov`, every 6 hours) where none is stored. Where the stored list can't be read, rummage is told nothing.
 
+`servers` has to be given. When the list can't be stored, the call fails and rummage gets back what it had: its list, and the interval if this extension had set it, otherwise the app's. Where another extension has changed the time servers since, the list comes back with the app's interval, since rummage doesn't say which one it had.
+
+`status().time.problem` says why the stored servers aren't in use: `missing` (rummage has no time service), `unreadable`, `refused` (the app gave no grant, or rummage took the stored list for wrong), `unsaved` (storing failed and rummage couldn't be put back).
+
 The app has to grant `time.configure` to this extension:
 
 ```js
 surfaces: { "@cldmv/rummage": { "time.configure": ["@cldmv/digby-ext-resolver"] } }
 ```
 
-When Digby's time moves by more than five minutes against the machine's steady clock, what was learnt is forgotten once. That happens when a root signature proves the machine's clock wrong, when the machine's clock is set, after a long sleep, or after months of drift.
+When Digby's time jumps by more than five minutes against the machine's steady clock, what was learnt is forgotten once. That happens when a root signature proves the machine's clock wrong, when the machine's clock is set, after a long sleep, or after months of drift. A machine whose clock is before the date of the built-in root file stands at that date until its clock or a root signature passes it: that is no jump.
 
 ## Status
 
-`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up.
+`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up.
