@@ -107,8 +107,8 @@ function unpack(value, here) {
 		!entries.includes(null) &&
 		new Set(entries.map((entry) => entry.digest)).size === entries.length;
 	const toCome = Number.isFinite(start) && behind(start, here.now);
-	// The boot and the uptime say something only together.
-	// Null is what a machine without a boot id or an uptime stores, and no fault.
+	// The boot and the uptime say something only together: one that can't be read, or be true, takes the other with it.
+	// Null is no fault: a machine without a boot id, or without an uptime, stores it.
 	const counts = orNull(boot, isName) && orNull(uptime, isSpan) && !(boot === here.boot && here.uptime !== null && uptime > here.uptime);
 	const taken = whole ? entries.filter((entry) => !toCome || entry.state !== "pending") : entries.filter((entry) => entry?.state === "revoked");
 	return {
