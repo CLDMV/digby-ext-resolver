@@ -250,6 +250,8 @@ describe("what is checked behind a forwarder", () => {
 		});
 		expect([site.anchors.status().state, dnssec(site)]).toEqual(["known", true]);
 		expect(came(await site.question("www.example.com."))).toEqual([["203.0.113.80"], true]);
+		// Nothing went to the root itself.
+		expect(site.exchange.calls.every((call) => call.to.address !== ROOT)).toBe(true);
 	});
 
 	it("F5b: both leave them out below the root: it fails closed, after one more question for the DS", async () => {

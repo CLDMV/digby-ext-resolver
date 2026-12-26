@@ -31,6 +31,7 @@ import { forwarder } from "./helpers/forwarding.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { createSigner } from "./helpers/sign.mjs";
 import { delegate, SIGN, type } from "./helpers/trusting.mjs";
+import { qname } from "./helpers/walking.mjs";
 import { createRig, question, settled } from "./helpers/watching.mjs";
 import { createSite, OURS } from "./helpers/zones.mjs";
 
@@ -139,6 +140,36 @@ function statusFor(anchors = { state: "known", reason: null }) {
 	return { rig, state: states[0], status, ask };
 }
 const fine = (address) => ({ address, port: 53, down: false, away: false, reason: null, since: null, back: false });
+
+describe("the rounds for the root's keys", () => {
+	it("are no client's use of a forwarder: a silent one is asked by them and never checked", async () => {
+		const rig = createRig({ forwarders: [{ address: GOOD }] });
+		forwarder(rig, GOOD).up = false;
+		const keys = createKeys({ run: direct });
+		const time = createTime({ clock: rig.clock });
+		const anchors = createAnchors({
+			ask: rig.ask,
+			root: { ready: async () => null },
+			keys,
+			verify: createVerify({ clock: time, keys, run: direct }),
+			time,
+			store: rig.store,
+			random: createRandom({ seed: 3 }),
+			later: (ms, fn) => {
+				const id = rig.clock.timers.set(fn, ms);
+				return () => rig.clock.timers.clear(id);
+			},
+			ipv6: "off",
+			world: () => rig.where.world({ lan: true })
+		});
+		anchors.start();
+		await rig.clock.run(600_000);
+		anchors.stop();
+		const sent = to(rig, GOOD).map((call) => qname(call.data));
+		// The checks ask names below com.; a test name of back.mjs is below invalid.
+		expect([sent.includes("."), sent.filter((name) => name.endsWith(".com."))]).toEqual([true, []]);
+	});
+});
 
 describe("what status says of the forwarders", () => {
 	it("takes what is known of the global forwarder, not of a route's server at the same address", () => {

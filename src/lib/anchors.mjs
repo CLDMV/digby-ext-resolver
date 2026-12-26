@@ -318,7 +318,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	async function ran(mine, whole) {
 		if (keys.sift(ds).length === 0) return { reason: "algorithm" };
 		const list = await whom(mine.signal);
-		const call = ask.begin({ lan: true, checking: true, ipv6, signal: mine.signal, deadline: time.now() + ROUND });
+		// Upkeep: a round is no client's use of a forwarder.
+		const call = ask.begin({ lan: true, checking: true, upkeep: true, ipv6, signal: mine.signal, deadline: time.now() + ROUND });
 		current = call;
 		try {
 			const round = { call, order: list(call), at: 0, signal: mine.signal };

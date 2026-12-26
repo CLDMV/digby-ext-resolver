@@ -222,7 +222,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 		 * @returns {number | null} what `silent` needs to know whether anything came since
 		 */
 		asked(call, server) {
-			if (!watches(call, server) || call.ours) return null;
+			if (!watches(call, server) || call.ours || call.upkeep) return null;
 			const entry = watched.add(call, server);
 			const now = clock.now();
 			Object.assign(entry, { used: now, lan: call.lan, ipv6: call.ipv6 });
@@ -263,7 +263,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 		 * to it with the wait of a check. Nobody waits for that.
 		 */
 		passed(call, server, question) {
-			if (!watches(call, server) || call.ours) return;
+			if (!watches(call, server) || call.ours || call.upkeep) return;
 			const entry = watched.find(server);
 			if (entry === undefined) return;
 			const now = clock.now();

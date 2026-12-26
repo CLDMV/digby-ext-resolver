@@ -820,9 +820,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	return Object.freeze({
 		/**
 		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `unchecked`: the client set CD; `timeout` is the setting;
-		 *   `through` only true for the root's own question `. NS`.
+		 *   `through` only true for the root's own question `. NS`; `upkeep`: Digby's own round, not a client's use of a server.
 		 */
-		begin({ lan, isolated, checking, unchecked, deadline, signal, timeout, ipv6 = "auto", through, ours, wait } = {}) {
+		begin({ lan, isolated, checking, unchecked, deadline, signal, timeout, ipv6 = "auto", through, ours, upkeep, wait } = {}) {
 			const alone = Boolean(isolated);
 			return {
 				lan: lan === true,
@@ -844,6 +844,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 				trials: new Map(),
 				// A check or a test name of ours, and the wait it has in place of the server's.
 				...(ours === true && { ours: true }),
+				...(upkeep === true && { upkeep: true }),
 				...(wait !== undefined && { wait })
 			};
 		},
