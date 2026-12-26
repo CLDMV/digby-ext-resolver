@@ -249,6 +249,17 @@ describe("what is checked behind a forwarder", () => {
 			forwarders: [{ address: FWD }, { address: SECOND }]
 		});
 		expect([site.anchors.status().state, dnssec(site)]).toEqual(["known", true]);
+		expect(came(await site.question("www.example.com."))).toEqual([["203.0.113.80"], true]);
+	});
+
+	it("F5b: both leave them out below the root: it fails closed, after one more question for the DS", async () => {
+		// The root's keys come through, so that there is something to check against.
+		const change = (message, about) =>
+			about.name === "." ? message : { ...message, answers: unsigned(message.answers), authorities: unsigned(message.authorities) };
+		const forwarders = [{ address: FWD }, { address: SECOND }];
+		const site = await createOwned({ zones: [], tree: behind(signedTree(), FWD, SECOND), servers: { change }, forwarders });
+		expect(came(await site.question("www.example.com."))[0]).toBe("bogus");
+		expect(site.all(0).filter((each) => each.endsWith(" com. DS"))).toEqual([`${FWD} com. DS`, `${SECOND} com. DS`]);
 	});
 
 	it("K1f: the root's keys come from the forwarders, over UDP where TCP brings nothing", async () => {
@@ -268,6 +279,26 @@ describe("what is checked behind a forwarder", () => {
 		const change = (message, about) =>
 			about.address === STUB && about.type === type.A ? { ...message, answers: unsigned(message.answers) } : message;
 		const site = await createOwned({ zones, tree: signedTree({ parent: "ds" }), servers: { change } });
+		expect(came(await site.question(WWW))).toEqual(expected);
+	});
+
+	it.each([
+		["signed: it is refused", "ds", ["bogus", "missing"]],
+		["not signed: it is taken", "nods", [["10.0.66.6"], false]]
+	])("a DNAME above a forward zone that is %s", async (_, parent, expected) => {
+		const zones = [{ name: ZONE, kind: "forward", to: [STUB], above: "public" }];
+		const dname = { name: "example.com.", type: type.DNAME, class: 1, ttl: 300, data: { target: "example.org." } };
+		const target = "www.lan.example.org.";
+		const answers = [
+			dname,
+			{ name: WWW, type: type.CNAME, class: 1, ttl: 300, data: { target } },
+			{ name: target, type: type.A, class: 1, ttl: 300, data: { address: "10.0.66.6" } }
+		];
+		const change = (message, about) =>
+			about.address === STUB && about.name.toLowerCase() === WWW && about.type === type.A
+				? { ...message, rcode: 0, answers, authorities: [] }
+				: message;
+		const site = await createOwned({ zones, tree: signedTree({ parent }), servers: { change } });
 		expect(came(await site.question(WWW))).toEqual(expected);
 	});
 

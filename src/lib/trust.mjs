@@ -35,7 +35,7 @@ import { signed } from "./life.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { sets } from "./sets.mjs";
-import { doubled } from "./servers.mjs";
+import { doubled, isGlobal } from "./servers.mjs";
 import { usable } from "./store.mjs";
 
 /** The most that one call may use of each thing that is counted. */
@@ -467,14 +467,17 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		// We were sent to a zone, or a signature named one, that its parent says isn't there.
 		if (said.v !== "ds") return verdict !== null ? unsigned(verdict) : bogus(name, "denial", "absent", { rest: said.mem });
 
-		const found = await dnskey(work, how, name);
+		const came = await dnskey(work, how, name);
 		live(work);
+		const filed = (reply) => work.filing.set(name, { origin: reply.origin, above: said.origin, said: reply.said, under: reply.entry });
+		filed(came);
+		const judgeKeys = (reply) => keysOf(work, how, name, reply, said.records);
+		const { out, found } = await twice(work, how, name, types().DNSKEY, came, judgeKeys, (each) => each.failed !== undefined);
+		filed(found);
 		const [first] = found.cuts ?? [];
 		const old = before(work, first?.entry) && same(first.zone, name);
 		const mem = said.mem || old;
 		const origin = origins.below(found.origin, said.origin) ? found.origin : "none";
-		work.filing.set(name, { origin: found.origin, above: said.origin, said: found.said, under: found.entry });
-		const out = await keysOf(work, how, name, found, said.records);
 		if (out.failed !== undefined) return ofZone(name, out.failed, mem);
 
 		const ttl = Math.min(out.ttl, said.ttl);
@@ -504,17 +507,36 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		return asked;
 	}
 
-	async function ask(work, how, name, type) {
+	async function ask(work, how, name, type, again) {
 		live(work);
 		const at = way(how, name);
 		const side = type === types().DS ? at.ds : at.own;
-		const found = await walk.find(work.call, { name, type, ...side.ask });
+		const found = await walk.find(work.call, { name, type, ...side.ask, again });
 		live(work);
 		if (at.how.outer) work.rests.push(...found.said);
 		absorb(work, at.how, found);
 		const start = startOf(work, at.how, found);
 		if (start !== null) work.starts.add({ id: idOf(name, at.how), ...start });
 		return found;
+	}
+
+	/**
+	 * What `judgeOf` makes of the reply to a DS or DNSKEY question. A forwarder for every name whose reply doesn't hold may be one that
+	 * leaves the signatures out: the next one is asked, once, and what it says counts if that holds. Else the first verdict stands.
+	 * @returns {Promise<{ out: object, found: object }>} the verdict and the reply it is about
+	 */
+	async function twice(work, how, name, type, found, judgeOf, failed) {
+		const first = await judgeOf(found);
+		if (!failed(first) || !isGlobal(found.server)) return { out: first, found };
+		try {
+			const next = await ask(work, how, name, type, { server: found.server });
+			const out = await judgeOf(next);
+			if (!failed(out)) return { out, found: next };
+		} catch (error) {
+			if (error.aborted) throw error;
+		}
+		live(work);
+		return { out: first, found };
 	}
 
 	/** The cuts a reply's walk stood at. The first one may come from the memory, the others are referrals of this call. */
@@ -619,20 +641,21 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 			return null;
 		});
 		if (up?.state === "insecure") return settled({ v: "insecure", ttl: leftOf(up.until), origin: up.origin, mem: false });
-		const found = await ask(work, how, name, types().DS);
-		const { answers, authorities } = found.reply.message;
-		const out = await judge(work, how, name, {
-			answers,
-			authorities,
-			// Always above the name: a walk for DS starts above it, and a referral to the name itself counts as lame (ask.mjs).
-			limit: found.zone,
-			origin: found.origin,
-			said: found.said,
-			under: found.entry,
-			most: limits.keep.most,
-			referral: found.reply.kind === "referral",
-			raw: false
-		});
+		const judgeDs = (got) =>
+			judge(work, how, name, {
+				answers: got.reply.message.answers,
+				authorities: got.reply.message.authorities,
+				// Always above the name: a walk for DS starts above it, and a referral to the name itself counts as lame (ask.mjs).
+				limit: got.zone,
+				origin: got.origin,
+				said: got.said,
+				under: got.entry,
+				most: limits.keep.most,
+				referral: got.reply.kind === "referral",
+				raw: false
+			});
+		const came = await ask(work, how, name, types().DS);
+		const { out, found } = await twice(work, how, name, types().DS, came, judgeDs, (each) => each.v === "bogus");
 		return settled(out, found.said);
 	}
 
@@ -881,6 +904,12 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		resting(read(work, how, "bad", how.start.zone)) ||
 		routeDs(work, how)?.value.state === "secure";
 
+	/** The name a record set speaks about. A DNAME above the zone of a zone's forwarder rewrites names of the zone: it speaks about it. */
+	function spokenOf(how, { name, type }) {
+		const zone = how.start?.from?.kind === "forward" ? how.start.zone : null;
+		return zone !== null && type === types().DNAME && !same(name, zone) && within(zone, name) ? zone : name;
+	}
+
 	/**
 	 * Is a reply to be checked, and how? null: it is taken as unsigned, and nothing is asked. For a private zone only a reply it
 	 * signed is, unless we know that it signs: then every one is, `quiet` where that may not ask outside.
@@ -959,10 +988,11 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		 */
 		async set(work, rrset, { found, how = {} }) {
 			live(work);
-			const to = judged(work, how, found, rrset.name);
+			const name = spokenOf(how, rrset);
+			const to = judged(work, how, found, name);
 			if (to === null) return { ...off, zone: found.zone, ttl: rrset.ttl, signature: null, labels: null, wildcard: false };
 			absorb(work, to, found);
-			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, to, rrset, found.zone, { origin: found.origin });
+			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, to, { ...rrset, name }, found.zone, { origin: found.origin });
 			return { state, reason, zone, ttl, signature, labels, wildcard, final };
 		},
 

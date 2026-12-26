@@ -21,9 +21,9 @@ A zone set to check with the public parent (`above: "public"`) needs that parent
 
 ## Checking
 
-With checking on, Digby checks what a forwarder says as it checks what it would have fetched itself, and takes the root's keys from the global forwarders. A forwarder that leaves the signatures out can't be used with checking on: no name would pass. Status says so.
+With checking on, Digby checks what a forwarder says as it checks what it would have fetched itself, and takes the root's keys from the global forwarders. A forwarder that leaves the signatures out can't be used by itself with checking on: no name would pass, and status says so. With a second one that keeps them, what is missing is asked of that one.
 
-What a zone's forwarder says about names outside its zone isn't checked. A client inside gets it as the forwarder gave it, without the mark that says it was checked. A client outside gets those names looked up the ordinary way.
+What a zone's forwarder says about names outside its zone isn't checked, except for a DNAME above the zone, which would rewrite the zone's own names. A client inside gets it as the forwarder gave it, without the mark that says it was checked. A client outside gets those names looked up the ordinary way.
 
 Of what a global forwarder says only what has been proven is remembered, not the addresses of name servers.
 
