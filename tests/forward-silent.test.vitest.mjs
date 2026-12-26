@@ -36,14 +36,21 @@ const listOf = (rig) => rig.where.world({ name: "x.", address: () => null, lan: 
 const start = (rig, label, type) => question(rig, listOf(rig), name(label), type === undefined ? {} : { type });
 const ask = (rig, label, type) => settled(rig, start(rig, label, type));
 const is = (rig, at = 0) => ({ down: rig.servers.down(listOf(rig)[at]) });
-/** One question: what came of it, how long it took, who answered and the waits of its exchanges. */
+/**
+ * One question: what came of it, how long it took, who answered and the waits of its exchanges. A server that is down is also sent a
+ * copy of a client's question, once a minute, with the full wait: that is the 1500 before a 200.
+ */
 async function went(rig, label) {
 	const from = rig.exchange.calls.length;
 	const out = await ask(rig, label);
 	const waits = clientsOf(rig, from)
 		.filter((call) => qname(call.data) === name(label))
 		.map((call) => call.timeout);
-	return { code: out.error?.code, took: out.took, by: out.value?.server.address, waits };
+	// Who was sent it, and with which wait.
+	const asked = clientsOf(rig, from)
+		.filter((call) => qname(call.data) === name(label))
+		.map((call) => `${call.to.address} ${call.timeout}`);
+	return { asked, code: out.error?.code, took: out.took, by: out.value?.server.address, waits };
 }
 /** The names one after the other, three seconds apart, and what is said of the first forwarder after each. */
 async function each(rig, labels) {
@@ -73,7 +80,8 @@ describe("a forwarder that drops made-up names and dies", () => {
 		const { rig, state } = await known();
 		state.up = false;
 		expect(await each(rig, FIVE)).toEqual([false, false, false, false, true]);
-		expect(await went(rig, "f")).toEqual({ code: "timeout", took: 200, by: undefined, waits: [200] });
+		const out = await went(rig, "f");
+		expect([out.code, out.took, out.waits]).toEqual(["timeout", 200, [1500, 200]]);
 	});
 
 	it("is not down from names within one second, however many, and is with one ten seconds later", async () => {
@@ -135,7 +143,7 @@ describe("a forwarder that drops made-up names and dies", () => {
 		await each(rig, FIVE);
 		state.up = true;
 		const out = await went(rig, "f");
-		expect([out.code, out.waits, is(rig)]).toEqual([undefined, [200], UP]);
+		expect([out.code, out.waits, is(rig)]).toEqual([undefined, [1500, 200], UP]);
 	});
 
 	it("says since when, and that it is silent", async () => {
@@ -192,7 +200,9 @@ describe("forwarders that are not judged by their names", () => {
 		await rig.clock.run(10_000);
 		const labels = [..."abcdefgh"];
 		for (const label of labels) state.dead.add(name(label));
-		expect(await each(rig, labels)).toEqual(Array(8).fill(false));
+		const seen = await each(rig, labels);
+		// Nothing is held of its names at all.
+		expect([seen, rig.servers.watched.find(listOf(rig)[0]).quiet ?? null]).toEqual([Array(8).fill(false), null]);
 	});
 });
 
@@ -201,7 +211,9 @@ describe("two that drop made-up names", () => {
 		const { rig, state } = await known(A, B);
 		state.up = false;
 		await each(rig, FIVE);
-		expect(await went(rig, "f")).toEqual({ code: undefined, took: 0, by: B, waits: [1500] });
+		const out = await went(rig, "f");
+		// The first of the two is the copy.
+		expect([out.code, out.took, out.by, out.asked]).toEqual([undefined, 0, B, [`${A} 1500`, `${B} 1500`]]);
 	});
 
 	it("the line is gone: both are down, each asked once and briefly, and one reply brings one back", async () => {
@@ -213,7 +225,7 @@ describe("two that drop made-up names", () => {
 		for (const state of states) state.up = false;
 		await each(rig, FIVE);
 		const gone = await went(rig, "f");
-		expect([is(rig, 0), is(rig, 1), gone.code, gone.waits]).toEqual([DOWN, DOWN, "timeout", [200, 200]]);
+		expect([is(rig, 0), is(rig, 1), gone.code, gone.waits]).toEqual([DOWN, DOWN, "timeout", [1500, 200, 200]]);
 		states[1].up = true;
 		const back = await went(rig, "g");
 		expect([back.by, is(rig, 0), is(rig, 1)]).toEqual([B, DOWN, UP]);
