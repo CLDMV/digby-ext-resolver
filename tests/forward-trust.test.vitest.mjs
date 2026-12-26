@@ -171,7 +171,7 @@ describe("how far a forwarder's reply is believed", () => {
 		const site = createSite({ forwarders: { mode: "forward", to: [{ address: FWD }] } });
 		forwarder(site, FWD, { records: { "empty.example.net.": [] } });
 		const out = await site.question("empty.example.net.");
-		expect([out.error, out.value.rcode, out.value.answers, out.value.authorities]).toEqual([undefined, 0, [], []]);
+		expect([out.error?.code, out.value?.rcode, out.value?.answers, out.value?.authorities]).toEqual([undefined, 0, [], []]);
 	});
 
 	it.each([

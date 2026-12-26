@@ -183,7 +183,7 @@ async function checked(seed, seen, fault) {
 const none = () => Object.fromEntries(SIGNED.map((kind) => [kind, 0]));
 
 describe("checking behind forwarders at random", () => {
-	it(`holds over ${SEEDS} seeds`, async () => {
+	it(`holds over ${SEEDS} seeds with checking`, async () => {
 		const seen = none();
 		const wrong = [];
 		for (let seed = 1; seed <= SEEDS; seed++) wrong.push(...(await checked(seed, seen)));
