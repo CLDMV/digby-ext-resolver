@@ -92,9 +92,10 @@ function quiet(value) {
 /**
  * @param {{ ranges: object, question: (call: object) => Function | undefined }} options `ranges` from ranges.mjs. `question` gives
  *   the guarded `address` of a call: `walk.question`. `asks(server, address)` says whether a query from that address comes from that
- *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root
+ *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root.
+ *   `kept(name)`: does this name stay in the house, and go to no server without a route (`homes.holds`)? Without it none does
  */
-export function createWhere({ ranges, question, asks = () => false, forward }) {
+export function createWhere({ ranges, question, asks = () => false, forward, kept = () => false }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
 	let mine = null;
 	/** How often each rule said no, what couldn't be read, and the names `hidden` stopped. */
@@ -105,6 +106,8 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 	const memos = new WeakMap();
 	/** For the `address` of one call: the address its question came from. */
 	const askers = new WeakMap();
+	/** For the `address` of one call: the zones of the routes it has begun a walk at, each with the `above` of its start. */
+	const begun = new WeakMap();
 	/** The checks and test names of our own. */
 	const ourCalls = new WeakSet();
 	/** The entries of `own` that `add` made, the oldest first: a stranger can cause them, so there are only so many. */
@@ -317,7 +320,25 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 			});
 		// May the public parent be asked about this zone's DS (trust.mjs)? Never for a delegation: its parent is ours.
 		const above = route.kind !== "delegation" && ["public", "signed"].includes(route.above) ? route.above : "none";
-		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes, above };
+		const zone = fold(route.zone);
+		if (typeof address === "function") {
+			const zones = begun.get(address) ?? new Map();
+			begun.set(address, zones);
+			// A route that `address` gave carries no `above`, and takes nothing from what the call's own route says.
+			if (above !== "none" || !zones.has(zone)) zones.set(zone, above);
+		}
+		return { zone, list, names, origin, from: route, takes: lan === true ? null : takes, above };
+	}
+
+	/**
+	 * Is this name on the way of a route that the call has begun at? One in the route's zone is: `start` sends every such name over the
+	 * route, so whoever is asked was named on that way. Where the public parent may be asked for the zone's DS, so are the names above
+	 * the zone: checking needs their keys, and the zone's own name, which goes out then, holds them all. This goes by the walk and
+	 * not by the server: who named a server says nothing about the walk it is asked in.
+	 */
+	function onRoute(name, address) {
+		const { within } = wire().domain;
+		return [...(begun.get(address) ?? [])].some(([zone, above]) => within(name, zone) || (above !== "none" && within(zone, name)));
 	}
 
 	/**
@@ -349,6 +370,12 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		return { zone: ".", list, names: [], origin: "public", from: null, takes: null };
 	}
 
+	/** A walk that would begin without a route: not for a name that stays in the house (`kept`), before anything is asked. */
+	function unrouted(name, apart) {
+		if (kept(name)) throw rejection("address", `${name} may not be asked`);
+		return { start: null, apart };
+	}
+
 	/**
 	 * Where the walk for one name of a chain begins.
 	 * @param {string} name
@@ -369,7 +396,7 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		if (hidden(name, options)) throw rejection("address", `${name} may not be asked`);
 		const routed = route !== null && route !== undefined;
 		const first = from === undefined;
-		if (first && !routed) return { start: null, apart: false };
+		if (first && !routed) return unrouted(name, false);
 		if (routed && wire().domain.within(name, route.zone)) return { start: begin(name, route, options), apart: false };
 		if (first) throw rejection("failed", `${name} is not below its route`);
 		let given;
@@ -378,7 +405,7 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		} catch {
 			given = undefined;
 		}
-		if (given === null) return { start: null, apart: routed };
+		if (given === null) return unrouted(name, routed);
 		// What is ours and visible has ended at `stop`.
 		count("target", isolated);
 		throw rejection("address", `${name} may not be asked`);
@@ -409,6 +436,8 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");
 			return true;
 		}
+		// A name of the house goes to no server without a route: this catches what `start` never sees.
+		if (!ours && kept(asked.name) && !onRoute(asked.name, address)) return "may";
 		const why = ranges.refused(unzoned(server.address), { lan: call.lan });
 		if (why === "never") return no("never");
 		// `learnt` is the origin of a server that a walk apart hands on as `none`.

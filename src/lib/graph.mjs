@@ -46,7 +46,8 @@ import { createWhere } from "./where.mjs";
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
  *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
  *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
- *   that was answered the late way (rescue.mjs); without `listed` there is no late way
+ *   that was answered the late way (rescue.mjs); without `listed` there is no late way. `homes` (homes.mjs) is told
+ *   what forwarders say; with `held` its names go to no server without a route
  * @returns {Readonly<object>}
  */
 export function createGraph({
@@ -67,7 +68,9 @@ export function createGraph({
 	run,
 	exceptions,
 	listed,
-	note
+	note,
+	homes,
+	held
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -100,6 +103,7 @@ export function createGraph({
 	const where = createWhere({
 		ranges: limited,
 		forward,
+		...(held === true && homes !== undefined && { kept: homes.holds }),
 		question: (call) => walk.question(call),
 		asks: (server, address) => back.asks(server, address)
 	});
@@ -109,6 +113,7 @@ export function createGraph({
 		random,
 		servers,
 		may: where.may,
+		...(forwarding && homes !== undefined && { told: homes.told }),
 		// The root's hooks look for a network that answers in its place, and ask it again. With forwarders nothing is asked of it.
 		...(!forwarding && {
 			notice: (info, call) => root.notice(info, call),
