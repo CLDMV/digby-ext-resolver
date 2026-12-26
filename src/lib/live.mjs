@@ -7,10 +7,18 @@ import { rejection } from "./ask.mjs";
 
 let held = null;
 
+/** What `listeners.own` hands over while nothing runs: then no packet out there is one of ours. */
+const nobody = () => false;
+let arrived = nobody;
+
 /** `{ resolver, apart, times, stale, mark, remove }`, or null: `apart` runs a function as the package's own work, `mark` asks the job to look. */
 export function hold(next) {
 	held = next;
+	arrived = next === null ? nobody : (bytes, from) => next.resolver.own(bytes, from);
 }
+
+/** Is a query that arrives one of ours? Another function each time something is held, so whoever has one sees that it started anew. */
+export const own = () => arrived;
 
 /** What `activate` holds, or null. */
 export const peek = () => held;

@@ -53,7 +53,7 @@ An entry holds for the check Digby makes. A client that checks for itself still 
 
 **The test of own keys** (`resolver.trust.test`, for the server) asks whether a zone holds with a given set of key lines, before they are saved. It keeps nothing and answers `key`, `signature`, `expired`, `early` or `missing`, or `silent` when nobody answered or nobody may be asked.
 
-**Following** (`resolver.trust.follow`, for the server): once a change of the entries is in force and the calls under the old rule have ended, the follower is given the names of the entries that came, went or changed.
+**Following** (`resolver.trust.follow`, for the server): once a change of the entries is in force and the calls under the old rule have ended, the follower is given the names of the entries that came, went or changed. Those calls are ended by the change itself, so this waits for no server.
 
 No proof of absence is kept or used for a name with an entry. When an entry is added, changed, taken away or runs out, what was learnt is forgotten and calls that were under way are ended (`unready`).
 
