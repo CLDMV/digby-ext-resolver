@@ -94,7 +94,7 @@ function quiet(value) {
  *   the guarded `address` of a call: `walk.question`. `asks(server, address)` says whether a query from that address comes from that
  *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root
  */
-export function createWhere({ ranges, question, asks = () => false, forward }) {
+export function createWhere({ ranges, question, asks = () => false, forward, kept = () => false }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
 	let mine = null;
 	/** How often each rule said no, what couldn't be read, and the names `hidden` stopped. */
@@ -349,6 +349,12 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		return { zone: ".", list, names: [], origin: "public", from: null, takes: null };
 	}
 
+	/** A walk that would begin without a route: not for a name that stays in the house (`kept`), before anything is asked. */
+	function unrouted(name, apart) {
+		if (kept(name)) throw rejection("address", `${name} may not be asked`);
+		return { start: null, apart };
+	}
+
 	/**
 	 * Where the walk for one name of a chain begins.
 	 * @param {string} name
@@ -369,7 +375,7 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		if (hidden(name, options)) throw rejection("address", `${name} may not be asked`);
 		const routed = route !== null && route !== undefined;
 		const first = from === undefined;
-		if (first && !routed) return { start: null, apart: false };
+		if (first && !routed) return unrouted(name, false);
 		if (routed && wire().domain.within(name, route.zone)) return { start: begin(name, route, options), apart: false };
 		if (first) throw rejection("failed", `${name} is not below its route`);
 		let given;
@@ -378,7 +384,7 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		} catch {
 			given = undefined;
 		}
-		if (given === null) return { start: null, apart: routed };
+		if (given === null) return unrouted(name, routed);
 		// What is ours and visible has ended at `stop`.
 		count("target", isolated);
 		throw rejection("address", `${name} may not be asked`);
@@ -409,6 +415,8 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");
 			return true;
 		}
+		// A name of the house goes to no server without a route: this catches what `start` never sees.
+		if (!ours && kept(asked.name)) return "may";
 		const why = ranges.refused(unzoned(server.address), { lan: call.lan });
 		if (why === "never") return no("never");
 		// `learnt` is the origin of a server that a walk apart hands on as `none`.

@@ -162,6 +162,9 @@ export const limits = freeze({
 	trust: { longest: 604_800, lines: 8, list: 64 },
 	// A forwarder's test counts this long when its list is saved. Milliseconds.
 	forward: { tested: 600_000 },
+	// Names that only a forwarder in the home knows. Counts: `names` in all; `addresses` remembered for each forwarder; an address
+	// given under more than `parents` domains is a block page.
+	homes: { names: 64, addresses: 64, parents: 3 },
 	// The check of a configured server. Milliseconds; `silent` counts checks in a row and `together` checks at once; `forget` is in
 	// seconds. `again` stands in for `idle` until a check has passed.
 	// `unanswered`: so many different names, over at least `over`, take a forwarder that answers no check as down.
