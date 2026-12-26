@@ -85,7 +85,17 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	/** Is this the name of one of the time servers? Their addresses aren't names. */
 	function listed(name) {
 		const { address, domain } = wire();
-		return servers.some((each) => address.octets(each) === null && domain.equal(each, name));
+		// A question's name is absolute, or answer.mjs refuses it. What is listed comes without the last dot.
+		if (!String(name).endsWith(".")) return false;
+		return servers.some((each) => {
+			if (typeof each !== "string" || address.octets(each) !== null) return false;
+			try {
+				return domain.equal(domain.canonical(each, "."), name);
+			} catch {
+				// What isn't a name is no time server's name.
+				return false;
+			}
+		});
 	}
 	function note(name) {
 		const folded = fold(name);

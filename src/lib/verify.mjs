@@ -55,6 +55,8 @@ export const expanded = (owner, labels) => labels < counted(owner);
  * @returns {null|"expired"|"early"}
  */
 export function dated(rrsig, now, to = now) {
+	// One that ends before it begins is in date at no moment, however far apart `now` and `to` are.
+	if (((rrsig.expiration - rrsig.inception) | 0) < -2 * limits.check.tolerance) return "expired";
 	if (((rrsig.expiration - now) | 0) < -limits.check.tolerance) return "expired";
 	if (((rrsig.inception - to) | 0) > limits.check.tolerance) return "early";
 	return null;

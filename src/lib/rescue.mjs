@@ -31,22 +31,28 @@ const unsure = (result) => Object.freeze({ ...result, authenticated: false, answ
 
 /**
  * @param {object} options `strict` and `late` are two `resolve` functions (answer.mjs), the late one made to check dates against the
- *   span. `listed(name)`: is this a time server's name? `excepted(name, options)`: is its check switched off anyway? `known()`: are the
- *   root's keys in date? `span()` as time.mjs gives it. `wait(options)` waits until the root's keys can serve the late way.
+ *   span. `listed(name)`: is this a time server's name? `entry(name, options)`: what the exceptions say of it, "unchecked", "keys" or
+ *   null. `known()`: are the root's keys in date? `span()` as time.mjs gives it. `wait(options)` waits until the root's keys can serve the late way.
  *   `note(name)` is told of each name the late way answered. `clock.now` is what deadlines are on
  * @returns {(question: object, options: object) => Promise<object>} with the shape of `strict`
  */
-export function createRescue({ strict, late, listed, excepted, known, span, wait, note, clock }) {
+export function createRescue({ strict, late, listed, entry, known, span, wait, note, clock }) {
 	return async function rescue(question, options) {
-		if (options.dnssec?.unchecked === true || !listed(question.name) || excepted(question.name, options)) return strict(question, options);
+		if (options.dnssec?.unchecked === true || !listed(question.name)) return strict(question, options);
+		const kind = entry(question.name, options);
+		// Below a domain whose check is off nothing is checked anyway.
+		if (kind === "unchecked") return strict(question, options);
+		// Under keys of the administrator's the strict way needs none of the root's.
+		const own = kind === "keys";
+		const routed = options.route !== null && options.route !== undefined;
 		// One end for everything this question waits for.
 		const given = { ...options, deadline: options.deadline ?? lastsUntil(clock) };
 		// Without keys in date, after the start or in a new set, the round that brings them is waited for first: with a right clock the
-		// strict way then answers, and before it there is no span.
-		if (!known()) await wait(given).catch(() => {});
+		// strict way then answers, and before it there is no span. A route may need none of them, so without a span it isn't held up.
+		if (!known() && !own && !(routed && span() === null)) await wait(given).catch(() => {});
 		let first = null;
 		// With keys that still aren't in date the strict way would wait for its whole time.
-		if (known() || span() === null) {
+		if (known() || own || span() === null) {
 			try {
 				return await strict(question, given);
 			} catch (error) {

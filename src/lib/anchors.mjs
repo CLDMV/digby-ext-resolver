@@ -172,7 +172,8 @@ export function createAnchors({
 	/** What `late` may have: the set in date, or else one that was in date at some moment of the time's span. */
 	function spare() {
 		const set = inDate();
-		if (set !== null) return set;
+		// What two addresses have shown to be lost serves nobody.
+		if (set !== null || last.state === "lost") return set;
 		const span = time.span();
 		return span === null ? null : (usable(aside, span) ?? usable(kept(), span));
 	}
@@ -433,6 +434,7 @@ export function createAnchors({
 		const revoked = follow.trusted().length === 0;
 		if (revoked || out.lost) {
 			become("lost", revoked ? "revoked" : "unmatched");
+			aside = null;
 			waiting.refuse(LOST);
 			lateWaiting.refuse(LOST);
 		} else if (last.state !== "lost") {

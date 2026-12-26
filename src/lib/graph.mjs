@@ -185,8 +185,7 @@ export function createGraph({
 			strict: resolve,
 			late,
 			listed,
-			// Below a domain whose check is off nothing is checked anyway.
-			excepted: (name, options) => exceptions?.closest(name, { strict: options.strict === true })?.kind === "unchecked",
+			entry: (name, options) => exceptions?.closest(name, { strict: options.strict === true })?.kind ?? null,
 			known: anchors.known,
 			span: time.span,
 			wait: anchors.late,
