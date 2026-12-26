@@ -21,6 +21,7 @@
 import { describe, expect, it } from "vitest";
 import { checksOf, clientsOf, forwarder } from "./helpers/forwarding.mjs";
 import { createRig, question, settled, until } from "./helpers/watching.mjs";
+import { qname } from "./helpers/walking.mjs";
 
 const A = "10.0.10.31";
 const B = "10.0.10.32";
@@ -123,15 +124,26 @@ describe("a dead forwarder", () => {
 		const at = rig.clock.now();
 		const first = start(rig, "x");
 		const home = [];
+		let late;
+		let sent;
 		for (let i = 1; i <= 4; i++) {
 			await until(rig, at + i * 1000);
 			home.push((await went(rig, "nas")).took);
+			if (i === 3) {
+				// Out when the server turns away: it isn't asked a second time.
+				await until(rig, at + 3500);
+				sent = rig.exchange.calls.length;
+				late = start(rig, "w");
+			}
 		}
 		await until(rig, at + 4499);
 		const before = is(rig);
 		await until(rig, at + 4500);
 		const after = is(rig);
 		await settled(rig, first);
+		await settled(rig, late);
+		const its = clientsOf(rig, sent).filter((call) => qname(call.data) === name("w"));
+		expect(its.map((call) => call.timeout)).toEqual([1500]);
 		const other = await went(rig, "y");
 		const nas = await went(rig, "nas");
 		expect([home, before, after, other, [nas.code, nas.took]]).toEqual([

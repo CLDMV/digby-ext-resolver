@@ -28,7 +28,13 @@ const SEEDS = 300;
 const QUESTIONS = 6;
 const KINDS = ["living", "dead", "away", "servfail"];
 const NAS = "nas.lan.example.com.";
-const zones = [{ name: "lan.example.com.", kind: "hosted", hidden: true, records: [`${NAS} A 10.0.10.20`] }];
+/** The zones with a server of their own: it alone is asked for their names. */
+const OWN = { "stub.example.com.": "10.0.10.60", "fwd.example.com.": "10.0.10.61" };
+const zones = [
+	{ name: "lan.example.com.", kind: "hosted", hidden: true, records: [`${NAS} A 10.0.10.20`] },
+	{ name: "stub.example.com.", kind: "stub", to: [OWN["stub.example.com."]] },
+	{ name: "fwd.example.com.", kind: "forward", to: [OWN["fwd.example.com."]] }
+];
 
 /**
  * One run. `fault` changes what the resolver is given and not what is expected: "reversed" the order, "open" every private one marked
@@ -61,13 +67,17 @@ async function run(seed, seen, fault) {
 		seen[each.kind]++;
 	}
 
+	for (const address of Object.values(OWN)) forwarder(site, address);
+
 	const wrong = [];
 	for (let q = 0; q < QUESTIONS; q++) {
 		const client = random.int(2) === 0 ? "inside" : "outside";
-		const what = random.int(4);
+		const what = random.int(6);
 		let name = `q${q}.example.net.`;
 		if (what === 1) name = `a${q}.example.org.`;
 		if (what === 2 && client === "outside") name = `h${q}.lan.example.com.`;
+		const zone = what === 4 ? "stub.example.com." : what === 5 ? "fwd.example.com." : null;
+		if (zone !== null) name = `q${q}.${zone}`;
 		const allowed = list.filter((each) => client === "inside" || each.public || each.outside);
 		const from = site.exchange.calls.length;
 		const at = site.clock.now();
@@ -75,12 +85,14 @@ async function run(seed, seen, fault) {
 		if (out.value === undefined && out.error === undefined) wrong.push(`${q}: no end`);
 		if (site.clock.now() - at > 4_000) wrong.push(`${q}: took too long`);
 		const asked = clientsOf(site, from).filter((call) => qname(call.data) === name);
-		const places = asked.map((call) => allowed.findIndex((each) => each.address === call.to.address));
+		const places = zone === null ? asked.map((call) => allowed.findIndex((each) => each.address === call.to.address)) : [];
+		if (zone !== null && asked.some((call) => call.to.address !== OWN[zone])) wrong.push(`${q}: a zone's name went elsewhere`);
 		if (places.includes(-1)) wrong.push(`${q}: ${client} asked one that is not for it`);
 		if (name.startsWith("h") && asked.length > 0) wrong.push(`${q}: a hidden name went out`);
 		// One that answers its checks in some way is never down: nobody after it is asked while it isn't.
 		const steady = allowed.findIndex((each) => each.kind === "living" || each.kind === "servfail");
-		if (name.startsWith("q") && steady >= 0 && !(Math.min(...places) <= steady)) wrong.push(`${q}: the order`);
+		const first = places.find((place) => ["living", "servfail"].includes(allowed[place]?.kind));
+		if (zone === null && name.startsWith("q") && steady >= 0 && first !== steady) wrong.push(`${q}: the order`);
 		seen[out.error?.code ?? "answered"] = (seen[out.error?.code ?? "answered"] ?? 0) + 1;
 		if (random.int(3) === 0) await site.clock.run(random.int(20_000));
 	}
