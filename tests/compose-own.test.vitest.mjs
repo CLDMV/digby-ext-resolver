@@ -18,7 +18,7 @@
  * before its receive returns.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ADMIN, compose, FWD, LISTEN, standIn } from "./helpers/composed.mjs";
 
 const PACKET = new Uint8Array(12);
@@ -34,22 +34,39 @@ describe("resolver.listeners.own, composed", () => {
 		expect(t.api.resolver.listeners.own(PACKET, { address: LISTEN })).toBe(false);
 	});
 
+	// The packets are kept and shown to the leaf from the row, not from inside the resolver's own call of the way to send.
 	it("answers true and back for Digby's own packets, at once", async () => {
 		await t.started();
 		const tree = standIn();
-		const said = [];
-		const through = (send) => (options) => {
-			said.push(t.api.resolver.listeners.own(options.data, { address: "10.0.10.99" }));
-			return send.call(tree, options);
-		};
+		const sent = [];
+		let holding = false;
+		const through = (send) => (options) =>
+			new Promise((resolve, reject) => {
+				const go = () => send.call(tree, options).then(resolve, reject);
+				sent.push({ data: options.data, go });
+				if (!holding) go();
+			});
 		await t.live(({ use }) => use({ udp: through(tree.udp), tcp: through(tree.tcp) }));
+		const said = (data) => t.api.resolver.listeners.own(data, { address: "10.0.10.99" });
+
+		// The test names of a forwarder's test are remembered for a while after it.
 		await t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], ADMIN);
-		expect([...new Set(said)].sort()).toEqual(["back", true]);
-	});
+		expect(sent.map((each) => said(each.data))).toContain("back");
+
+		// A question that is still out is one of ours.
+		holding = true;
+		sent.length = 0;
+		const asked = t.api.resolver.resolve({ name: "www.example.com.", type: 1, class: 1 }, {}).catch(() => null);
+		await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+		expect(said(sent[0].data)).toBe(true);
+		holding = false;
+		for (const each of sent) each.go();
+		await asked;
+	}, 60_000);
 
 	it("answers false while nothing runs", async () => {
-		const { own } = await import("../src/api/resolver/listeners/own.mjs");
-		expect(await t.setEnabled("digby.resolver", false)).toMatchObject({ ok: true });
+		const { own } = await t.run(() => import("../src/api/resolver/listeners/own.mjs"));
+		expect(await t.deactivate("digby.resolver")).toMatchObject({ ok: true });
 		expect(own(PACKET, { address: LISTEN })).toBe(false);
 	});
 });
