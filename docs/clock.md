@@ -56,7 +56,7 @@ A clock that is a week out makes the signatures of the time servers' names fail 
 
 - Everything else is checked as usual: a wrong signature still fails, and so does one that ended before the root signature began.
 - Such an answer is never shown as checked (`authenticated` is false) and is good for a minute at most.
-- Nothing learnt on the way is remembered, so no other question is less strict for it.
+- Nothing learnt on the way is remembered, so no other question is less strict for it. Nor does this second look use what the usual check remembers, except for one thing: that a private zone of yours is signed. It then asks the public DNS for that zone's DS once more.
 - A name that a listed name points to (a CNAME) is covered in that one answer, not when it is asked by itself.
 - It applies only with checking on, and only once the root's record has been seen since Digby started.
 

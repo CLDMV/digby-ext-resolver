@@ -28,7 +28,7 @@ import { createClock } from "./helpers/clock.mjs";
 import { createMemory, DAY } from "./helpers/anchors.mjs";
 import { unsigned } from "./helpers/answering-signed.mjs";
 import { wire } from "./helpers/codec.mjs";
-import { STUB } from "./helpers/owned.mjs";
+import { RECORDS, STUB } from "./helpers/owned.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { came, createWorld, INTERFACES, policy, REAL, ROOT, tree, watched } from "./helpers/resolving.mjs";
 import { type } from "./helpers/sign.mjs";
@@ -91,6 +91,11 @@ function texts(dates = {}) {
 		"example.com.": { at: EXAMPLE, zone: `${lines.join("\n")}\nwww A 203.0.113.80\nalias CNAME target`, sign: { algorithm: 13 } },
 		"plain.com.": { at: PLAIN, zone: "ntp A 203.0.113.95" }
 	});
+	return withDates(out, dates);
+}
+
+/** The same tree, the zones in `dates` signed anew with their `pick`. */
+function withDates(out, dates) {
 	for (const [zone, pick] of Object.entries(dates)) out[zone] = { ...out[zone], sign: { ...out[zone].sign, after: resigned(pick) } };
 	return out;
 }
@@ -241,6 +246,21 @@ describe("the names of the time servers while the clock is wrong", () => {
 		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
 		expect(asked).toBe(2);
 		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], true]);
+
+		// The root's signature of a DS begins a day from now: good only at the old far end.
+		const early = { ...ZONE_ENDED, ".": (name, covered) => (covered === type.DS ? [DAY, 13 * DAY] : [-HOUR, 13 * DAY]) };
+		const other = await wrongBy(2 * DAY, { texts: texts(early) });
+		// The zone rests: then the strict way checks nothing for the next name.
+		failed(await other.got("www.example.com."));
+		other.hold = true;
+		const out = watched(other.resolve("time.example.com."));
+		await other.clock.run(0);
+		// The late way's first check, its dates already seen to be good: that DS.
+		expect([out.done, other.held.length]).toEqual([null, 1]);
+		other.clock.shift(-2 * DAY);
+		await other.release();
+		expect(came(out.done)).toEqual([["203.0.113.84"], false]);
+		failed(await other.got("time.example.com."));
 	});
 
 	it("takes no unsigned reply of a zone of ours that is known to sign", async () => {
@@ -255,6 +275,32 @@ describe("the names of the time servers while the clock is wrong", () => {
 		stripped = true;
 		expect(await world.got(name, { route })).toEqual(["bogus"]);
 		expect(rescued(world)).toEqual([]);
+	});
+
+	it("answers a time server in an unsigned zone below a zone of ours that rests for its dates, and still takes nothing stripped", async () => {
+		let stripped = false;
+		const change = (message, about) =>
+			stripped && about.address === STUB && about.type === type.A ? { ...message, answers: unsigned(message.answers) } : message;
+		const [ours, ntp, www2] = ["lan.example.com.", "ntp.lab.lan.example.com.", "www2.lan.example.com."];
+		const home = {
+			[ours]: { at: STUB, zone: `${RECORDS}\nlab NS ns1.lab\nns1.lab A ${STUB}`, sign: { algorithm: 13, ds: [2] } },
+			"lab.lan.example.com.": { at: STUB, zone: "ntp A 10.0.30.20" }
+		};
+		// Only the signatures of our own zone have ended by the wrong clock.
+		const dates = { ...ZONE_ENDED, "example.com.": ZONE_ENDED["com."], [ours]: ZONE_ENDED["example.com."] };
+		const zones = [{ name: ours, kind: "stub", to: [STUB] }];
+		const world = await wrongBy(2 * DAY, { zones, texts: withDates(tree(home, "ds"), dates), tree: { change }, listed: [ntp, www2] });
+		const got = (name) => world.got(name, { route: { ...world.engine.route(true, name), above: "signed" } });
+		// Somebody else's question: the zone rests from now on.
+		expect(await got("www.lan.example.com.")).toEqual(["bogus"]);
+		expect(await got(ntp)).toEqual([["10.0.30.20"], false]);
+		expect(rescued(world)).toEqual([ntp]);
+		stripped = true;
+		expect(await got(www2)).toEqual(["bogus"]);
+		stripped = false;
+		expect(await got(www2)).toEqual([["10.0.30.8"], false]);
+		// Nobody outside hears a name of ours but the zone's own.
+		expect(world.sent().filter((line) => !line.startsWith(`${STUB} `) && line.includes(`.${ours} `))).toEqual([]);
 	});
 
 	it("K10g: after a late answer a right clock is as strict as before", async () => {

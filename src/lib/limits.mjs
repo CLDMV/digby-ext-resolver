@@ -154,7 +154,8 @@ export const limits = freeze({
 	// clock ends it; a correction forward of more than `free` needs a root signature within `confirm`; `near` is how far after the root
 	// line one server is enough, half a day between publications and two hours, and takes the place of `free` in forward mode; what an
 	// administrator said covers `drift` more for each day. A time server's name answered while the clock is wrong (rescue.mjs) has no
-	// TTL above `ttl`, and the last `rescued` of those names are listed.
+	// TTL above `ttl`, and the last `rescued` of those names are listed. The dates taken for it end `reach` after the root line at the
+	// latest, ten years: a signature's dates have 32 bits, and a far end further off would read as before the line.
 	time: { root: 3_600, store: 86_400, jump: 1, free: 10_800, near: 50_400, confirm: 86_400, drift: 17, ttl: 60, rescued: 5, reach: 315_360_000 },
 	// Names that `hidden` stopped, listed in the status. A count.
 	hidden: { list: 20 },
