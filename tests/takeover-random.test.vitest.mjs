@@ -135,6 +135,27 @@ async function many(options) {
 	return { wrong, total };
 }
 
+describe("two sets of parts", () => {
+	it("asks nothing for one that is lost while the set that answers knows the root's keys", async () => {
+		let state = "known";
+		let asked = 0;
+		const takeover = createTakeover({
+			web: async () => (asked++, new Response("", { status: 404 })),
+			follow: { sights: () => 0, unread: () => false, slept: () => true, waiting: () => true, revoked: () => false },
+			clock: createClock({ wall: START }),
+			state: () => state,
+			offer: async () => ({ taken: null, reason: "known" })
+		});
+		takeover.look("unmatched");
+		await settle();
+		expect([asked, takeover.status().at]).toEqual([0, null]);
+		state = "lost";
+		takeover.look("unmatched");
+		await settle();
+		expect(asked).toBe(1);
+	});
+});
+
 describe("asking IANA, at random", () => {
 	it("never asks while a good set was seen less than 60 days ago in this boot", async () => {
 		const { wrong, total } = await many();

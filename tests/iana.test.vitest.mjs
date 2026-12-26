@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview The reader of IANA's file (CLDMV/digby#109): what of it counts, and that a file in any other form is refused whole.
+ * @fileoverview The reader of IANA's file (CLDMV/digby#109): what of it counts, what is passed over, and which files are refused whole.
  * The files are written by hand in the form of RFC 9718, with keys of the test's own.
  */
 
@@ -30,6 +30,14 @@ const clock = createClock({ wall: AT });
 const one = createSigner({ zone: ".", algorithm: 8, clock, id: "." });
 const two = createSigner({ zone: ".", algorithm: 13, clock, id: "two" });
 const tags = (text) => read(text, AT).map((record) => record.data.keyTag);
+/** The same, or "refused". */
+const got = (text) => {
+	try {
+		return tags(text);
+	} catch {
+		return "refused";
+	}
+};
 const tag = (signer) => signer.ds(2).data.keyTag;
 const good = document(entry(one));
 
@@ -65,6 +73,23 @@ describe("K34: what of the file counts", () => {
 		expect(tags(good.replace('source="https://example.com/a.xml"', "source='https://example.com/a.xml'"))).toEqual([tag(one)]);
 	});
 
+	it("passes over elements and attributes that the form may gain", () => {
+		const added = '<x:Note xml:lang="en">see <More/> <b>there</b></x:Note>';
+		expect(got(good.replace("<Zone>", `${added}<Zone>`))).toEqual([tag(one)]);
+		expect(got(good.replace("<KeyTag>", `${added}<KeyTag>`))).toEqual([tag(one)]);
+		expect(got(good.replace('<TrustAnchor id="A"', '<TrustAnchor xmlns:x="https://example.com/x" id="A"'))).toEqual([tag(one)]);
+		expect(got(good.replace("<Zone>", '<Zone lang="en">'))).toEqual([tag(one)]);
+	});
+
+	it("takes no entry that stands in an element it doesn't know", () => {
+		expect(got(document(entry(one), `<Former>${entry(two)}</Former>`))).toEqual([tag(one)]);
+	});
+
+	it("reads a date without a zone as UTC", () => {
+		expect(got(document(entry(one, { from: "2027-01-15T08:00:00" })))).toEqual([tag(one)]);
+		expect(got(document(entry(one, { from: "2027-01-15T08:00:01" })))).toEqual([]);
+	});
+
 	it.each([
 		["is nothing", () => ""],
 		["is another page", () => "<html><body>no</body></html>"],
@@ -72,9 +97,9 @@ describe("K34: what of the file counts", () => {
 		["has a document type", (text) => text.replace("<TrustAnchor", '<!DOCTYPE TrustAnchor SYSTEM "a.dtd"><TrustAnchor')],
 		["has an entity", (text) => text.replace("<Zone>.</Zone>", "<Zone>&#46;</Zone>")],
 		["has CDATA", (text) => text.replace("<Zone>.</Zone>", "<Zone><![CDATA[.]]></Zone>")],
-		["has an unknown element", (text) => text.replace("<Zone>", "<Note>x</Note><Zone>")],
+		["has another element in a field", (text) => text.replace("<Zone>.</Zone>", "<Zone>.<Note>x</Note></Zone>")],
 		["has an element in the wrong place", (text) => text.replace("<Zone>", "<KeyTag>1</KeyTag><Zone>")],
-		["has an unknown attribute", (text) => text.replace("<Zone>", '<Zone lang="en">')],
+		["has an element without its end", (text) => text.replace("<Zone>", "<Note>x<Zone>")],
 		["has an attribute twice", (text) => text.replace('<TrustAnchor id="A"', '<TrustAnchor id="A" id="B"')],
 		["names the zone twice", (text) => text.replace("<Zone>.</Zone>", "<Zone>.</Zone><Zone>.</Zone>")],
 		["has two tags in one entry", (text) => text.replace("<Algorithm>", "<KeyTag>1</KeyTag><Algorithm>")],

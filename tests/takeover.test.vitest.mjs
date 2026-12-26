@@ -36,7 +36,7 @@ const SOURCE = "https://data.iana.org/root-anchors/root-anchors.xml";
 const IANA = "203.0.113.20";
 const zones = {
 	"org.": { at: ORG, zone: delegate("iana.org.", "ns1.iana.org.", IANA), sign: SIGN },
-	"iana.org.": { at: IANA, zone: "data A 203.0.113.90\nwww A 203.0.113.91\nalias CNAME www.iana.org.\nbelow.data A 203.0.113.92", sign: SIGN }
+	"iana.org.": { at: IANA, zone: "data CNAME edge.iana.org.\nedge A 203.0.113.90\nwww A 203.0.113.91\nbelow.data A 203.0.113.92", sign: SIGN }
 };
 const MINUTE = 60_000;
 const FWD = "10.0.10.1";
@@ -367,16 +367,20 @@ describe("K34, K35: a request that brings nothing", () => {
 		expect(s.web.calls.length).toBe(2);
 	});
 
-	it("asks again at once when a good set of the root came in between", async () => {
+	it("asks again a minute after the last request when a good set of the root came in between", async () => {
 		const s = setup({ wall: FLOOR + 90 * DAY });
 		s.web.answer = async () => Promise.reject(new Error("no way"));
 		await s.begin();
 		s.root.genuine = true;
+		expect(s.reason()).toBe("unreachable");
 		await s.renew();
-		expect([s.state(), s.web.calls.length]).toEqual(["known", 1]);
+		expect([s.state(), s.web.calls.length, s.reason()]).toEqual(["known", 1, null]);
 		s.away.seconds += 61 * DAY;
 		s.root.genuine = false;
 		await s.renew();
+		expect([s.state(), s.web.calls.length]).toEqual(["lost", 1]);
+		// Without the good set it would be five minutes.
+		await s.run(2 * MINUTE);
 		expect([s.state(), s.web.calls.length]).toEqual(["lost", 2]);
 	});
 
@@ -443,7 +447,7 @@ describe("K36: the name that needs no check", () => {
 		expect(await get("data.iana.org.")).toEqual(["unready"]);
 	});
 
-	it.each(["www.iana.org.", "below.data.iana.org.", "iana.org."])("leaves %s as it was", async (name) => {
+	it.each(["edge.iana.org.", "www.iana.org.", "below.data.iana.org.", "iana.org."])("leaves %s as it was", async (name) => {
 		const { get } = await during();
 		expect(await get(name)).toEqual(["unready"]);
 	});

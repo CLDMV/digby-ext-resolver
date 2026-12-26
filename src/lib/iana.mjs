@@ -15,20 +15,22 @@
 
 /**
  * @fileoverview IANA's file of the root's trust anchors (RFC 9718 2), read by a small strict reader: the XML line, comments, and the
- * elements and attributes of that document. Anything else, or one twice where one may be, and the whole file is refused.
+ * elements and attributes of that document. One of them in the wrong place, or twice where one may be, and the whole file is refused,
+ * and so it is for a document type, an entity or CDATA. Elements and attributes with other names are passed over with all that is in
+ * them: the form grows (RFC 9718 itself added two elements), and the Digby that needs this file is one that has slept for long. No key
+ * is trusted for standing here, so nothing is lost by it.
  */
 
 import { wire } from "./codec.mjs";
 import { dsOf } from "./exceptions.mjs";
 import { digestOf } from "./keys.mjs";
 
-/** What an element may hold: the elements in it, `true` for those of which there may be more than one, and its attributes. */
+/** What an element holds: the elements in it, `true` for those of which there may be more than one, and those that must be there. */
 const SHAPE = Object.freeze({
-	TrustAnchor: { within: { Zone: false, KeyDigest: true }, needs: ["Zone", "KeyDigest"], attributes: ["id", "source"] },
+	TrustAnchor: { within: { Zone: false, KeyDigest: true }, needs: ["Zone", "KeyDigest"] },
 	KeyDigest: {
 		within: { KeyTag: false, Algorithm: false, DigestType: false, Digest: false, PublicKey: false, Flags: false },
-		needs: ["KeyTag", "Algorithm", "DigestType", "Digest"],
-		attributes: ["id", "validFrom", "validUntil"]
+		needs: ["KeyTag", "Algorithm", "DigestType", "Digest"]
 	},
 	Zone: {},
 	KeyTag: {},
@@ -41,7 +43,10 @@ const SHAPE = Object.freeze({
 
 const unknown = () => new Error("IANA's file isn't in the form that is known");
 
-/** The document as `{ name, attributes, children, text }`. */
+/** A start tag: its name, its attributes, and a slash where it ends at once. */
+const TAG = /^<([A-Za-z_][\w.:-]*)((?:\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"[^"<&]*"|'[^'<&]*'))*)\s*(\/?)>/;
+
+/** The document as `{ name, attributes, children, text }`, without what has another name (`aside`). */
 function parse(text) {
 	let rest = text.replace(/^\uFEFF/, "").replace(/^<\?xml\s[^<>]*\?>/, "");
 	const top = { children: [] };
@@ -51,26 +56,29 @@ function parse(text) {
 		let found;
 		if ((found = /^<!--[\s\S]*?-->/.exec(rest))) {
 			// A comment says nothing.
-		} else if ((found = /^<\/([A-Za-z]+)\s*>/.exec(rest))) {
+		} else if ((found = /^<\/([A-Za-z_][\w.:-]*)\s*>/.exec(rest))) {
 			if (open.length === 1 || parent.name !== found[1]) throw unknown();
 			open.pop();
-		} else if ((found = /^<([A-Za-z]+)((?:\s+[A-Za-z]+\s*=\s*(?:"[^"<&]*"|'[^'<&]*'))*)\s*>/.exec(rest))) {
-			const [, name, given] = found;
-			const shape = SHAPE[name];
-			const allowed = open.length === 1 ? name === "TrustAnchor" : Object.hasOwn(SHAPE[parent.name].within ?? {}, name);
-			if (!shape || !allowed) throw unknown();
-			if (!(open.length > 1 && SHAPE[parent.name].within[name]) && parent.children.some((child) => child.name === name)) throw unknown();
+		} else if ((found = TAG.exec(rest))) {
+			const [, name, given, closed] = found;
+			const holds = parent.aside ? undefined : SHAPE[parent.name]?.within;
+			const aside = parent.aside || (holds !== undefined && !Object.hasOwn(SHAPE, name));
+			if (!aside) {
+				const allowed = open.length === 1 ? name === "TrustAnchor" : Object.hasOwn(holds ?? {}, name);
+				if (!allowed) throw unknown();
+				if (holds?.[name] !== true && parent.children.some((child) => child.name === name)) throw unknown();
+			}
 			const attributes = new Map();
-			for (const [, key, double, single] of given.matchAll(/([A-Za-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-				if (!shape.attributes?.includes(key) || attributes.has(key)) throw unknown();
+			for (const [, key, double, single] of given.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+				if (attributes.has(key)) throw unknown();
 				attributes.set(key, double ?? single);
 			}
-			const element = { name, attributes, children: [], text: "" };
-			parent.children.push(element);
-			open.push(element);
+			const element = { name, attributes, children: [], text: "", aside };
+			if (!aside) parent.children.push(element);
+			if (closed === "") open.push(element);
 		} else if ((found = /^[^<&]+/.exec(rest))) {
 			// Text stands only in an element that holds no others.
-			if (found[0].trim() !== "") {
+			if (!parent.aside && found[0].trim() !== "") {
 				if (open.length === 1 || SHAPE[parent.name].within) throw unknown();
 				parent.text += found[0];
 			}
@@ -86,9 +94,10 @@ function parse(text) {
 	return top.children[0];
 }
 
-/** An xsd:dateTime with its zone, in Unix seconds. */
+/** An xsd:dateTime in Unix seconds. It may leave its zone out, and is UTC then. */
 function moment(value) {
-	const at = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/.test(value ?? "") ? Date.parse(value) : NaN;
+	const found = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(Z|[+-]\d\d:\d\d)?$/.exec(value ?? "");
+	const at = found === null ? NaN : Date.parse(found[1] === undefined ? `${value}Z` : value);
 	if (Number.isNaN(at)) throw unknown();
 	return at / 1000;
 }

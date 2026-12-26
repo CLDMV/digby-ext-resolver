@@ -79,12 +79,12 @@ export function createTakeover({ web, follow, offer, state, clock, warn = () => 
 	/** The good sets there had been when the pause was last looked at. */
 	let sights = follow.sights();
 
-	/** Only a good set of the root resets the pause. */
+	/** Only a good set of the root resets the pause. The minute after a request stays: sets good and strange may take turns. */
 	function rested() {
 		if (follow.sights() === sights) return;
 		sights = follow.sights();
 		pause = 0;
-		next = -Infinity;
+		next = ended + rules.least;
 	}
 
 	/** Why the file isn't to be asked for, or null. */
@@ -160,6 +160,8 @@ export function createTakeover({ web, follow, offer, state, clock, warn = () => 
 	return Object.freeze({
 		/** After a round for the root's keys that ended in `lost`, with that state's reason. */
 		look(why) {
+			// Another set may be the one that answers, and know the keys: it would take none.
+			if (state() !== "lost") return;
 			rested();
 			if (running !== null || clock.now() < next) return;
 			// With a clock that is ahead no key is taken, whoever offers it.
@@ -204,7 +206,8 @@ export function createTakeover({ web, follow, offer, state, clock, warn = () => 
 			running: running !== null,
 			at,
 			next: next > clock.now() ? Math.ceil(clock.wall() + (next - clock.now()) / 1000) : null,
-			reason
+			// What came of asking is over once a good set of the root was seen.
+			reason: follow.sights() === sights ? reason : null
 		})
 	});
 }
