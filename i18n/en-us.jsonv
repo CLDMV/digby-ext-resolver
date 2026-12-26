@@ -16,6 +16,12 @@
 {
 	resolver: {
 		displayName: "Name lookup",
-		description: "Looks up names on the internet for your devices."
+		description: "Looks up names on the internet for your devices.",
+		settings: {
+			privateRanges: {
+				label: "Private address ranges",
+				description: "The address ranges Digby treats as private, not open to the internet."
+			}
+		}
 	}
 }
