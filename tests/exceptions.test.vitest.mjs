@@ -136,6 +136,13 @@ describe("which entry counts for a name", () => {
 		expect(set([off({ until: NOW + 2 * DAY }), off({ name: "other.example." })]).exceptions.ends).toBe(NOW + DAY);
 	});
 
+	it("keeps out a check that had ended when it was made, though the time goes back", () => {
+		const time = { at: NOW + DAY, wall: () => time.at };
+		const { exceptions } = set([off()], time);
+		time.at = NOW + DAY - 100;
+		expect([exceptions.closest("www.broken.example."), exceptions.left("broken.example.")]).toEqual([null, 0]);
+	});
+
 	it("D8: an entry that can't be read makes things stricter, never looser", () => {
 		const cases = {
 			"a check off with a bad time": [off({ until: "soon" }), null],

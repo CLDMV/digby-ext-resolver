@@ -200,8 +200,9 @@ export function createExceptions({ rows, time }) {
 
 	const gone = (entry, at) => entry.kind === "unchecked" && at >= entry.until;
 	const live = entries.filter((entry) => !gone(entry, now));
-	// The deepest name first, so that the first that holds a name is the closest.
-	const deepest = [...entries].sort((a, b) => wire().domain.count(b.name) - wire().domain.count(a.name));
+	// The deepest name first, so that the first that holds a name is the closest. Only those in force now: what had ended when this
+	// was made stays ended, though the time may go back.
+	const deepest = [...live].sort((a, b) => wire().domain.count(b.name) - wire().domain.count(a.name));
 	Object.freeze(damaged);
 
 	return Object.freeze({
@@ -221,7 +222,7 @@ export function createExceptions({ rows, time }) {
 		},
 		/** The seconds the check at the entry of this name is still off, 0 when it isn't. */
 		left(name) {
-			const entry = entries.find((each) => each.name === name && each.kind === "unchecked");
+			const entry = live.find((each) => each.name === name && each.kind === "unchecked");
 			return entry === undefined ? 0 : Math.max(0, Math.floor(entry.until - time.wall()));
 		},
 		/** When the first check that is off now is on again, seconds, or Infinity. */
