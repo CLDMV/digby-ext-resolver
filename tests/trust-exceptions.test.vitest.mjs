@@ -65,8 +65,13 @@ describe("a check that is off", () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.", { until: REAL + 100 })]);
 		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "broken.com."));
+		await ask(world, "www.plain.com.");
 		await world.clock.run(101_000);
 		expect(await ask(world, "www.broken.com.")).toEqual(["bogus"]);
+		// And when the job comes, what was learnt while the check was off is forgotten.
+		world.resolver.look();
+		await world.clock.run(0);
+		expect(await world.forgotten()).toBe(true);
 	});
 
 	it("D3b: lets no answer live longer than the check is off, whichever link it is", async () => {
@@ -139,7 +144,7 @@ describe("a check that is off", () => {
 		for (let i = 0; i < 2; i++) {
 			const since = world.mark();
 			const out = await world.question("nx.other.com.");
-			expect([out.value.rcode, out.value.unchecked]).toEqual([3, ["nx.other.com."]]);
+			expect([out.value.rcode, out.value.authenticated, out.value.unchecked]).toEqual([3, false, ["nx.other.com."]]);
 			expect(world.sent(since).filter((each) => each.includes(" nx.other.com. "))).not.toEqual([]);
 		}
 	});
