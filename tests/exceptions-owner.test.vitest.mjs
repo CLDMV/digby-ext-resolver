@@ -14,7 +14,8 @@ vi.mock("@cldmv/rummage/runtime", () => ({
 				require: async () => {
 					throw new Error("refused");
 				}
-			}
+			},
+			edit: { allowed: async () => false }
 		}
 	}
 }));

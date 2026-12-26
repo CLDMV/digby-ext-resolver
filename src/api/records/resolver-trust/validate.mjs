@@ -18,6 +18,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
+import { editor } from "../../../lib/edit.mjs";
 import { readEntry, TEXTS } from "../../../lib/exceptions.mjs";
 import { limits } from "../../../lib/limits.mjs";
 import { peek } from "../../../lib/live.mjs";
@@ -32,7 +33,7 @@ export async function validate(mutation, current) {
 		const by = await self.host.principal();
 		if (by?.kind === "extension" && by.module === PACKAGE) return;
 	}
-	await self.host.permissions.require("digby.resolver.edit", "resolver-trust");
+	await editor(self.host, "resolver-trust");
 	if (mutation.op === "delete") return;
 	const held = peek();
 	if (held === null) throw refuse("stopped", "name");

@@ -14,7 +14,7 @@ const RETRY = { first: 5_000, most: 60_000 };
  *   addresses; `now` monotonic milliseconds
  * @returns {Readonly<object>}
  */
-export function createTurn({ resolver, record, ranges, interfaces, now = () => performance.now() }) {
+export function createTurn({ resolver, record, ranges, interfaces, exceptions, now = () => performance.now() }) {
 	/** What has to be read at the next turn. */
 	const due = new Set(["policy", "ranges", "interfaces"]);
 	const wanted = { policy: null, ranges: undefined, interfaces: null };
@@ -36,6 +36,13 @@ export function createTurn({ resolver, record, ranges, interfaces, now = () => p
 		},
 		ranges: async () => ranges()
 	};
+	// The administrator's entries for single domains, as they are stored. null until the first reading that works: no set is made
+	// before, since one without them would check what he had switched off and skip the keys he gave.
+	if (exceptions !== undefined) {
+		sources.exceptions = async () => exceptions();
+		wanted.exceptions = null;
+		due.add("exceptions");
+	}
 
 	/**
 	 * Reads what is due from the store. Where that fails the last value stays: the running set goes on. Before the first reading there
@@ -84,7 +91,7 @@ export function createTurn({ resolver, record, ranges, interfaces, now = () => p
 
 	return Object.freeze({
 		run: () => (turning ??= turn().finally(() => (turning = null))),
-		/** `policy`, `ranges` or `interfaces`: read it at the next turn. */
+		/** `policy`, `ranges`, `exceptions` or `interfaces`: read it at the next turn. */
 		mark: (what) => due.add(what),
 		/** The record or the private ranges couldn't be read since their last change. */
 		stale: () => failed.size > 0,

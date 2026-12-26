@@ -61,7 +61,8 @@ export function createGraph({
 	follow,
 	ds,
 	hints,
-	run
+	run,
+	exceptions
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -143,7 +144,7 @@ export function createGraph({
 	const trust =
 		policy.validation === "off"
 			? undefined
-			: createTrust({ walk, verify, keys, denial, store, clock: time, anchors, hidden: where.hidden, proofs });
+			: createTrust({ walk, verify, keys, denial, store, clock: time, anchors, hidden: where.hidden, proofs, exceptions });
 	const resolve = createResolve({
 		walk,
 		clock,
@@ -154,7 +155,8 @@ export function createGraph({
 		validation: policy.validation,
 		proofs,
 		timeout: policy.timeout,
-		ipv6: policy.ipv6
+		ipv6: policy.ipv6,
+		exceptions: trust === undefined ? undefined : exceptions
 	});
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });

@@ -23,6 +23,7 @@ import { builtIn } from "./anchors.mjs";
 import { CODES } from "./answer.mjs";
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { createExceptions } from "./exceptions.mjs";
 import { createFollow } from "./follow.mjs";
 import { createGraph } from "./graph.mjs";
 import { createKeys } from "./keys.mjs";
@@ -82,7 +83,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 	/** The way to send, or null: `use` changes it. */
 	let sending = exchange;
-	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null };
+	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null, exceptions: [] };
 	let wanted = nothing;
 	let stopped = false;
 	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, mark, moved, ended, timer }`. */
@@ -97,12 +98,12 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		if (!sending) return "network";
 		if (!wanted.listeners?.length) return "listeners";
 		if (wanted.interfaces === null) return "addresses";
-		return wanted.policy === null ? "policy" : null;
+		return wanted.policy === null || wanted.exceptions === null ? "policy" : null;
 	}
 
 	/** What a set is made of that it can't be told later: a set is replaced when this differs. */
-	const madeOf = ({ policy, ranges, interfaces }) =>
-		written([policy, Array.isArray(ranges) ? [...ranges].sort() : ranges, networksOf(interfaces)]);
+	const madeOf = ({ policy, ranges, interfaces }, rules) =>
+		written([policy, Array.isArray(ranges) ? [...ranges].sort() : ranges, networksOf(interfaces), rules]);
 
 	function end(set) {
 		if (set.ended) return;
@@ -134,10 +135,18 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		current.moved += time.moved(current.mark, mark);
 		current.mark = mark;
 		if (Math.abs(current.moved) > limits.check.tolerance) update(true);
+		// A check that was switched off is on again.
+		else if (time.wall() >= current.ends) update();
 	}
 
 	function remake(anew) {
-		const made = missing() === null ? madeOf(wanted) : null;
+		const entries = wanted.exceptions === null ? null : createExceptions({ rows: wanted.exceptions, time });
+		// A set that answers by entries that aren't so any more gives no answer more: it is ended, not left to finish.
+		for (const set of [old, current]) if (set !== null && set.rules !== null && set.rules !== entries?.text) end(set);
+		if (current?.ended) current = null;
+		// With checking off the entries say nothing about any answer.
+		const rules = entries === null || wanted.policy?.validation === "off" ? null : entries.text;
+		const made = missing() === null ? madeOf(wanted, rules) : null;
 		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
 		current = null;
@@ -158,9 +167,11 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			follow,
 			ds,
 			hints,
-			run
+			run,
+			exceptions: entries
 		});
-		current = { graph, made, mark: time.mark(), moved: 0, ended: false, timer: null };
+		const ends = rules === null ? Infinity : entries.ends;
+		current = { graph, made, rules, ends, mark: time.mark(), moved: 0, ended: false, timer: null };
 		graph.start();
 	}
 
@@ -219,10 +230,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		},
 
 		/** What is wanted now. `policy: null`: none can be used. Interfaces that are no list, or an empty one, leave the last. */
-		apply({ policy, ranges, interfaces }) {
+		apply({ policy, ranges, interfaces, exceptions = [] }) {
 			stopped = false;
 			told({ interfaces: Array.isArray(interfaces) && interfaces.length > 0 ? interfaces : wanted.interfaces });
-			wanted = { ...wanted, policy, ranges };
+			wanted = { ...wanted, policy, ranges, exceptions };
 			update();
 		},
 

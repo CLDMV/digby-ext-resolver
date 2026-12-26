@@ -175,6 +175,7 @@ function begin(context) {
 		resolver,
 		record: () => recordsQuery("resolver-policy"),
 		ranges: () => settingsGet("privateRanges"),
+		exceptions: () => recordsQuery("resolver-trust"),
 		interfaces
 	});
 	hold({ resolver, apart, times, stale: turn.stale, mark: turn.mark });
@@ -183,6 +184,7 @@ function begin(context) {
 	offs.push(
 		context.events.on("data:changed", (frame) => {
 			if (frame?.type === "resolver-policy") turn.mark("policy");
+			if (frame?.type === "resolver-trust") turn.mark("exceptions");
 		})
 	);
 	const { off } = self.slothlet.event.on(`settings:changed:${host.settings.owner()}`, ({ key }) => {
