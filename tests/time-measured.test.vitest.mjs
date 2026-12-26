@@ -28,6 +28,8 @@ import { createTime } from "../src/lib/time.mjs";
 
 const T = REAL;
 const YEAR = 365 * DAY;
+/** For rows whose line starts before the built-in floor, which lies 24 days before `T`. */
+const EARLY = T - 100 * DAY;
 /** As far ahead as most rows put the machine. */
 const FAR = 20 * DAY;
 
@@ -37,7 +39,7 @@ const yesterday = (over) => ({ start: T - DAY, end: T + 12 * DAY, uptime: 500, b
 /**
  * A machine that is `off` seconds wrong, with its memory and Digby's time on it. `start` makes a second Digby on the same machine.
  */
-function machine({ off = 0, value = null, uptime, boot } = {}) {
+function machine({ off = 0, value = null, uptime, boot, floor } = {}) {
 	const clock = createClock({ wall: T + off });
 	const memory = createMemory(clock, { uptime, boot });
 	memory.value = value;
@@ -48,7 +50,7 @@ function machine({ off = 0, value = null, uptime, boot } = {}) {
 		clock,
 		memory,
 		lines,
-		time: createTime({ clock, memory, say: (line) => lines.push(line) }),
+		time: createTime({ clock, memory, floor, say: (line) => lines.push(line) }),
 		/** The true time. */
 		real: () => T + slept + Math.floor((clock.now() - 1000) / 1000),
 		/** The true time passes while the steady clock stands. */
@@ -76,7 +78,7 @@ function machine({ off = 0, value = null, uptime, boot } = {}) {
 			made.time.measured(made.reading(offset, options));
 		},
 		async start() {
-			made.time = createTime({ clock, memory, say: (line) => lines.push(line) });
+			made.time = createTime({ clock, memory, floor, say: (line) => lines.push(line) });
 			await made.time.load();
 			return made.time;
 		},
@@ -188,7 +190,7 @@ describe("what the root line forbids", () => {
 
 	it.each([5, 43])("K13c: after %i days off a forger gets back to the stored start, never before it", async (days) => {
 		const start = T - days * DAY;
-		const made = machine({ value: yesterday({ start, end: start + 13 * DAY, boot: "boot-0" }) });
+		const made = machine({ value: yesterday({ start, end: start + 13 * DAY, boot: "boot-0" }), floor: EARLY });
 		await made.time.load();
 		// Another boot: the line is the stored start and the uptime since.
 		const line = start + 1000;
@@ -217,7 +219,7 @@ describe("what the root line forbids", () => {
 		["by the button", 1, true]
 	])("K22: 43 days taken %s are dropped by the root's own SOA, with the time servers silent", async (_name, servers, button) => {
 		const start = T - 43 * DAY;
-		const made = machine({ value: yesterday({ start, end: start + 13 * DAY, boot: "boot-0" }) });
+		const made = machine({ value: yesterday({ start, end: start + 13 * DAY, boot: "boot-0" }), floor: EARLY });
 		await made.time.load();
 		const offset = T - (start + 2000);
 		if (button) made.sign({ at: start, forwarded: true });
@@ -282,6 +284,13 @@ describe("a jump of the machine's clock", () => {
 		expect(made.memory.value.said).toEqual({ kind: "accept", offset: FAR, at: T });
 	});
 
+	it("K14c: an older SOA from the root's servers is dropped and backs nothing", async () => {
+		const made = await ahead({ forwarded: true });
+		made.sign({ at: T - 2 * DAY });
+		made.says(null, { waiting: FAR });
+		expect(made.stands()[1]).toBe("alone");
+	});
+
 	it.each([
 		["20 days", FAR],
 		["2 days back", -2 * DAY]
@@ -317,6 +326,20 @@ describe("a correction forward that needs a confirmation", () => {
 		made.says(-5 * HOUR);
 		expect(made.stands()).toEqual([null, "unconfirmed", true, "doubt"]);
 		expect(made.time.wall()).toBe(made.real());
+	});
+
+	it("K15: a reading that is refused starts no new day, a jump of the clock does", () => {
+		const made = machine();
+		made.sign();
+		made.says(-5 * HOUR);
+		made.clock.advance((limits.time.confirm + 1) * 1000);
+		made.says(2 * DAY);
+		expect(made.stands()[1]).toBe("line");
+		made.says(-5 * HOUR);
+		expect(made.stands()[1]).toBe("unconfirmed");
+		made.clock.shift(2);
+		made.says(-5 * HOUR);
+		expect(made.stands()[0]).toBe("digby");
 	});
 
 	it("K15: a new value every hour starts no new day", () => {
@@ -414,6 +437,8 @@ describe("the button", () => {
 		made.says(FAR, { servers: 1 });
 		expect(made.stands()).toEqual([null, "refused", false, "wrong"]);
 		await made.time.clear({ who: "the owner" });
+		await made.clock.run(0);
+		expect(made.memory.value.said, "cleared in the stored value too").toBe(undefined);
 		expect(made.stands()).toEqual([null, "alone", true, "wrong"]);
 		expect(made.lines.at(-1)).toMatch(/; cleared by the owner$/);
 		await refuse(made);
@@ -488,6 +513,15 @@ describe("the state, the log and no reading", () => {
 		made.clock.shift(HOUR);
 		made.time.measured(old);
 		expect(made.lines.at(-1)).toBe("resolver: time corrected -> wrong, 20 days ahead, servers: 2");
+	});
+
+	it("says so also where the state stays", async () => {
+		const made = await asked();
+		const old = made.reading(FAR, { servers: 1 });
+		made.clock.shift(HOUR);
+		made.time.measured(old);
+		made.time.measured(old);
+		expect(made.lines.slice(1)).toEqual(["resolver: time wrong -> wrong, 20 days ahead, servers: 1"]);
 	});
 
 	it("goes on when the log fails", () => {
@@ -568,8 +602,11 @@ async function run(seed, seen, { blind = false } = {}) {
 				made.clock.shift(next - off);
 				off = next;
 			} else made.sleep(2 + random.int(3 * DAY));
+			// Before any turn: the very next look at the time doesn't use what was measured before.
+			const before = made.time.wall();
 			turn();
-			if (made.time.difference().offset !== null) wrong.push(`${seed}/${i} ${event}: a difference outlived a jump`);
+			if (made.time.wall() !== before || made.time.difference().offset !== null)
+				wrong.push(`${seed}/${i} ${event}: a difference outlived a jump`);
 			held = null;
 		}
 		if (event === "restart" || event === "reboot") {

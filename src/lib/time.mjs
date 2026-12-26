@@ -186,13 +186,17 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		return large || waits() ? "doubt" : "right";
 	}
 
-	/** One line when the state has changed, and always one with a `note`. No name and no address. */
-	function tell(note) {
+	/**
+	 * One line when the state has changed, and always one with a `note` or for a difference that is `gone` by a jump. No name and no
+	 * address.
+	 */
+	function tell(note, gone) {
 		const now = state();
-		if (now === logged && note === undefined) return;
+		if (now === logged && note === undefined && gone === undefined) return;
 		const from = logged;
 		logged = now;
-		const what = last === null ? "no difference" : `${spoken(last.offset)}, servers: ${last.servers}`;
+		const told = gone ?? last;
+		const what = told === null ? "no difference" : `${spoken(told.offset)}, servers: ${told.servers}`;
 		try {
 			say(`resolver: time ${from} -> ${now}, ${what}${note ?? ""}`);
 		} catch {
@@ -202,6 +206,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 
 	/** Judges the difference anew: at each reading and each root signature, and when the administrator has spoken. */
 	function settle(note) {
+		const gone = judged !== null && big(judged.found.offset) && jumped(judged.found.base) ? judged.found : undefined;
 		if (confirmed !== null && jumped(confirmed)) confirmed = null;
 		if (unsure !== null && jumped(unsure.base)) unsure = null;
 		const machine = clock.wall();
@@ -225,7 +230,8 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 			});
 			judged = { found, ...verdict };
 			// One deadline for every correction that nothing has confirmed, whatever its size.
-			if (!unconfirmed(found.offset, forwarded)) unsure = null;
+			// A reading that was refused isn't one that needs none.
+			if (verdict.use && !unconfirmed(found.offset, forwarded)) unsure = null;
 			else if (verdict.by === "digby" && confirmed === null) unsure ??= { at: clock.now(), base: offsetOfClocks() };
 			// The clock is right: what was said about a wrong one is over.
 			if (said !== null && verdict.use && !big(found.offset) && !waits()) {
@@ -233,7 +239,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 				write().catch(() => {});
 			}
 		}
-		tell(note);
+		tell(note, gone);
 	}
 
 	/**
@@ -280,7 +286,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		timers: clock.timers,
 
 		/** Where the time is: the steady clock and, both in seconds, the time without the floor. For `moved`. */
-		mark: () => ({ at: clock.now() / 1000, free: Math.max(clock.wall(), line() ?? -Infinity) }),
+		mark: () => ({ at: clock.now() / 1000, free: Math.max(clock.wall() - used() / 1000, line() ?? -Infinity) }),
 
 		/**
 		 * How many seconds the time jumped between two marks: what the steady clock doesn't explain. That it stands still at the floor is
