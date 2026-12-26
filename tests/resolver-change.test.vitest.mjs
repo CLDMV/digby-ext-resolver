@@ -219,6 +219,16 @@ describe("flush and stop", () => {
 		expect([world.sent(mark), world.clock.pending()]).toEqual([[], 0]);
 	});
 
+	it("stop ends a forwarder's test name that is on its way", async () => {
+		const world = await forwarding({ tree: { drop: [FWD] } }).start(forwardTo(FWD));
+		const sent = world.sent();
+		const waiting = () => world.exchange.calls.filter((call, i) => call.ended === null && sent[i]?.endsWith(".invalid. A")).length;
+		expect(waiting()).toBe(1);
+		world.resolver.stop();
+		await world.clock.run(0);
+		expect([waiting(), world.exchange.running()]).toEqual([0, 0]);
+	});
+
 	it("stop ends a running test of the forwarders too", async () => {
 		const world = await forwarding({ tree: { drop: [FWD] } }).start(forwardTo(FWD));
 		const test = watched(world.resolver.test({ to: [{ address: FWD }] }));
@@ -264,5 +274,23 @@ describe("forwarders", () => {
 		expect(world.resolver.refusal({ to, tested: true, validation: "on" })).toBe(null);
 		world.resolver.stop();
 		expect(world.resolver.refusal({ to, tested: true, validation: "on" })).toEqual({ reason: "stopped" });
+	});
+
+	it("a test counts for its ten minutes though the set was replaced, and not after a stop", async () => {
+		const world = await forwarding().start();
+		const to = [{ address: FWD }];
+		const reason = () => world.resolver.refusal({ to, tested: true, validation: "on" })?.reason ?? null;
+		await world.resolver.test({ to });
+		world.resolver.flush();
+		expect(reason()).toBe(null);
+		world.apply(policy({ minimise: false }));
+		await world.clock.run(600_000);
+		expect(reason()).toBe(null);
+		await world.clock.run(1);
+		expect(reason()).toBe("old");
+		await world.resolver.test({ to });
+		world.resolver.stop();
+		await world.start();
+		expect(reason()).toBe("untested");
 	});
 });

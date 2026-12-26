@@ -66,9 +66,9 @@ export const madeUp = (random) => Array.from({ length: DIGITS }, () => random.in
 
 /**
  * @param {object} options `clock` with `now`, `random` whose `int` can't be guessed (in use `crypto.randomInt`), `ask` from ask.mjs,
- *   `own` from where.mjs
+ *   `own` from where.mjs, `ipv6` the setting: with "off" no test name goes to an IPv6 address
  */
-export function createBack({ clock, random, ask, own }) {
+export function createBack({ clock, random, ask, own, ipv6 = "auto" }) {
 	/** The exchanges that run, by name and type. */
 	const running = new Map();
 	/** The test names that are out, by name and type, the oldest first. */
@@ -146,7 +146,7 @@ export function createBack({ clock, random, ask, own }) {
 		const controller = new AbortController();
 		sending.add(controller);
 		// Isolated: what a made-up name does says nothing about the server.
-		const call = ask.begin({ lan, isolated: true, checking: false, signal: controller.signal, ours: true, wait: probe.wait });
+		const call = ask.begin({ lan, isolated: true, checking: false, signal: controller.signal, ipv6, ours: true, wait: probe.wait });
 		own.call(call);
 		try {
 			return (await ask.one(call, { name, type, server, cut })).reply;

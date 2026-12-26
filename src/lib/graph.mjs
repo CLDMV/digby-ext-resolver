@@ -42,10 +42,26 @@ import { createWhere } from "./where.mjs";
  * @param {object} options `exchange` rummage's upstream exchange; `clock` the machine's `{ now, wall, timers }`; `random`; `time`
  *   createTime's and `keys` createKeys's, both shared by every set; `policy` as policy.mjs gives it; `ranges` the setting's list;
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
- *   takes it. `ds`, `hints` and `run` stand in for the built-in keys, the built-in root servers and crypto.verify in tests
+ *   takes it; `tested` the results of forwarders' tests, shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
+ *   built-in root servers and crypto.verify in tests
  * @returns {Readonly<object>}
  */
-export function createGraph({ exchange, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run }) {
+export function createGraph({
+	exchange,
+	clock,
+	random,
+	time,
+	keys,
+	policy,
+	ranges,
+	interfaces,
+	listeners,
+	later,
+	tested,
+	ds,
+	hints,
+	run
+}) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
 	const store = createStore({ clock, size: sizes.store });
@@ -104,7 +120,7 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 		back: { sent: (...args) => back.sent(...args) }
 	});
 	watch = createWatch({ ask, clock, servers, own: where.own, random, listed: forward.has });
-	back = createBack({ clock, random, ask, own: where.own });
+	back = createBack({ clock, random, ask, own: where.own, ipv6: policy.ipv6 });
 	const cuts = createCuts({ ranges: limited, clock, random });
 	root = createRoot({ ask, clock, random, store, cuts, hints, ipv6: policy.ipv6 });
 	walk = createWalk({ ask, cuts, ranges: limited, root, store, where });
@@ -138,7 +154,7 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 		timeout: policy.timeout,
 		ipv6: policy.ipv6
 	});
-	const trial = createTrial({ clock, back, own: where.own, anchors });
+	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 
 	const addresses = () => mine.interfaces.map((each) => each.address);

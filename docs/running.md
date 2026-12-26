@@ -18,7 +18,7 @@ A list of forwarders that can't be used, for one because an address in it has be
 
 ## What a change does
 
-A new policy, other private ranges or another network of the machine make a whole new set; none is changed in place. Its memory is empty, so the first name below each top-level domain takes a few questions again. Questions that run finish with the old set, for at most 10 seconds, after which it is stopped; a second change stops an older set at once. A change that changes nothing does nothing, and a new address inside the same networks, or new listeners, only tell the running sets which addresses are Digby's own. `flush` makes a new set too; the time learnt from the root's signatures and what is stored about it stay.
+A new policy, other private ranges or another network of the machine make a whole new set; none is changed in place. Its memory is empty, so the first name below each top-level domain takes a few questions again. Questions that run finish with the old set, for at most 10 seconds, after which it is stopped; a second change stops an older set at once. A change that changes nothing does nothing, and a new address inside the same networks, or new listeners, only tell the running sets which addresses are Digby's own. `flush` makes a new set too; the time learnt from the root's signatures and what is stored about it stay. So do the results of a forwarder's test, for their ten minutes.
 
 Stopping ends everything at once: running questions get `unready`, nothing is sent any more and the memory is gone. A later start makes a new set.
 
@@ -31,3 +31,5 @@ A stored value that isn't read within 2 seconds counts as not there.
 ## What the policy sets
 
 `mode`, `forward.to`, `validation`, `minimise`, `ipv6`, `timeout` (the longest wait for one server), `reachable` (addresses at which Digby is reached from outside), `limit.total` (the most questions out at once) and `limit.memory` (of which one eighth holds proofs that names don't exist).
+
+With `ipv6` off nothing is sent to an IPv6 address, Digby's own questions included: the look at the address families, the root's servers and keys, and the test names for forwarders. `timeout` counts for clients' questions and everything asked on their behalf. Digby's own questions keep their own waits, 1.5 seconds at most for one try over UDP.

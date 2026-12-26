@@ -34,12 +34,14 @@ import {
 	ROOT,
 	SECOND,
 	tree,
+	types,
 	watched,
 	WWW
 } from "./helpers/resolving.mjs";
 import { createMemory } from "./helpers/anchors.mjs";
 import { settle } from "./helpers/asking.mjs";
 import { delegate } from "./helpers/trusting.mjs";
+import { spoilt } from "./helpers/answering-signed.mjs";
 
 /** Forwarders that know the whole tree. */
 const forwarding = (addresses, more = {}) => createWorld({ texts: behind(tree(), ...addresses), ...more });
@@ -271,6 +273,56 @@ describe("what the policy says reaches the parts", () => {
 		const off = await createWorld({ texts: six() }).start(policy({ ipv6: "off" }), { interfaces: dual });
 		const out = await off.question("www.six.com.");
 		expect([out.error !== undefined, off.sent().filter((each) => each.startsWith(`${SIX} `))]).toEqual([true, []]);
+	});
+
+	it("C12: with ipv6 off no question of Digby's own goes over IPv6 either", async () => {
+		const toSix = (world) => world.sent().filter((each) => each.split(" ")[0].includes(":"));
+		const alone = (ipv6) => createWorld({ roots: [ROOT, "2001:db8::1"] }).start(policy({ ipv6 }), { interfaces: dual });
+		expect(toSix(await alone("auto")).length).toBeGreaterThan(0);
+		const off = await alone("off");
+		await off.clock.run(600_000);
+		await off.question("www.plain.com.");
+		await off.clock.run(600_000);
+		expect(toSix(off)).toEqual([]);
+
+		const NEXT = "2001:db8::53";
+		const world = await forwarding([FWD, NEXT]).start({ ...forwardTo(FWD, NEXT), ipv6: "off" }, { interfaces: dual });
+		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
+		const [tested] = (await settle(world, world.resolver.test({ to: [{ address: NEXT }] }))).value;
+		expect([tested.reached, toSix(world)]).toEqual([false, []]);
+	});
+
+	it("an address at which Digby is reached from outside is not asked", async () => {
+		const ours = "203.0.113.77";
+		const texts = tree({ "com.": { at: "198.51.100.2", zone: delegate("loop.com.", "ns1.loop.com.", ours) } });
+		const world = await createWorld({ texts }).start(policy({ validation: "off", reachable: [ours] }));
+		expect(came(await world.question("www.loop.com."))).toEqual(["loop"]);
+		expect(world.sent().filter((each) => each.startsWith(`${ours} `))).toEqual([]);
+	});
+
+	it("a server above the zone gets the whole name only with minimise off", async () => {
+		for (const minimise of [true, false]) {
+			const world = await createWorld().start(policy({ validation: "off", minimise }));
+			expect(came(await world.question("www.example.com."))).toEqual([[WWW], false]);
+			expect([minimise, world.sent().includes("198.51.100.2 www.example.com. A")]).toEqual([minimise, !minimise]);
+		}
+	});
+
+	it("a wrong signature fails the question with checking on, and is let through unmarked with permissive", async () => {
+		const sign = { algorithm: 13, after: (records) => spoilt(records, types.A, "www.example.com.") };
+		const texts = tree({ "example.com.": { at: "203.0.113.5", zone: "www A 203.0.113.80", sign } });
+		const outcomes = [];
+		for (const validation of ["on", "permissive"]) {
+			const world = await createWorld({ texts }).start(policy({ validation }));
+			outcomes.push(came(await world.question("www.example.com.")));
+		}
+		expect(outcomes).toEqual([["bogus"], [[WWW], false]]);
+	});
+
+	it("limit.memory is what the answers and the proofs share", async () => {
+		const world = await createWorld().start(policy({ limit: { total: 1500, memory: 16_777_216 } }));
+		const { store, proofs } = world.resolver.status().memory;
+		expect([store.limit, proofs.limit]).toEqual([14_680_064, 2_097_152]);
 	});
 
 	it("C12: no server is waited for longer than the timeout", async () => {
