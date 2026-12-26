@@ -1,0 +1,81 @@
+/**
+ * @fileoverview An administrator gives one domain keys of his own (CLDMV/digby#118): they are the top of its chain.
+ */
+
+import { describe, expect, it } from "vitest";
+import { another, CORP, excepting, off, own, said } from "./helpers/excepting.mjs";
+
+const ask = async (world, name, more) => said(await world.question(name, more));
+const CORP_ROUTE = (above) => [{ name: "corp.home.", kind: "stub", to: [CORP], ...(above !== undefined && { above }) }];
+/** The DS questions about these names. */
+const dsAsked = (world, ...names) => world.sent().filter((each) => names.some((name) => each.endsWith(` ${name} DS`)));
+
+describe("own keys", () => {
+	it("D2: at a name below a domain that isn't checked, they are the closest entry", async () => {
+		const world = await excepting();
+		await world.entries([off("broken.com."), own("sub.broken.com.", [world.line("sub.broken.com.")])]);
+		expect(await ask(world, "www.sub.broken.com.")).toEqual([["10.0.33.1"], true, []]);
+		expect(await ask(world, "bad.sub.broken.com.")).toEqual(["bogus"]);
+		expect(await ask(world, "www.broken.com.")).toEqual([["10.0.30.1"], false, ["broken.com."]]);
+		expect(dsAsked(world, "sub.broken.com.")).toEqual([]);
+	});
+
+	it("make a sound zone secure below a broken one", async () => {
+		const world = await excepting();
+		expect(await ask(world, "www.sub.broken.com.")).toEqual(["bogus"]);
+		await world.entries([own("sub.broken.com.", [world.line("sub.broken.com.")])]);
+		expect(await ask(world, "www.sub.broken.com.")).toEqual([["10.0.33.1"], true, []]);
+	});
+
+	it.each([undefined, "none", "signed", "public"])("D6: check a private zone behind a route that says %s, for every client", async (above) => {
+		const good = await excepting({ zones: CORP_ROUTE(above) });
+		await good.entries([own("corp.home.", [good.line("corp.home.")])]);
+		for (const client of ["inside", "outside"]) expect(await ask(good, "www.corp.home.", { client }), client).toEqual([["10.0.34.1"], true, []]);
+		await good.entries([own("corp.home.", [good.line("corp.home.", another("corp.home."))])]);
+		for (const client of ["inside", "outside"]) expect(await ask(good, "www.corp.home.", { client }), client).toEqual(["bogus"]);
+		expect(dsAsked(good, "corp.home.", "home.", "www.corp.home.")).toEqual([]);
+
+		const stripped = await excepting({
+			zones: CORP_ROUTE(above),
+			tree: {
+				change: (message, about) =>
+					about.address === CORP && about.type === 1 ? { ...message, answers: message.answers.filter((each) => each.type !== 46) } : message
+			}
+		});
+		await stripped.entries([own("corp.home.", [stripped.line("corp.home.")])]);
+		expect(await ask(stripped, "www.corp.home.")).toEqual(["bogus"]);
+	});
+
+	it("D6b: wait for no root key", async () => {
+		const world = await excepting({ tree: { drop: [{ at: "198.51.100.1", type: "DNSKEY" }] } });
+		await world.entries([own("other.com.", [world.line("other.com.")])]);
+		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+	});
+
+	it("D6b: count, and nothing the parent says does", async () => {
+		const world = await excepting({ parent: ["other.com."] });
+		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
+		await world.entries([own("other.com.", [world.line("other.com.")])]);
+		expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		await world.entries([own("other.com.", [world.line("other.com.", another("other.com."))])]);
+		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
+	});
+
+	it("D6c: a signature of a zone above the name counts for nothing below it", async () => {
+		const world = await excepting();
+		await world.entries([own("www.other.com.", [world.line("other.com.")])]);
+		expect(await ask(world, "www.other.com.")).toEqual(["bogus"]);
+		expect(await ask(world, "long.other.com.")).toEqual([["10.0.32.4"], true, []]);
+	});
+
+	it("D7: with a line for the old key and one for the new, hold before and after the change", async () => {
+		const before = await excepting();
+		const after = await excepting();
+		const lines = [before.line("other.com."), after.line("other.com.")];
+		expect(lines[0]).not.toBe(lines[1]);
+		for (const world of [before, after]) {
+			await world.entries([own("other.com.", lines)]);
+			expect(await ask(world, "www.other.com.")).toEqual([["10.0.32.1"], true, []]);
+		}
+	});
+});

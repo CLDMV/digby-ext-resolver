@@ -128,6 +128,7 @@ describe("which entry counts for a name", () => {
 		expect(exceptions.ends).toBe(NOW + DAY);
 		time.at = NOW + DAY - 1;
 		expect(exceptions.closest("www.broken.example.").name).toBe("broken.example.");
+		expect([exceptions.left("broken.example."), exceptions.left("example."), exceptions.left("other.")]).toEqual([1, 0, 0]);
 		time.at = NOW + DAY;
 		expect(exceptions.closest("www.broken.example.").name).toBe("example.");
 		expect(set([off()]).exceptions.ends).toBe(NOW + DAY);
