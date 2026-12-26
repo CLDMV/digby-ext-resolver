@@ -21,10 +21,12 @@
 
 import { describe, expect, it } from "vitest";
 import { createTurn } from "../src/lib/turn.mjs";
-import { createMemory, DAY, HOUR } from "./helpers/anchors.mjs";
+import { view } from "../src/lib/view.mjs";
+import { createMemory, DAY } from "./helpers/anchors.mjs";
 import { behind, came, createWorld, forwardTo, FWD, REAL, ROOT, tree, WWW } from "./helpers/resolving.mjs";
 
 const YEAR = 365 * DAY;
+const HOUR = 3_600;
 const FAR = 20 * DAY;
 const NAME = "www.example.com.";
 
@@ -73,6 +75,10 @@ describe("names by the corrected time", () => {
 		expect(await answered(world)).toEqual([[WWW], true]);
 		expect(world.state()).toMatchObject({ state: "corrected", offset: FAR, servers: 2, ask: false, by: "digby", why: null });
 		expect(world.warnings.at(-1)).toBe("resolver: time wrong -> corrected, 20 days ahead, servers: 2");
+		// Everybody sees the difference, not why it isn't used.
+		const { clock } = view(world.resolver.status(), { problem: null, stale: false }, "everybody");
+		expect(Object.keys(clock)).toEqual(["state", "root", "offset", "servers", "since", "ask", "by"]);
+		expect(clock).toMatchObject({ state: "corrected", offset: FAR, servers: 2, ask: false, by: "digby" });
 
 		const one = await wrongBy(FAR);
 		await one.says(null, { waiting: FAR });

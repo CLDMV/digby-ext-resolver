@@ -22,11 +22,13 @@
 import { describe, expect, it } from "vitest";
 import { createClock } from "./helpers/clock.mjs";
 import { createRandom } from "./helpers/random.mjs";
-import { createMemory, DAY, HOUR, REAL } from "./helpers/anchors.mjs";
+import { createMemory, DAY, REAL } from "./helpers/anchors.mjs";
 import { limits } from "../src/lib/limits.mjs";
 import { createTime } from "../src/lib/time.mjs";
 
 const T = REAL;
+/** Seconds, as `DAY` is; the helpers' `HOUR` is in milliseconds. */
+const HOUR = 3_600;
 const YEAR = 365 * DAY;
 /** For rows whose line starts before the built-in floor, which lies 24 days before `T`. */
 const EARLY = T - 100 * DAY;
@@ -186,6 +188,13 @@ describe("what the root line forbids", () => {
 		made.says(YEAR);
 		expect(made.stands()).toEqual([null, "line", false, "doubt"]);
 		expect(made.time.wall()).toBe(made.real());
+	});
+
+	it("K13b: a right clock and a reading of 60 days behind lie after the root's signature", () => {
+		const made = machine();
+		made.sign();
+		made.says(-60 * DAY);
+		expect([made.time.wall(), ...made.stands()]).toEqual([T, null, "end", false, "doubt"]);
 	});
 
 	it.each([5, 43])("K13c: after %i days off a forger gets back to the stored start, never before it", async (days) => {
@@ -558,9 +567,13 @@ async function run(seed, seen, { blind = false } = {}) {
 	const random = createRandom({ seed });
 	const pick = (list) => list[random.int(list.length)];
 	const error = () => pick([0, random.int(400) - 200, -random.int(20 * HOUR), random.int(12 * DAY), 14 * DAY + random.int(YEAR)]);
-	let off = pick([0, -random.int(2 * YEAR), -random.int(20 * HOUR), random.int(12 * DAY), 14 * DAY + random.int(YEAR)]);
+	// Every tenth machine stays far ahead with nothing stored and nobody to press: it has to be asked about at the end.
+	const stuck = seed % 10 === 0;
+	const chosen = pick([0, -random.int(2 * YEAR), -random.int(20 * HOUR), random.int(12 * DAY), 14 * DAY + random.int(YEAR)]);
+	let off = stuck ? 14 * DAY + random.int(YEAR) : chosen;
 	const before = T - DAY * (1 + random.int(40));
-	const made = machine({ off, value: pick([null, yesterday({ start: before, end: before + 13 * DAY, boot: "boot-0" })]) });
+	const value = pick([null, yesterday({ start: before, end: before + 13 * DAY, boot: "boot-0" })]);
+	const made = machine({ off, value: stuck ? null : value });
 	await made.time.load();
 	let boots = 1;
 	let held = null;
@@ -586,6 +599,7 @@ async function run(seed, seen, { blind = false } = {}) {
 	const events = 1 + random.int(40);
 	for (let i = 0; i < events; i++) {
 		const event = pick(EVENTS);
+		if (stuck && (event === "wrong" || event === "press")) continue;
 		count(event);
 		if (event === "genuine") made.sign({ at: made.real() - random.int(13 * HOUR), forwarded: random.int(3) === 0 });
 		if (event === "old") made.sign({ at: made.real() - DAY * (1 + random.int(40)), forwarded: random.int(3) === 0 });
