@@ -222,6 +222,18 @@ describe("the names of the time servers while the clock is wrong", () => {
 		expect(came(out.done)).toEqual([["203.0.113.84"], false]);
 	});
 
+	it("refuses what waits for a key set when it is stopped", async () => {
+		const world = await wrongBy(12 * DAY, { start: false });
+		world.hold = true;
+		await world.start();
+		const out = watched(world.resolve("time.example.com."));
+		await world.clock.run(0);
+		expect(out.done).toBe(null);
+		world.resolver.stop();
+		await world.clock.run(0);
+		failed(came(out.done));
+	});
+
 	it("K18b: the newest list counts at the next question", async () => {
 		const world = await wrongBy(0, { texts: texts({ "example.com.": ENDED }), listed: ["www.example.com"] });
 		failed(await world.got("late.example.com."));
