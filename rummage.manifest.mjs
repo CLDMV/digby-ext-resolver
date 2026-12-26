@@ -44,5 +44,22 @@ export default {
 	i18n: { prefix: "resolver" },
 	// The DNS wire codec lives in the wire extension: the loader mounts and activates it before this one, and the root
 	// leaf's activate() captures self.wire.
-	requires: ["@cldmv/digby-ext-wire"]
+	requires: ["@cldmv/digby-ext-wire"],
+	// The policy (CLDMV/digby#16): one record. No record means the defaults.
+	records: {
+		"resolver-policy": { scope: "org", title: "resolver policy", unique: ["key"] }
+	},
+	// The record's write announces itself content-free; the job reads it again.
+	subscribes: ["data:changed"],
+	// Who may change the policy, empty the memory and test forwarders. The time servers are rummage's to allow.
+	permissions: {
+		"digby.resolver.edit": { label: "Change how names are looked up" }
+	},
+	// The server asks and passes on its listeners and queries; the health extension reads the status. Nothing is public.
+	callers: {
+		resolve: ["@cldmv/digby-ext-server"],
+		"listeners.set": ["@cldmv/digby-ext-server"],
+		"listeners.own": ["@cldmv/digby-ext-server"],
+		status: ["@cldmv/digby-ext-server", "@cldmv/digby-ext-health"]
+	}
 };

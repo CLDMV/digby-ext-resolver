@@ -1,0 +1,50 @@
+/**
+ * @fileoverview What `status` shows to whom (design 11.2). Everybody sees whether it works; the health extension's own work also how;
+ * a person who may change the settings also which names were refused, which shows what people looked up.
+ */
+
+const HEALTH = "@cldmv/digby-ext-health";
+
+/**
+ * Which view a caller gets.
+ * @param {{ kind: string, module?: string } | null} principal `self.host.principal()`
+ * @param {boolean} permitted does the person hold the permission
+ * @returns {"everybody" | "health" | "admin"}
+ */
+export function viewer(principal, permitted) {
+	if (permitted) return "admin";
+	return principal?.kind === "extension" && principal.module === HEALTH ? "health" : "everybody";
+}
+
+/**
+ * @param {object} full the resolver's `status()`, or undefined where none runs
+ * @param {{ problem: string|null, stale: boolean }} beside why the stored time servers aren't in use; whether the policy couldn't be
+ *   read since its last change
+ * @param {"everybody" | "health" | "admin"} who from `viewer`
+ */
+export function view(full = {}, { problem, stale }, who) {
+	const { root, anchors, clock } = full;
+	const out = {
+		mode: full.mode ?? null,
+		ready: full.ready === true,
+		reason: full.reason ?? (stale ? "store" : null),
+		intercepted: root?.intercepted === true,
+		redirected: root?.redirected ?? [],
+		anchors: anchors?.anchors ?? [],
+		root: anchors === undefined ? null : { state: anchors.state, since: anchors.since, reason: anchors.reason },
+		clock: { state: full.validation === "off" ? "unused" : (clock?.state ?? null), root: clock?.root ?? null }
+	};
+	if (who === "everybody") return out;
+	Object.assign(out, {
+		algorithms: full.algorithms ?? { unsupported: [] },
+		families: full.families ?? null,
+		fault: full.fault ?? 0,
+		forward: full.forward ?? null,
+		memory: full.memory ?? null,
+		ranges: full.ranges ?? null,
+		running: full.running ?? 0,
+		time: { problem }
+	});
+	if (who === "health") return out;
+	return { ...out, bogus: full.bogus ?? { inside: [], outside: [] }, hidden: full.where?.hidden ?? [] };
+}

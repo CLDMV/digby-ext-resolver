@@ -75,6 +75,8 @@
 		"@cldmv/configs": "^1.8.1",
 		"@cldmv/fix-headers": "^2.9.0",
 		"@cldmv/rummage": "workspace:*",
+		"@cldmv/rummage-ext-store": "workspace:*",
+		"@cldmv/rummage-ext-store-driver-sqlite": "workspace:*",
 		"@cldmv/vitest-runner": "^2.2.4",
 		"@vitest/coverage-v8": "^5.1.2",
 		"vitest": "^5.1.2"

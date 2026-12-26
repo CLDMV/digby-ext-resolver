@@ -1,0 +1,80 @@
+/**
+ * @fileoverview What is stored beside the policy record, in the package's key and value store: when the root's newest signature began
+ * (`clock`), the states of the root's keys (`anchors`, the shape of R11b) and the time servers (`servers`).
+ */
+
+/** The time servers when none are stored (rummage's own defaults). */
+export const DEFAULT_SERVERS = Object.freeze({ servers: Object.freeze(["time.cloudflare.com", "time.google.com", "time.nist.gov"]), interval: "6h" });
+
+/** What rummage has configured before the first `configure`: nothing, since the app leaves its `time` key out. */
+const NONE = Object.freeze({ servers: Object.freeze([]), interval: "6h" });
+
+/**
+ * @param {object} options `get(key)` and `write(key, value)` of the store, `write` in an action of its own; `uptime()` and `boot()` of
+ *   the machine
+ * @returns {object} the memory createResolver takes
+ */
+export function createMemory({ get, write, uptime, boot }) {
+	const stored = (key) => ({ read: () => get(key), write: (value) => write(key, value) });
+	return Object.freeze({ clock: Object.freeze({ ...stored("clock"), uptime, boot }), anchors: Object.freeze(stored("anchors")) });
+}
+
+/** A stored value that says which servers: anything else is as unreadable as a failed read, since `[]` may stand there. */
+const usable = (value) => value !== null && typeof value === "object" && Array.isArray(value.servers);
+
+/**
+ * The time servers: rummage asks them, this package only stores the list and tells rummage.
+ * @param {object} options `get(key)` and `write(key, value)` as above; `configure` is `self.host.time.configure` as captured at
+ *   `activate`, or undefined where rummage has none
+ */
+export function createTimeServers({ get, write, configure }) {
+	/** What rummage was told last, by this package. */
+	let told = NONE;
+	/** Why the stored servers aren't in use, or null: `missing`, `unreadable`, `refused`. */
+	let problem = null;
+
+	return Object.freeze({
+		/** Once, at `activate`. Never rejects. */
+		async start() {
+			if (typeof configure !== "function") {
+				problem = "missing";
+				return;
+			}
+			let value;
+			try {
+				value = (await get("servers")) ?? DEFAULT_SERVERS;
+			} catch {
+				value = null;
+			}
+			if (!usable(value)) {
+				problem = "unreadable";
+				return;
+			}
+			try {
+				await configure(value);
+				told = value;
+			} catch {
+				problem = "refused";
+			}
+		},
+
+		/**
+		 * By `time.set`, with rummage's leaf in the caller's own request: what it throws goes to the caller and nothing is stored.
+		 * @param {{ servers: string[], interval?: string|number }} value
+		 * @param {(value: object) => Promise<void>} ask
+		 */
+		async set(value, ask) {
+			await ask(value);
+			try {
+				await write("servers", value);
+			} catch (err) {
+				await ask(told);
+				throw err;
+			}
+			told = value;
+			problem = null;
+		},
+
+		problem: () => problem
+	});
+}

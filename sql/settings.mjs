@@ -35,14 +35,13 @@
  */
 
 export const settings = {
-	// Example — replace with your own settings.
-	//
-	// theme: {
-	// 	type: "enum",
-	// 	values: ["light", "dark", "auto"],
-	// 	default: "auto",
-	// 	label:       { i18nKey: "resolver.settings.theme.label" },
-	// 	description: { i18nKey: "resolver.settings.theme.description" },
-	// 	category: "appearance"
-	// }
+	// The private-range table (CLDMV/digby#15 §7.1), declared as views declares its own: the app pins it, any caller reads it and only
+	// this package writes it, which it never does. So no outside caller can store a value that makes every address private.
+	privateRanges: {
+		type: "json",
+		default: [],
+		access: "readable",
+		label: { i18nKey: "resolver.settings.privateRanges.label" },
+		description: { i18nKey: "resolver.settings.privateRanges.description" }
+	}
 };

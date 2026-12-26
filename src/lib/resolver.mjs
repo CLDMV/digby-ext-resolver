@@ -56,10 +56,11 @@ function networksOf(interfaces) {
 /**
  * @param {object} options `exchange` rummage's upstream exchange, null while there is no way to send; `clock` the machine's
  *   `{ now, wall, timers }`; `random`; `memory` is `{ clock: { read, write, uptime, boot }, anchors: { read, write } }`; `later` as
- *   anchors.mjs takes it; `warn(line)` the log. `ds`, `hints` and `run` are for tests, see graph.mjs
+ *   anchors.mjs takes it; `warn(line)` the log; `apart(fn)` runs what starts something, so that it runs as nobody's request but the
+ *   package's own. `ds`, `hints` and `run` are for tests, see graph.mjs
  * @returns {Readonly<object>}
  */
-export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, ds, hints, run }) {
+export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, apart = (fn) => fn(), ds, hints, run }) {
 	const { read } = memory.clock ?? {};
 	/** `start` of the root's keys waits for this read: one that hangs counts as nothing stored. */
 	const bounded = () =>
@@ -78,7 +79,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null };
 	let wanted = nothing;
 	let stopped = false;
-	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, ended, timer }`. */
+	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, ahead, ended, timer }`. */
 	let current = null;
 	let old = null;
 	let faults = 0;
@@ -113,8 +114,21 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		set.timer = clock.timers.set(() => end(set), limits.drain);
 	}
 
+	/** Seconds Digby's time is ahead of the machine's steady clock. A root signature that moves the time moves it, and so does setting the machine's clock. */
+	const ahead = () => time.wall() - clock.now() / 1000;
+
 	/** Make the set that fits what is wanted now, if the current one doesn't. `anew`: even then. */
-	function update(anew = false) {
+	const update = (anew = false) => apart(() => remake(anew));
+
+	/**
+	 * What was checked before Digby's time moved was checked against another date: a new set then, as `flush` makes it. A slow drift
+	 * that adds up over months, or a machine that slept, costs one flush too.
+	 */
+	function look() {
+		if (current !== null && Math.abs(ahead() - current.ahead) > limits.check.tolerance) update(true);
+	}
+
+	function remake(anew) {
 		const made = missing() === null ? madeOf(wanted) : null;
 		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
@@ -122,7 +136,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		if (made === null) return;
 		const { policy, ranges, interfaces, listeners } = wanted;
 		const graph = createGraph({ exchange: sending, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run });
-		current = { graph, made, ended: false, timer: null };
+		current = { graph, made, ahead: ahead(), ended: false, timer: null };
 		graph.start();
 	}
 
@@ -133,7 +147,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		if (written([wanted.listeners, wanted.interfaces]) === before) return;
 		const { listeners, interfaces } = wanted;
 		if (listeners === null || interfaces === null) return;
-		for (const set of [current, old]) set?.graph.own({ listeners, interfaces });
+		apart(() => {
+			for (const set of [current, old]) set?.graph.own({ listeners, interfaces });
+		});
 	}
 
 	/** Did the call fail through a mistake of ours? Counted, and written down without the name that was asked. */
@@ -155,6 +171,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 	/** Run one call on the current set. When that set was stopped under it, the rejection is `unready`, whatever came out. */
 	async function on(call) {
+		look();
 		const why = missing();
 		if (why !== null || current === null) throw unready(why);
 		const set = current;
@@ -201,6 +218,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			return false;
 		},
 
+		look,
+
 		/** A new set: the memory is empty, the time and what is stored stay. A call that runs stores into the old one. */
 		flush() {
 			if (current !== null) update(true);
@@ -215,6 +234,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		},
 
 		test: ({ to }) => on((graph) => graph.test({ to })),
+
+		/** Why this list can't be asked at all, or null, also where no set could say. */
+		wrong: (to) => current?.graph.wrong(to) ?? null,
 
 		/**
 		 * May a list of forwarders be saved? Null, or why not. `tested`: it has to have passed `test`, since the list, the mode or the
@@ -241,6 +263,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 				ready: reason === null && way && keyed,
 				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
 				clock: time.status(),
+				validation: policy?.validation ?? null,
+				algorithms: { unsupported: keys.unsupported() },
 				running: (current?.graph.running() ?? 0) + (old?.graph.running() ?? 0),
 				fault: faults
 			};

@@ -25,15 +25,31 @@
  * extension still works without them.
  */
 
+import { randomBytes, randomInt } from "node:crypto";
+import { readFileSync } from "node:fs";
+import os from "node:os";
 import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { setWire } from "../../lib/codec.mjs";
+import { createTurn } from "../../lib/turn.mjs";
+import { hold } from "../../lib/live.mjs";
+import { createMemory, createTimeServers } from "../../lib/memory.mjs";
+import { exchangeOf } from "../../lib/network.mjs";
+import { createResolver } from "../../lib/resolver.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
 
 export const name = "resolver";
+
+/** How often the job looks whether something is to do, in milliseconds, and the names of its two registrations. */
+const EVERY = 250;
+const JOB = "digby-ext-resolver.turn";
+const BOOT_JOB = `${JOB}.boot`;
+
+/** What `deactivate` takes down. */
+const offs = [];
 
 export function activate(context) {
 	// Wire this extension's settings declaration to its storage scope so the
@@ -85,8 +101,105 @@ export function activate(context) {
 	// Register node-side commands here (the renderer reaches them via
 	// context.ext.invoke("resolver.<cmd>", …)). Track disposables on context.
 	// context.commands.register("resolver.hello", () => ({ ok: true }));
+
+	begin(context);
+}
+
+/** The machine's boot, on Linux, or null. */
+function bootId() {
+	try {
+		return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+	} catch {
+		return null;
+	}
+}
+
+/** The machine's addresses with their prefixes. */
+const interfaces = () =>
+	Object.values(os.networkInterfaces())
+		.flat()
+		.filter((each) => each?.cidr)
+		.map((each) => ({ address: each.address, prefix: Number(each.cidr.split("/")[1]) }));
+
+/**
+ * Puts the resolver together and lets it run (CLDMV/digby#16). It awaits nothing, and it does nothing in a host that isn't there.
+ * `self` is in-call-only and `activate` is a call, so every surface used later is captured here.
+ */
+function begin(context) {
+	const host = self.host;
+	if (!host) return;
+	const { storage } = context;
+	const get = (key) => storage.get(key);
+	// Runs a function as this package's own work, whoever's call it is in.
+	const apart = host.principal.hold((fn) => fn());
+	const run = host.actions.run;
+	// Each stored value is written in an action of its own, as the package's work whoever's call it is in.
+	const write = (key, value) =>
+		apart(() =>
+			run(`resolver.${key}`, async () => {
+				if ((await storage.set(key, value)) === false) throw new Error(`the value ${key} couldn't be stored`);
+			})
+		);
+
+	// The time servers first: rummage asks them before it asks anything else.
+	const times = createTimeServers({ get, write, configure: host.time?.configure });
+	apart(() => times.start());
+
+	let booted;
+	const boot = () => (booted === undefined ? (booted = bootId()) : booted);
+	const resolver = createResolver({
+		exchange: exchangeOf(),
+		clock: {
+			now: () => performance.now(),
+			wall: () => Date.now() / 1000,
+			timers: {
+				set: (fn, ms) => setTimeout(fn, ms).unref(),
+				clear: (timer) => clearTimeout(timer)
+			}
+		},
+		random: { int: (max) => randomInt(max), bytes: (size) => randomBytes(size) },
+		memory: createMemory({ get, write, uptime: () => os.uptime(), boot }),
+		later: (ms, fn) => {
+			const timer = setTimeout(() => apart(fn), ms);
+			timer.unref();
+			return () => clearTimeout(timer);
+		},
+		warn: (line) => console.warn(line),
+		apart
+	});
+
+	const recordsQuery = host.records.query;
+	const settingsGet = storage.settings.get;
+	const turn = createTurn({
+		resolver,
+		record: () => recordsQuery("resolver-policy"),
+		ranges: () => settingsGet("privateRanges"),
+		interfaces
+	});
+	hold({ resolver, apart, times, stale: turn.stale, mark: turn.mark });
+
+	// A listener only marks: what it started would run as the person whose save set it off.
+	offs.push(
+		context.events.on("data:changed", (frame) => {
+			if (frame?.type === "resolver-policy") turn.mark("policy");
+		})
+	);
+	const off = self.slothlet.event.on(`settings:changed:${host.settings.owner()}`, ({ key }) => {
+		if (key === "privateRanges") turn.mark("ranges");
+	});
+	if (typeof off === "function") offs.push(off);
+	const jobs = [host.scheduler.every(EVERY, turn.run, { name: JOB }), host.scheduler.once(0, turn.run, { name: BOOT_JOB })];
+	offs.push(
+		...jobs.map((job) => () => job.cancel()),
+		() => {
+			turn.stop();
+			hold(null);
+			resolver.stop();
+		}
+	);
 }
 
 export function deactivate() {
-	// Tear down anything not auto-disposed.
+	// Jobs and listeners first, so that nothing starts what was just stopped.
+	while (offs.length) offs.shift()();
 }

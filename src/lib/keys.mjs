@@ -36,6 +36,7 @@ const strong = (record) => record.data.digestType === 2 || record.data.digestTyp
 export function createKeys({ run = cryptoVerify } = {}) {
 	// Empty until prove() has finished: nothing is supported before.
 	let proven = new Set();
+	let failed = [];
 
 	const keys = Object.freeze({
 		/**
@@ -61,8 +62,12 @@ export function createKeys({ run = cryptoVerify } = {}) {
 				})
 			);
 			proven = new Set(results.filter((result) => result.reason === null).map((result) => result.algorithm));
-			return results.filter((result) => result.reason !== null);
+			failed = results.filter((result) => result.reason !== null);
+			return failed;
 		},
+
+		/** @returns {number[]} the algorithms whose check failed at the last `prove`, none before it */
+		unsupported: () => failed.map((each) => each.algorithm),
 
 		/**
 		 * @param {number} algorithm
