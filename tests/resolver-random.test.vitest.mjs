@@ -38,8 +38,8 @@ import { createRandom } from "./helpers/random.mjs";
 
 const RUNS = 300;
 const STEPS = 24;
-/** An address of the machine that is no server of anybody. */
-const MORE = "10.0.10.12";
+/** A server of the tree that the listeners take for one of ours now and then. */
+const MORE = PLAIN;
 
 const POLICIES = {
 	recursive: () => policy(),
@@ -94,7 +94,7 @@ async function run(seed, met) {
 
 	const events = {
 		question: () => {
-			const name = `q${calls.length}.example.com.`;
+			const name = `q${calls.length}.${pick(["example.com.", "plain.com."])}`;
 			if (wanted === "forward" && listening && applied && !stopped) forwarded.add(name);
 			const client = pick(["inside", "outside"]);
 			calls.push({ name, out: watched(world.resolve(name, { client })) });

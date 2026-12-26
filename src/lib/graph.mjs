@@ -143,6 +143,16 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 
 	const addresses = () => mine.interfaces.map((each) => each.address);
 
+	/** A call that a set which is replaced still waits for. */
+	async function counted(call) {
+		running++;
+		try {
+			return await call();
+		} finally {
+			running--;
+		}
+	}
+
 	/** The listeners and the machine's addresses, whole. The list of forwarders is judged again: one may have become ours. */
 	function own(next) {
 		mine = { ...mine, ...next };
@@ -162,7 +172,7 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 				servers.families.addresses(addresses());
 			}
 			if (trust !== undefined) anchors.start();
-			// One that asks us back is then known before the first question goes round in a circle.
+			// Each forwarder once, so that `passes` knows of it and a silent one is found out at once.
 			if (forward.current().mode === "forward") trial.test({ to: policy.forward.to }).catch(() => {});
 		},
 
@@ -179,24 +189,19 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 
 		own,
 
-		async resolve(question, options) {
+		resolve(question, options) {
 			const signal = options.signal ? AbortSignal.any([options.signal, life.signal]) : life.signal;
-			running++;
-			try {
-				return await resolve(question, { ...options, signal });
-			} finally {
-				running--;
-			}
+			return counted(() => resolve(question, { ...options, signal }));
 		},
 
-		/** How many calls run. */
+		/** How many calls run, a test of forwarders among them. */
 		running: () => running,
 
 		/** A query that arrived: is it one of ours? See back.mjs. */
 		arrived: (bytes, from) => back.arrived(bytes, from),
 
 		wrong: (to) => forward.wrong(to),
-		test: ({ to }) => trial.test({ to }),
+		test: ({ to }) => counted(() => trial.test({ to })),
 		passes: ({ to, validation }) => trial.passes({ to, validation }),
 
 		/** What the parts say, each in its own words. */

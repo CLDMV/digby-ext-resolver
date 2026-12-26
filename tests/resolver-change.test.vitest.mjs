@@ -81,6 +81,29 @@ describe("a change of the policy", () => {
 		expect(slow.done === null ? null : came(slow.done)).toEqual(["unready"]);
 	});
 
+	it("W4b: a second old set would be one too many: the older one is stopped at once", async () => {
+		const world = await createWorld().start();
+		world.hold = true;
+		const first = watched(world.resolve("www.example.com.", { deadline: world.clock.now() + 60_000 }));
+		await world.clock.run(0);
+		world.apply(policy({ minimise: false }));
+		const second = watched(world.resolve("www.example.com.", { deadline: world.clock.now() + 60_000 }));
+		await world.clock.run(0);
+		expect([first.done, second.done]).toEqual([null, null]);
+		world.apply(policy());
+		await world.clock.run(0);
+		expect([first.done === null ? null : came(first.done), second.done]).toEqual([["unready"], null]);
+	});
+
+	it("waits for a running test of the forwarders as for a call", async () => {
+		const world = await forwarding({ tree: { drop: [FWD] } }).start(forwardTo(FWD));
+		const test = watched(world.resolver.test({ to: [{ address: FWD }] }));
+		await world.clock.run(10);
+		world.apply(forwardTo(SECOND));
+		await world.clock.run(10_000);
+		expect(test.done?.value?.map((each) => each.reached)).toEqual([false]);
+	});
+
 	it("W5: no policy, an unusable list and a forwarder that became ours: unready, and nothing is sent", async () => {
 		const world = await forwarding().start(forwardTo(FWD));
 		const asked = async () => {
@@ -208,7 +231,7 @@ describe("forwarders", () => {
 		}
 	});
 
-	it("tests every forwarder once at the start, and knows one that asks back before the first question", async () => {
+	it("tests every forwarder once at the start", async () => {
 		const world = await forwarding().start(forwardTo(FWD, SECOND));
 		const names = world.sent().filter((each) => each.endsWith(".com. A"));
 		expect(names.filter((each) => each.startsWith(`${FWD} `)).length).toBe(1);

@@ -24,7 +24,7 @@ Stopping ends everything at once: running questions get `unready`, nothing is se
 
 ## How a set starts
 
-A resolver that walks from the root asks for the root's servers and tries the address families, then fetches the root's keys. With forwarders nothing is asked of the root, no family is tried, the keys come from the forwarders, and each forwarder is tested once, so one that asks Digby back is known before the first question would go round in a circle. With checking off the keys aren't fetched.
+A resolver that walks from the root asks for the root's servers and tries the address families, then fetches the root's keys. With forwarders nothing is asked of the root, no family is tried, the keys come from the forwarders, and each forwarder is tested once. With checking off the keys aren't fetched.
 
 A stored value that isn't read within 2 seconds counts as not there.
 

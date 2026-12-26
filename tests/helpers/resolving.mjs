@@ -39,8 +39,9 @@ export const PLAIN = "203.0.113.9";
 export const WWW = "203.0.113.80";
 
 /** The signed tree of owned.mjs with `plain.com.` beside it, unsigned. `more` replaces or adds zones. */
-export const tree = (more = {}) =>
+export const tree = (more = {}, parent = "nx") =>
 	signedTree({
+		parent,
 		others: {
 			"com.": {
 				at: COM,

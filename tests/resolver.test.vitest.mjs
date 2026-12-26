@@ -30,7 +30,6 @@ import {
 	OURS,
 	PLAIN,
 	policy,
-	REAL,
 	ROOT,
 	SECOND,
 	tree,
@@ -38,6 +37,7 @@ import {
 	WWW
 } from "./helpers/resolving.mjs";
 import { createMemory } from "./helpers/anchors.mjs";
+import { settle } from "./helpers/asking.mjs";
 import { delegate } from "./helpers/trusting.mjs";
 
 /** Forwarders that know the whole tree. */
@@ -119,10 +119,15 @@ describe("the whole set", () => {
 
 describe("what connects the parts", () => {
 	it("a name server at our own address is not asked", async () => {
-		const world = await createWorld({ texts: tree({ "com.": { at: "198.51.100.2", zone: delegate("loop.com.", "ns1.loop.com.", OURS) } }) }).start();
+		const ours = "203.0.113.77";
+		const texts = tree({ "com.": { at: "198.51.100.2", zone: delegate("loop.com.", "ns1.loop.com.", ours) } });
+		const world = createWorld({ texts });
+		world.listen([...LISTENERS, { address: ours, port: 53 }]);
+		world.apply(policy({ validation: "off" }));
+		await world.clock.run(0);
 		const mark = world.mark();
 		expect(came(await world.question("www.loop.com."))).toEqual(["loop"]);
-		expect(world.sent(mark).filter((each) => each.startsWith(`${OURS} `))).toEqual([]);
+		expect(world.sent(mark).filter((each) => each.startsWith(`${ours} `))).toEqual([]);
 	});
 
 	it("a forwarder that asks us back is marked, passed over and shown so", async () => {
@@ -145,11 +150,11 @@ describe("what connects the parts", () => {
 	});
 
 	it("a forwarder that is silent is shown down, and is left alone once the list can't be used", async () => {
-		const world = await forwarding([FWD, SECOND], { tree: { drop: [{ at: FWD, type: "A" }, { at: FWD, type: "DNSKEY" }] } }).start(
-			forwardTo(FWD, SECOND)
-		);
-		for (let i = 0; i < 6; i++) await world.question(`n${i}.example.com.`);
-		await world.clock.run(30_000);
+		const world = await forwarding([FWD, SECOND], { tree: { drop: [FWD] } }).start(forwardTo(FWD, SECOND));
+		for (let i = 0; i < 8; i++) {
+			await world.question(`n${i}.example.com.`);
+			await world.clock.run(3_000);
+		}
 		expect(world.resolver.status().forward.servers[0].down).toBe(true);
 		world.listen([...LISTENERS, { address: SECOND, port: 53 }]);
 		await world.clock.run(5_000);
@@ -158,16 +163,36 @@ describe("what connects the parts", () => {
 		expect([world.resolver.status().reason, world.sent(mark)]).toEqual(["forward", []]);
 	});
 
-	it("a hidden name is not asked for a client outside, behind a CNAME either", async () => {
+	it("leaves the one a question came from out of it, when that one asks us back", async () => {
+		const back = (stand, world) => {
+			const through = (send) => (options) => {
+				if (options.to.address === FWD) queueMicrotask(() => world.resolver.own(options.data, { address: FWD }));
+				return send.call(stand, options);
+			};
+			return { udp: through(stand.udp), tcp: through(stand.tcp) };
+		};
+		const world = await forwarding([FWD], { exchange: back }).start(forwardTo(FWD));
+		await world.clock.run(10_000);
+		expect(came(await world.question("www.example.com.", { asker: FWD }))).toEqual(["loop"]);
+	});
+
+	it("keeps a hidden name out of what a client outside is given", async () => {
 		const world = await createWorld({
-			zones: [{ name: "home.example.net.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] }],
+			zones: [{ name: "home.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] }],
 			texts: tree({
-				"example.com.": { at: "203.0.113.5", zone: "in CNAME nas.home.example.net.", sign: { algorithm: 13 } }
+				"example.com.": { at: "203.0.113.5", zone: "home A 203.0.113.84\nwww A 203.0.113.80", sign: { algorithm: 13 } }
 			})
 		}).start();
-		const mark = world.mark();
-		await world.question("in.example.com.", { client: "outside" });
-		expect(world.sent(mark).filter((each) => each.includes("home.example.net."))).toEqual([]);
+		const out = await world.question("homf.example.com.", { client: "outside" });
+		const owners = out.value.authorities.map((record) => record.name.toLowerCase());
+		expect([out.value.rcode, owners.length > 0, owners.includes("home.example.com.")]).toEqual([3, true, false]);
+	});
+
+	it("checks a zone of ours for a client outside when nothing above it is hidden", async () => {
+		const zones = [{ name: "lan.example.com.", kind: "stub", to: ["10.0.10.53"] }];
+		const world = await createWorld({ zones, texts: tree({}, "ds") }).start();
+		const route = { ...world.engine.route(false, "www.lan.example.com."), above: "public" };
+		expect(came(await world.question("www.lan.example.com.", { client: "outside", route }))).toEqual([["10.0.30.7"], true]);
 	});
 
 	it("keeps a proof the checking found, and answers the next name from it", async () => {
@@ -179,22 +204,30 @@ describe("what connects the parts", () => {
 	});
 
 	it("shuts a family that another answers for, and sends nothing to its servers", async () => {
-		const roots = [ROOT, "198.51.100.9"];
+		const roots = [ROOT, "198.51.100.9", "2001:db8::1"];
 		let foreign = false;
 		const change = (message, about) =>
-			foreign && roots.includes(about.address) ? { ...message, flags: { ...message.flags, aa: false, ra: true } } : message;
-		const world = await createWorld({ roots, tree: { change } }).start();
+			foreign && !about.address.includes(":") && roots.includes(about.address)
+				? { ...message, flags: { ...message.flags, aa: false, ra: true } }
+				: message;
+		const at = (six) => ({ interfaces: [...INTERFACES, { address: six, prefix: 64 }] });
+		const world = await createWorld({ roots, tree: { change } }).start(policy(), at("2001:db8:1::1"));
 		await world.question("www.plain.com.");
 		foreign = true;
-		await world.clock.run(3_000_000);
-		expect(world.resolver.status().root.intercepted).toBe(true);
+		// A new address in the same network: no new set, and the families are tried again.
+		world.apply(policy(), at("2001:db8:1::2"));
+		await world.clock.run(5_000);
+		expect(world.resolver.status().root).toMatchObject({ intercepted: false, redirected: [4] });
 		const mark = world.mark();
 		await world.question("mail.plain.com.");
 		expect(world.sent(mark).filter((each) => each.startsWith(`${PLAIN} `))).toEqual([]);
 	});
 
 	it("takes the time from the root's signatures, for the keys and every check", async () => {
-		const world = await createWorld({ wall: REAL - 5 * 365 * 86_400 }).start();
+		const world = createWorld();
+		// The zones are signed for now; the machine's clock is five years behind.
+		world.clock.shift(-5 * 365 * 86_400);
+		await world.start();
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
 		expect(world.resolver.status().clock.state).toBe("root");
 	});
@@ -272,15 +305,22 @@ describe("the stored time", () => {
 describe("a mistake of ours", () => {
 	it("W11: is counted each time and written down once a minute, without the name", async () => {
 		const world = await createWorld().start();
-		const stop = () => {
-			throw new TypeError("nas.example.com. is no function");
+		const broken = () => {
+			const question = {
+				name: "nas.example.com.",
+				type: 1,
+				get class() {
+					throw new TypeError("nas.example.com. is no function");
+				}
+			};
+			return settle(world, world.resolver.resolve(question, world.asking("nas.example.com.")));
 		};
-		for (let i = 0; i < 100; i++) expect(came(await world.question("nas.example.com.", { stop }))).toEqual(["failed"]);
+		for (let i = 0; i < 100; i++) expect(came(await broken())).toEqual(["failed"]);
 		expect([world.resolver.status().fault, world.warnings.length]).toEqual([100, 1]);
 		expect(world.warnings[0]).toContain("TypeError");
 		expect(world.warnings[0]).not.toContain("nas.example.com");
 		await world.clock.run(60_000);
-		await world.question("nas.example.com.", { stop });
+		await broken();
 		expect(world.warnings.length).toBe(2);
 	});
 });
