@@ -20,7 +20,7 @@
  * other dates; nothing is sent to a time server.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createTime } from "../src/lib/time.mjs";
 import { dated } from "../src/lib/verify.mjs";
 import { view } from "../src/lib/view.mjs";
@@ -36,12 +36,26 @@ const YEAR = 365 * DAY;
 const EXAMPLE = "203.0.113.5";
 const PLAIN = "203.0.113.9";
 
+/** The signatures that were changed, as "name type". */
+const changed = new Set();
+beforeEach(() => changed.clear());
+
+/** The changed ones are really served: those sets were signed anew, or spoilt, and asked for. */
+function wentOut(world, ...sets) {
+	const asked = world.sent().map((line) => line.split(" ").slice(1).join(" ").toLowerCase());
+	for (const [name, kind] of sets) {
+		expect(changed, `${name} ${kind}: signed otherwise`).toContain(`${name} ${type[kind]}`);
+		expect(asked, `${name} ${kind}: asked for`).toContain(`${name} ${kind}`);
+	}
+}
+
 /** Each signature's dates, or its octets, as `pick` says: `[inception, expiration]` from `REAL`, "wrong", or nothing to leave it. */
 const resigned = (pick) => (records, signer) =>
 	records.map((each) => {
 		if (each.type !== type.RRSIG) return each;
 		const made = pick(each.name.toLowerCase(), each.data.typeCovered);
 		if (made === undefined) return each;
+		changed.add(`${each.name.toLowerCase()} ${each.data.typeCovered}`);
 		if (made === "wrong") return { ...each, data: { ...each.data, signature: each.data.signature.map((octet, i) => (i === 0 ? octet ^ 1 : octet)) } };
 		const set = records.filter((other) => other.type === each.data.typeCovered && wire.domain.equal(other.name, each.name));
 		return signer.sign(set, { inception: REAL + made[0], expiration: REAL + made[1] });
@@ -113,6 +127,7 @@ describe("the names of the time servers while the clock is wrong", () => {
 		for (const name of ["below.time.example.com.", "target.example.com.", "bad.example.com.", "old.example.com.", "www.example.com."]) {
 			failed(await world.got(name));
 		}
+		wentOut(world, ["bad.example.com.", "A"], ["old.example.com.", "A"]);
 	});
 
 	it("K10b2: a right clock answers a signature that ended after the line, and none that ended before it", async () => {
@@ -120,6 +135,7 @@ describe("the names of the time servers while the clock is wrong", () => {
 		failed(await world.got("old.example.com."));
 		expect(await world.got("late.example.com.")).toEqual([["203.0.113.89"], false]);
 		expect(Math.max(...(await world.ttls("late.example.com.")))).toBeLessThanOrEqual(60);
+		wentOut(world, ["old.example.com.", "A"], ["late.example.com.", "A"]);
 	});
 
 	it.each([2, 8, 12])("K10d: %i days ahead at a start, then two servers agree", async (days) => {
@@ -131,6 +147,7 @@ describe("the names of the time servers while the clock is wrong", () => {
 		const world = await wrongBy(days * DAY, { texts: texts(dates) });
 		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
 		expect(await world.got("ntp.plain.com.")).toEqual([["203.0.113.95"], false]);
+		wentOut(world, [".", "DNSKEY"], ["com.", "DNSKEY"], ["example.com.", "DNSKEY"]);
 		// The key set that has ended serves the late way alone.
 		if (days === 12) expect(world.resolver.status().anchors.state).toBe("none");
 		const base = world.clock.wall() * 1000 - world.clock.now();
