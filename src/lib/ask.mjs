@@ -180,6 +180,7 @@ function classify(message, question, zone, server) {
  *   `notice(info, call)`, optional, hears every reply of a server of
  *   the internet before anything is noted from what it says: `false` or a throw drops the reply. It is asked once for each
  *   exchange, with the first call that waits, and what it says holds for every call that shares it.
+ *   `told({ server, name, message })`, optional, hears what a global forwarder says to a client's question, once for each exchange.
  *
  * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the
  * internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any more. Without it no family is ever shut. The root's own question

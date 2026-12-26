@@ -92,7 +92,8 @@ function quiet(value) {
 /**
  * @param {{ ranges: object, question: (call: object) => Function | undefined }} options `ranges` from ranges.mjs. `question` gives
  *   the guarded `address` of a call: `walk.question`. `asks(server, address)` says whether a query from that address comes from that
- *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root
+ *   server, which is known to ask Digby back: `back.asks`. `forward` from forward.mjs; without it everything begins at the root.
+ *   `kept(name)`: does this name stay in the house, and go to no server without a route (`homes.holds`)? Without it none does
  */
 export function createWhere({ ranges, question, asks = () => false, forward, kept = () => false }) {
 	/** Digby's own addresses, as `own.set` gave them; null before the first time. */
