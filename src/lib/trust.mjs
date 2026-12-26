@@ -180,13 +180,14 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 	/**
 	 * The one place that says which entry of the administrator counts for a record of a name. A DS record of a name belongs to the zone
-	 * above it, so there that name is looked up. A check that is left out for it is noted in the call, unless `noting` is false.
+	 * above it, so there that name is looked up. A check that is left out for it is noted in the call. `keys`: the closest entry with
+	 * keys, as if no check were switched off.
 	 */
-	function exceptionAt(work, name, type, noting = true) {
+	function exceptionAt(work, name, type, keys = false) {
 		if (exceptions === undefined) return null;
 		const of = type === types().DS && count(name) > 0 ? (count(name) === 1 ? "." : last(name, count(name) - 1)) : name;
-		const entry = exceptions.closest(of, { strict: work.strict });
-		if (noting && entry?.kind === "unchecked") work.unchecked.add(entry.name);
+		const entry = exceptions.closest(of, { strict: keys || work.strict });
+		if (entry?.kind === "unchecked") work.unchecked.add(entry.name);
 		return entry;
 	}
 
@@ -980,9 +981,9 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		if (name !== undefined && how.start.from?.kind === "forward" && !within(name, how.start.zone)) return null;
 		// What a zone's own servers say of its DS is not theirs to say. It is handed on as it came and never bogus (design 5.2).
 		if (found?.itself) return null;
-		// Own keys at or below the route's zone: a name they hold is checked whatever the route says, for every client. Whether a
-		// check is left out is noted where it is left out, not here.
-		const entry = of === undefined ? null : exceptionAt(work, of, type, false);
+		// Own keys at or below the route's zone: a name they hold is checked whatever the route says, for every client. That holds
+		// below them too where the check is switched off: it is left out, and noted, where it would be made.
+		const entry = of === undefined ? null : exceptionAt(work, of, type, true);
 		if (entry?.kind === "keys" && within(entry.name, how.start.zone)) return { ...how, keys: entry.name };
 		const { gate } = way(how);
 		if (gate === "none" || shielded(work, how.start.zone)) return null;

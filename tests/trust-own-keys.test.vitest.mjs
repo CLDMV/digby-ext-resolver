@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { another, CORP, excepting, off, own, said } from "./helpers/excepting.mjs";
+import { REAL } from "./helpers/trusting.mjs";
 
 const ask = async (world, name, more) => said(await world.question(name, more));
 const CORP_ROUTE = (above) => [{ name: "corp.home.", kind: "stub", to: [CORP], ...(above !== undefined && { above }) }];
@@ -51,6 +52,16 @@ describe("own keys", () => {
 		});
 		await stripped.entries([own("corp.home.", [stripped.line("corp.home.")])]);
 		expect(await ask(stripped, "www.corp.home.")).toEqual(["bogus"]);
+	});
+
+	it("D6: a check switched off below them on a route is said, and lasts no longer", async () => {
+		const world = await excepting({ zones: CORP_ROUTE() });
+		await world.entries([own("corp.home.", [world.line("corp.home.")]), off("www.corp.home.", { until: REAL + 100 })]);
+		for (const client of ["inside", "outside"]) {
+			const out = await world.question("www.corp.home.", { client });
+			expect(said(out), client).toEqual([["10.0.34.1"], false, ["www.corp.home."]]);
+			expect(out.value.answers[0].ttl, client).toBeLessThanOrEqual(100);
+		}
 	});
 
 	it("D6b: wait for no root key", async () => {
