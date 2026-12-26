@@ -27,7 +27,9 @@ import { createVerify } from "./verify.mjs";
 /** DS digest types (RFC 4509, RFC 6605). 1 is SHA-1, taken only when there is nothing better. */
 const digests = Object.freeze({ 1: "sha1", 2: "sha256", 4: "sha384" });
 
-const strong = (record) => record.data.digestType === 2 || record.data.digestType === 4;
+/** The digest types that count for more than SHA-1, each with the octets of its digest. */
+export const STRONG = Object.freeze({ 2: 32, 4: 48 });
+const strong = (record) => Object.hasOwn(STRONG, record.data.digestType);
 
 /** The digest of a DS record over a DNSKEY record's data (RFC 4034 5.1.4): the owner name and the DNSKEY rdata. */
 export const digestOf = (owner, data, digestType) =>

@@ -21,7 +21,7 @@
 import { wire } from "./codec.mjs";
 import { fold } from "./cut.mjs";
 import { algorithms, flag, readKey } from "./dnskey.mjs";
-import { digestOf } from "./keys.mjs";
+import { digestOf, STRONG } from "./keys.mjs";
 import { limits } from "./limits.mjs";
 
 /** What a person reads when an entry is refused, by its reason. */
@@ -44,9 +44,6 @@ const FIELDS = Object.freeze({
 	keys: Object.freeze(["name", "kind", "keys", "note"])
 });
 const KNOWN = new Set(Object.values(FIELDS).flat());
-
-/** Octets of the digest of each digest type that is taken. */
-const DIGEST = Object.freeze({ 2: 32, 4: 48 });
 
 /** A refused field and why. */
 class Refused extends Error {
@@ -92,7 +89,7 @@ function dsOf(name, line) {
 			if (!/^\d+\s+\d+\s+\d+\s+[0-9a-f][0-9a-f\s]*$/i.test(text)) return null;
 			data = rdata.parse(DS, text);
 		}
-		const usable = Object.hasOwn(algorithms, data.algorithm) && data.digest.length === DIGEST[data.digestType];
+		const usable = Object.hasOwn(algorithms, data.algorithm) && data.digest.length === STRONG[data.digestType];
 		return usable ? data : null;
 	} catch {
 		return null;

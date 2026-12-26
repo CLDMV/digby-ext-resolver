@@ -67,7 +67,8 @@ describe("D5, D9: an entry and who may write it", () => {
 
 	it("sets the time a check was switched off itself, and keeps one entry per name", async () => {
 		const before = now();
-		await save(off({ name: "Broken.Example.", from: 5, sample: "www.broken.example." }));
+		const first = save(off({ name: "Broken.Example.", from: 5, sample: "www.broken.example." }));
+		await expect(first.then(() => "saved")).resolves.toBe("saved");
 		const [row] = rows();
 		expect(row.name).toBe("broken.example.");
 		expect(row.from).toBeGreaterThanOrEqual(before - 1);

@@ -811,14 +811,14 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/**
 	 * Is this set signed by its zone? `floor` is the zone whose server sent it. `raw`: it came along with a referral, so nothing is
 	 * asked about a missing signature. `above`: the signer lies strictly above the owner, as it always does for DS.
-	 * `origin` is that of the reply the set came in.
+	 * `origin` is that of the reply the set came in. `of`: the name whose entry counts, where that isn't the set's own.
 	 * @returns {Promise<object>} with `origin` (the zone's) and `fault` beside what `set` gives
 	 */
-	async function check(work, how, set, floor, { origin, raw = false, above = false }) {
+	async function check(work, how, set, floor, { origin, raw = false, above = false, of }) {
 		const { name, type } = set;
 		const none = { ttl: set.ttl, signature: null, labels: null, wildcard: false };
 		const failed = (zone, reason, fault, from) => ({ ...none, ...bogus(zone, reason, fault, { origin: from }) });
-		const entry = exceptionAt(work, name, type);
+		const entry = of === undefined ? exceptionAt(work, name, type) : exceptionAt(work, of);
 		if (entry?.kind === "unchecked") return { ...none, ...insecure(entry.name) };
 		if (set.records.length > limits.check.records) return failed(floor, "signature", "reply", "public");
 		const { DS, DNSKEY } = types();
@@ -850,11 +850,14 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		}
 	}
 
-	/** A set of a denial: checked once in a call. */
+	/**
+	 * A set of a denial: checked once in a call. It is the signing zone's word about the name that is denied, so an entry for the set's
+	 * own name says nothing about it.
+	 */
 	function proof(work, how, set, zone, origin) {
 		const held = work.proofs.get(set.records[0]);
 		if (held !== undefined && same(held.zone, zone)) return held.out;
-		const out = check(work, how, { ...set, signatures: signedBy(set, zone) }, zone, { origin });
+		const out = check(work, how, { ...set, signatures: signedBy(set, zone) }, zone, { origin, of: zone });
 		work.proofs.set(set.records[0], { zone, out });
 		return out;
 	}

@@ -47,6 +47,17 @@ describe("a check that is off", () => {
 		expect(await ask(world, "a.wild.broken.com.")).toEqual(UNCHECKED("203.0.113.103", "broken.com."));
 	});
 
+	it.each([
+		["a sibling of the zone", off("other.com."), "ox.com.", "A", 3],
+		["a sibling inside a zone", off("host.other.com."), "i.other.com.", "A", 3],
+		["an unsigned delegation, asked for its DS", off("plain.com."), "plain.com.", "DS", 0]
+	])("leaves a proof alone whose record belongs to a name with an entry: %s", async (_, entry, name, type, rcode) => {
+		const world = await excepting();
+		await world.entries([entry]);
+		const out = await world.question(name, { type });
+		expect([out.error?.code, out.value?.rcode, out.value?.authenticated, out.value?.unchecked]).toEqual([undefined, rcode, true, undefined]);
+	});
+
 	it("is checked in full for a strict call, and nothing unchecked was kept for it (D3f)", async () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.")]);
@@ -93,6 +104,7 @@ describe("a check that is off", () => {
 	it("D3c: leaves the DS of the domain to the zone above, and doesn't take an entry that is off for too long", async () => {
 		const world = await excepting();
 		await world.entries([off("broken.com.")]);
+		expect(await ask(world, "www.broken.com.")).toEqual(UNCHECKED("203.0.113.101", "broken.com."));
 		const ds = await world.question("broken.com.", { type: "DS" });
 		expect([ds.value.authenticated, ds.value.unchecked]).toEqual([true, undefined]);
 		await world.entries([off("broken.com.", { from: REAL - 25 * DAY, until: REAL + 5 * DAY })]);

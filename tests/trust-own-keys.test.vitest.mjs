@@ -20,6 +20,13 @@ describe("own keys", () => {
 		expect(dsAsked(world, "sub.broken.com.")).toEqual([]);
 	});
 
+	it("leave a proof alone whose record belongs to their name", async () => {
+		const world = await excepting();
+		await world.entries([own("host.other.com.", [world.line("other.com.")])]);
+		const out = await world.question("i.other.com.");
+		expect([out.error?.code, out.value?.rcode, out.value?.authenticated]).toEqual([undefined, 3, true]);
+	});
+
 	it("make a sound zone secure below a broken one", async () => {
 		const world = await excepting();
 		expect(await ask(world, "www.sub.broken.com.")).toEqual(["bogus"]);
@@ -69,8 +76,9 @@ describe("own keys", () => {
 	});
 
 	it("D7: with a line for the old key and one for the new, hold before and after the change", async () => {
-		const before = await excepting();
-		const after = await excepting();
+		// The zone above holds the DS of another key, so that only the lines can make it secure.
+		const before = await excepting({ parent: ["other.com."] });
+		const after = await excepting({ parent: ["other.com."] });
 		const lines = [before.line("other.com."), after.line("other.com.")];
 		expect(lines[0]).not.toBe(lines[1]);
 		for (const world of [before, after]) {
