@@ -30,7 +30,7 @@ const digests = Object.freeze({ 1: "sha1", 2: "sha256", 4: "sha384" });
 const strong = (record) => record.data.digestType === 2 || record.data.digestType === 4;
 
 /** The digest of a DS record over a DNSKEY record's data (RFC 4034 5.1.4): the owner name and the DNSKEY rdata. */
-const digestOf = (owner, data, digestType) =>
+export const digestOf = (owner, data, digestType) =>
 	createHash(digests[digestType])
 		.update(wire().domain.octets(owner))
 		.update(wire().rdata.canonical(wire().constants.type().DNSKEY, data))

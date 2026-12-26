@@ -246,6 +246,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 		look,
 
+		/** Digby's time, seconds. */
+		now: () => time.wall(),
+
 		/** A new set: the memory is empty, the time and what is stored stay. A call that runs stores into the old one. */
 		flush() {
 			if (current !== null) update(true);

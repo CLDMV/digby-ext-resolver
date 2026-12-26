@@ -47,7 +47,9 @@ export default {
 	requires: ["@cldmv/digby-ext-wire"],
 	// The policy (CLDMV/digby#16): one record. No record means the defaults.
 	records: {
-		"resolver-policy": { scope: "org", title: "resolver policy", unique: ["key"] }
+		"resolver-policy": { scope: "org", title: "resolver policy", unique: ["key"] },
+		// One domain's DNSSEC check switched off for a while, or keys of the administrator's own for it (CLDMV/digby#118).
+		"resolver-trust": { scope: "org", title: "resolver trust", unique: ["name"] }
 	},
 	// The record's write announces itself content-free; the job reads it again.
 	subscribes: ["data:changed"],

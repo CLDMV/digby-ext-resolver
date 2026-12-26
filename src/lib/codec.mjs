@@ -33,6 +33,7 @@ const REQUIRED = [
 	"rdata.encode",
 	"rdata.decode",
 	"rdata.parse",
+	"record.parse",
 	"type.mnemonic",
 	"domain.equal",
 	"domain.within",
