@@ -28,14 +28,12 @@
 
 import { redirects, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { fold } from "./cut.mjs";
 import { limits } from "./limits.mjs";
 import { sets } from "./sets.mjs";
 
 /** The codes of design 3.4. Anything else is `failed`. */
 const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
-
-/** A name as `stop`, `hidden` and `address` get it: folded as the engine folds its names. */
-export const fold = (name) => wire().domain.canonical(name).toLowerCase();
 
 /** For CNAME and ANY the records at the name itself are the answer, and nothing is followed. */
 function followed(type) {
