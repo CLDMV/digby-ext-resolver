@@ -409,6 +409,7 @@ describe("forged and lost", () => {
 		zones["other."] = { at: OTHER, zone: "www A 10.0.10.9" };
 		const world = await createTrustWorld(zones, { tree: { change: both } });
 		await world.run((work, call) => world.find(call, "probe.sub.example.com.").catch(() => null));
+		expect(forged).toBe(true);
 		world.forget();
 		expect(said(await world.zone(SUB_ZONE))).toBe("secure null");
 	});
@@ -492,8 +493,10 @@ describe("denials", () => {
 		const name = "www.example.org.";
 		for (const rcode of [0, 3]) {
 			let world;
+			let forged = 0;
 			const change = (message, asked) => {
 				if (asked.name !== name || asked.type !== type.A || asked.address !== OTHER) return message;
+				forged++;
 				const unsigned = world.tree.signed("unsigned.example.org.");
 				const owner = "x.unsigned.example.org.";
 				const authorities = unsigned.filter((each) => each.name === owner && (each.type === type.NSEC || signs(each, type.NSEC, owner)));
@@ -501,6 +504,7 @@ describe("denials", () => {
 			};
 			world = await createTrustWorld(zones, { tree: { change } });
 			expect(said(await world.look(name)), `rcode ${rcode}`).toMatch(/^bogus /);
+			expect(forged, `rcode ${rcode}`).toBe(1);
 		}
 	});
 

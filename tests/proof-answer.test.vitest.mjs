@@ -23,7 +23,7 @@ import { optionsFor, world as walking } from "./helpers/answering.mjs";
 import { asked, came, ended, signedWorld, unsigned } from "./helpers/answering-signed.mjs";
 import { settle } from "./helpers/asking.mjs";
 import { wire } from "./helpers/codec.mjs";
-import { createOwned, EXAMPLE, PUBLISHED, RECORDS, SIGN, signedTree, STUB } from "./helpers/owned.mjs";
+import { came as given, createOwned, EXAMPLE, PUBLISHED, RECORDS, SIGN, signedTree, STUB } from "./helpers/owned.mjs";
 import { proofs } from "./helpers/proving.mjs";
 import { chain, COM, delegate, ROOT, type, wrong } from "./helpers/trusting.mjs";
 import { createEngine } from "./helpers/zones.mjs";
@@ -178,10 +178,12 @@ describe("how long, and what may change it", () => {
 	const spoilt = (each) => (each.type === type.RRSIG && each.data.typeCovered === type.NSEC ? wrong(each, 1) : [each]);
 
 	it.each([
-		["an unsigned denial", (list) => unsigned(list)],
-		["a bogus one", (list) => list.flatMap(spoilt)],
-		["good records with an unsigned SOA", (list) => list.filter(soaUnsigned)]
-	])("N5c: %s neither prolongs nor changes what is kept", async (_, edit) => {
+		// Without a signature the name could be a zone of its own, and its DS is asked for. That proof is unsigned too, so the cuts on the
+		// way are dropped, as one of them may be forged. The parents are asked for them again, and the zone itself isn't.
+		["an unsigned denial", (list) => unsigned(list), [`${ROOT} nz.example.com. A`, `${COM} nz.example.com. A`]],
+		["a bogus one", (list) => list.flatMap(spoilt), []],
+		["good records with an unsigned SOA", (list) => list.filter(soaUnsigned), []]
+	])("N5c: %s neither prolongs nor changes what is kept", async (_, edit, parents) => {
 		let on = false;
 		const change = (message, about) =>
 			on && message.flags.aa && asked(about) === NY ? { ...message, authorities: edit(message.authorities) } : message;
@@ -190,8 +192,9 @@ describe("how long, and what may change it", () => {
 		await where.clock.run(4_500);
 		on = true;
 		expect((await where.ask(NY, { fresh: true })).error?.code).toBe("bogus");
-		const value = await fromProof(where, "nz.example.com.", [3, true], { wanted: true });
-		expect([ttls(value), records(value)]).toEqual([[295], records(first.value)]);
+		const { out, sent } = await put(where, "nz.example.com.", { wanted: true });
+		expect([came(out), sent]).toEqual([[3, true], parents]);
+		expect([ttls(out.value), records(out.value)]).toEqual([[295], records(first.value)]);
 	});
 
 	it.each([
@@ -324,7 +327,7 @@ describe("sides, and names that are ours", () => {
 
 		Object.assign(site.engine, createEngine(added));
 		// The engine answers a hosted name itself: the resolver only meets it as a target.
-		if (what !== "a hosted zone") expect(came(await site.question(NAS))).toEqual([["10.0.30.20"], false]);
+		if (what !== "a hosted zone") expect(given(await site.question(NAS))).toEqual([["10.0.30.20"], false]);
 		const out = await site.question("go.example.org.");
 		expect([out.value?.rcode, out.value?.next]).toEqual([0, NAS]);
 	});
@@ -359,7 +362,7 @@ describe("sides, and names that are ours", () => {
 		await site.question(NX);
 		const mark = site.mark();
 		expect([(await site.question(NY)).value?.rcode, site.all(mark)]).toEqual([3, []]);
-		expect(came(await site.question("x.secret.example.com."))).toEqual([["10.0.30.21"], false]);
+		expect(given(await site.question("x.secret.example.com."))).toEqual([["10.0.30.21"], false]);
 	});
 });
 
@@ -394,9 +397,9 @@ describe("when the keys go", () => {
 		expect((await site.question("nx.lan.example.com.")).value?.rcode).toBe(3);
 
 		Object.assign(site.engine, createEngine([{ name: "lan.example.com.", kind: "stub", to: [STUB] }]));
-		expect(came(await site.question("www.lan.example.com."))).toEqual([["10.0.30.7"], true]);
+		expect(given(await site.question("www.lan.example.com."))).toEqual([["10.0.30.7"], true]);
 		await rolled(site, "lan.example.com.", site);
-		expect(came(await site.question("www.lan.example.com."))).toEqual([["10.0.30.7"], true]);
+		expect(given(await site.question("www.lan.example.com."))).toEqual([["10.0.30.7"], true]);
 
 		Object.assign(site.engine, createEngine([]));
 		const mark = site.mark();
