@@ -14,8 +14,8 @@
  */
 
 /**
- * @fileoverview The composed `resolver.listeners.own` is a plain function (CLDMV/digby#13): the server's engine needs the answer
- * before its receive returns.
+ * @fileoverview The composed `resolver.listeners.own` hands over a plain function (CLDMV/digby#13): the server's engine needs the
+ * answer before its receive returns.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,7 +31,7 @@ describe("resolver.listeners.own, composed", () => {
 	afterAll(() => t?.close());
 
 	it("answers false, not a promise of it, before anything was told", () => {
-		expect(t.api.resolver.listeners.own(PACKET, { address: LISTEN })).toBe(false);
+		expect(t.api.resolver.listeners.own()(PACKET, { address: LISTEN })).toBe(false);
 	});
 
 	// The packets are kept and shown to the leaf from the row, not from inside the resolver's own call of the way to send.
@@ -47,7 +47,8 @@ describe("resolver.listeners.own, composed", () => {
 				if (!holding) go();
 			});
 		await t.live(({ use }) => use({ udp: through(tree.udp), tcp: through(tree.tcp) }));
-		const said = (data) => t.api.resolver.listeners.own(data, { address: "10.0.10.99" });
+		const own = t.api.resolver.listeners.own();
+		const said = (data) => own(data, { address: "10.0.10.99" });
 
 		// The test names of a forwarder's test are remembered for a while after it.
 		await t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], ADMIN);
@@ -65,7 +66,8 @@ describe("resolver.listeners.own, composed", () => {
 	}, 60_000);
 
 	it("answers false while nothing runs", async () => {
-		const { own } = await t.run(() => import("../src/api/resolver/listeners/own.mjs"));
+		const own = t.api.resolver.listeners.own();
+		expect(own(PACKET, { address: LISTEN })).toBe(false);
 		expect(await t.deactivate("digby.resolver")).toMatchObject({ ok: true });
 		expect(own(PACKET, { address: LISTEN })).toBe(false);
 	});

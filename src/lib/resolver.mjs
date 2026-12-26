@@ -168,7 +168,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			ds,
 			hints,
 			run,
-			exceptions: entries
+			exceptions: entries,
+			apart
 		});
 		const ends = rules === null ? Infinity : entries.ends;
 		current = { graph, made, rules, ends, mark: time.mark(), moved: 0, ended: false, timer: null };
