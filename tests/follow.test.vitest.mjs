@@ -55,7 +55,8 @@ function setup(options) {
 		if (by !== undefined) world.zone.signers = by;
 		world.zone.keyDates = dates ?? (() => ({ inception: world.real() - 3600, expiration: world.real() + 14 * DAY }));
 		if (started) world.made.anchors.stop();
-		world.store.root.set(null);
+		// The set in hand goes with the old process. The root's addresses stay: `world.root` runs on, and asks for them only when due.
+		world.store.root.set({ ...world.store.root.get(), keys: null });
 		world.build({ kept });
 		if (!started) world.root.start();
 		started = true;
