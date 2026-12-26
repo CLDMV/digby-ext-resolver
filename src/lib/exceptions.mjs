@@ -174,7 +174,7 @@ const textOf = (entries) =>
 
 /**
  * @param {{ rows: object[], time: { wall: () => number } }} options `rows` the stored records, `time` Digby's
- * @returns {Readonly<object>} `closest(name, { strict })`, `ends`, `damaged`, `text`
+ * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `ends`, `damaged`, `text`
  */
 export function createExceptions({ rows, time }) {
 	const now = time.wall();
@@ -221,6 +221,11 @@ export function createExceptions({ rows, time }) {
 				return entry;
 			}
 			return null;
+		},
+		/** The seconds the check at the entry of this name is still off, 0 when it isn't. */
+		left(name) {
+			const entry = entries.find((each) => each.name === name && each.kind === "unchecked");
+			return entry === undefined ? 0 : Math.max(0, Math.floor(entry.until - time.wall()));
 		},
 		/** When the first check that is off now is on again, seconds, or Infinity. */
 		ends: Math.min(Infinity, ...live.filter((entry) => entry.kind === "unchecked").map((entry) => entry.until)),

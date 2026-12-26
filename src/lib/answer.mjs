@@ -283,6 +283,21 @@ function shaped(parts, question) {
 }
 
 /**
+ * The result of a call for which checks were left out: the names of the entries, and no TTL above what the entry that ends first has
+ * left, so that nobody keeps the answer longer than the check is off.
+ */
+function left(result, names, exceptions) {
+	const most = Math.min(...names.map((name) => exceptions.left(name)));
+	const capped = (records) => Object.freeze(records.map((record) => (record.ttl > most ? { ...record, ttl: most } : record)));
+	return Object.freeze({
+		...result,
+		answers: capped(result.answers),
+		authorities: capped(result.authorities),
+		unchecked: Object.freeze([...names].sort())
+	});
+}
+
+/**
  * What a reply says in its authority section about a name it denies: the SOA at or above it and within the zone of the server, and the
  * NSEC and NSEC3 records of that zone. `area` as for {@link read}.
  * @returns {{ soa: object | undefined, records: object[] }}
@@ -309,11 +324,12 @@ function denialOf(message, name, area) {
  *   this client? Without it nothing is hidden. `minimise` is the setting.
  *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
  *   "off". `clock` dates the lists of names that failed. `proofs` from proof.mjs; without it no proof is kept or used. `timeout` and
- *   `ipv6` are the settings, handed to `walk.run`; left out, its own defaults count
+ *   `ipv6` are the settings, handed to `walk.run`; left out, its own defaults count. `exceptions` from exceptions.mjs, the one `trust`
+ *   was made with: left out, none. A result for which a check was left out has `unchecked`, the names of the entries
  * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) &
  *   { bogus: (side?: { lan?: boolean }) => object[] }}
  */
-export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs, timeout, ipv6 }) {
+export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs, timeout, ipv6, exceptions }) {
 	const mode = trust === undefined ? "off" : validation;
 	/**
 	 * `{ name, zone, reason, at }`, the newest first, one list for each side: a client outside can't push out what failed inside.
@@ -332,10 +348,16 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 
 	/**
 	 * Is this walk open for proofs, to keep them and to answer from them? Only a checked one that has no route and leaves none, and
-	 * never one of an isolated call (design 9.11).
+	 * never one of an isolated call (design 9.11). Nor for a name an administrator has an entry for: what was proven by the rules of
+	 * before says nothing about it, and what it says now isn't a proof.
 	 */
-	const open = (call, work, begin) =>
-		proofs !== undefined && work !== null && !call.isolated && begin.start === null && begin.apart !== true;
+	const open = (call, work, begin, name) =>
+		proofs !== undefined &&
+		work !== null &&
+		!call.isolated &&
+		begin.start === null &&
+		begin.apart !== true &&
+		(exceptions === undefined || exceptions.closest(name, { strict: work.strict }) === null);
 
 	/** The chain of one call, from the question's name to where it ends. `work` is `trust`'s for the call, null when nothing is checked. */
 	async function chain(call, question, options, work) {
@@ -374,7 +396,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 							}
 							return gone;
 						};
-			const proving = open(call, work, begin);
+			const proving = open(call, work, begin, name);
 			// Not for DS, which decides about trust, not for the second try after a failed check, and not where servers have to answer.
 			// Nor in "permissive", which hands out what comes even where the signatures say it can't be so: it only keeps.
 			const known =
@@ -560,7 +582,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		};
 		const done = () => {
 			const authorities = parts.next === null ? [...parts.authorities, ...parts.proofs] : [];
-			return shaped({ ...parts, authorities, authenticated: work !== null && authenticated(parts.checks, parts.next) }, asks);
+			const result = shaped({ ...parts, authorities, authenticated: work !== null && authenticated(parts.checks, parts.next) }, asks);
+			return work === null || work.unchecked.size === 0 ? result : left(result, [...work.unchecked], exceptions);
 		};
 		let name = domain.canonical(question.name);
 		const way = { seen: new Set([fold(name)]), stop: (each) => options.stop(each), hidden: (each) => hidden(each, reach) };
@@ -645,7 +668,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			const checking = judging || dnssec?.wanted === true;
 			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking, timeout, ipv6 };
 			return await walk.run(settings, async (call) => {
-				const work = judging ? trust.begin(call) : null;
+				const work = judging ? trust.begin(call, { strict: options.strict === true }) : null;
 				try {
 					return await chain(call, question, options, work);
 				} finally {

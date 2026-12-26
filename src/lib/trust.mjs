@@ -192,8 +192,6 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 	/** Below a name with own keys nothing above it counts: a signer is looked for from there down, and so is what isn't signed. */
 	const floorOf = (entry, floor) => (entry?.kind === "keys" && within(entry.name, floor) ? entry.name : floor);
-	/** Seconds a check that is switched off has left. */
-	const remains = (entry) => Math.max(0, Math.floor(entry.until - clock.wall()));
 
 	/** One at a time, in the order asked: a call has one check outstanding, and one count of hashing rounds. */
 	function turn(work, fn) {
@@ -318,7 +316,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		// Before anything of the root is waited for: nothing is checked here.
 		const entry = exceptionAt(work, name);
 		if (entry?.kind === "unchecked") {
-			const until = clock.now() + (entry.until - clock.wall()) * 1000;
+			const until = clock.now() + exceptions.left(entry.name) * 1000;
 			return Promise.resolve(insecure(entry.name, { origin: "none", until, rest: false }));
 		}
 		const id = idOf(name, how);
@@ -614,7 +612,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	function parentOf(work, how, name) {
 		const entry = exceptionAt(work, name);
 		// Nothing is asked and nothing noted about a name whose check is off. Own keys at a name are its DS: no parent is asked.
-		if (entry?.kind === "unchecked") return Promise.resolve({ v: "insecure", ttl: remains(entry), origin: "none", mem: false });
+		if (entry?.kind === "unchecked") return Promise.resolve({ v: "insecure", ttl: exceptions.left(entry.name), origin: "none", mem: false });
 		if (entry !== null && same(entry.name, name)) {
 			return Promise.resolve({ v: "ds", records: entry.records, ttl: limits.keep.most, origin: "public", mem: false, own: true });
 		}
