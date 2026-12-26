@@ -11,11 +11,11 @@ const RETRY = { first: 5_000, most: 60_000 };
 
 /**
  * @param {object} options `resolver`; `record()` the rows of the record type; `ranges()` the setting; `interfaces()` the machine's
- *   addresses; `now` monotonic milliseconds; `clock()` what rummage's time service says, `{ reading, servers }`, left out where the
+ *   addresses; `repair` createRepair's, left out: none; `now` monotonic milliseconds; `clock()` what rummage's time service says, `{ reading, servers }`, left out where the
  *   host has none; `exceptions()` the rows of the entries for single domains, left out: the resolver is told nothing of them
  * @returns {Readonly<object>}
  */
-export function createTurn({ resolver, record, ranges, interfaces, clock, exceptions, now = () => performance.now() }) {
+export function createTurn({ resolver, record, ranges, interfaces, clock, exceptions, repair, now = () => performance.now() }) {
 	/** What has to be read at the next turn. */
 	const due = new Set(["policy", "ranges", "interfaces"]);
 	const wanted = { policy: null, ranges: undefined, interfaces: null };
@@ -98,6 +98,8 @@ export function createTurn({ resolver, record, ranges, interfaces, clock, except
 		}
 		if (changed) resolver.apply({ ...wanted });
 		resolver.look();
+		// Not waited for: a round asks servers, and the next turn mustn't wait for them.
+		if (repair !== undefined && Array.isArray(wanted.exceptions)) repair.run(wanted.exceptions);
 	}
 
 	return Object.freeze({

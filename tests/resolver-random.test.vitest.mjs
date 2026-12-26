@@ -36,7 +36,7 @@ import {
 } from "./helpers/resolving.mjs";
 import { createRandom } from "./helpers/random.mjs";
 
-const RUNS = 300;
+const RUNS = 600;
 const STEPS = 24;
 /** A server of the tree that the listeners take for one of ours now and then. */
 const MORE = PLAIN;

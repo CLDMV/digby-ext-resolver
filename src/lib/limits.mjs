@@ -160,10 +160,14 @@ export const limits = freeze({
 	// Names that `hidden` stopped, listed in the status. A count.
 	hidden: { list: 20 },
 	// An administrator's entries for one domain. `longest`: seconds its check may be off; `lines` of keys in one entry; `list`
-	// entries in all.
-	trust: { longest: 604_800, lines: 8, list: 64 },
+	// entries in all; `every` seconds between two rounds of the repair check, and so many `good` ones in a row end an entry; `again`:
+	// seconds between two tries to take away one whose time is over; `names` below an entry that clients asked for are remembered.
+	trust: { longest: 604_800, lines: 8, list: 64, every: 3_600, good: 2, again: 60, names: 100 },
 	// A forwarder's test counts this long when its list is saved. Milliseconds.
 	forward: { tested: 600_000 },
+	// Names that only a forwarder in the home knows. Counts: `names` in all; `addresses` remembered for each forwarder; an address
+	// given under more than `domains` domains is a block page.
+	homes: { names: 64, addresses: 64, domains: 3 },
 	// The check of a configured server. Milliseconds; `silent` counts checks in a row and `together` checks at once; `forget` is in
 	// seconds. `again` stands in for `idle` until a check has passed.
 	// `unanswered`: so many different names, over at least `over`, take a forwarder that answers no check as down.

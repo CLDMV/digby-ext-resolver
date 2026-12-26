@@ -24,7 +24,7 @@ import { CODES } from "./answer.mjs";
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { fold } from "./cut.mjs";
-import { createExceptions } from "./exceptions.mjs";
+import { createExceptions, readEntry } from "./exceptions.mjs";
 import { createFollow } from "./follow.mjs";
 import { createGraph } from "./graph.mjs";
 import { createKeys } from "./keys.mjs";
@@ -117,6 +117,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	let old = null;
 	let faults = 0;
 	let warned = -Infinity;
+	/** Who is told when the entries for single domains change, and the entries they were told of last. */
+	const followers = new Set();
+	let announced = new Map();
 
 	/** Why there is no set, the first that fits, or null: there can be one. */
 	function missing() {
@@ -165,13 +168,35 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		else if (time.wall() >= current.ends) update();
 	}
 
+	/**
+	 * Tells the followers the names of the entries that came, went or changed. After the calls under the old rule, `calls`, have ended,
+	 * so that nothing of theirs can still be kept.
+	 */
+	function announce(entries, calls) {
+		const names = [...new Set([...announced.keys(), ...entries.keys()])].filter((name) => announced.get(name) !== entries.get(name)).sort();
+		if (names.length === 0) return;
+		announced = entries;
+		const change = Object.freeze({ names: Object.freeze(names) });
+		const tell = async (fn) => {
+			try {
+				await apart(() => fn(change));
+			} catch {
+				warn("resolver: a follower of the entries failed");
+			}
+		};
+		Promise.allSettled(calls).then(() => clock.timers.set(() => followers.forEach(tell), 0));
+	}
+
 	function remake(anew) {
 		const entries = wanted.exceptions === null ? null : createExceptions({ rows: wanted.exceptions, time });
 		// A set that answers by entries that aren't so any more gives no answer more: it is ended, not left to finish.
-		for (const set of [old, current]) if (set !== null && set.rules !== null && set.rules !== entries?.text) end(set);
+		const outdated = [old, current].filter((set) => set !== null && set.rules !== null && set.rules !== entries?.text);
+		const calls = outdated.flatMap((set) => [...set.calls]);
+		outdated.forEach(end);
 		if (current?.ended) current = null;
 		// With checking off the entries say nothing about any answer.
 		const rules = entries === null || wanted.policy?.validation === "off" ? null : entries.text;
+		if (rules !== null) announce(entries.each, calls);
 		const made = missing() === null ? madeOf(wanted, rules) : null;
 		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
@@ -199,7 +224,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			note
 		});
 		const ends = rules === null ? Infinity : entries.ends;
-		current = { graph, made, rules, ends, mark: time.mark(), moved: 0, ended: false, timer: null };
+		const kept = rules === null ? null : entries;
+		current = { graph, made, rules, entries: kept, calls: new Set(), ends, mark: time.mark(), moved: 0, ended: false, timer: null };
 		graph.start();
 	}
 
@@ -238,6 +264,14 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		const why = missing();
 		if (why !== null || current === null) throw unready(why);
 		const set = current;
+		const running = onSet(set, call);
+		set.calls.add(running);
+		const done = () => set.calls.delete(running);
+		running.then(done, done);
+		return running;
+	}
+
+	async function onSet(set, call) {
 		try {
 			return await call(set.graph);
 		} catch (error) {
@@ -283,8 +317,36 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 		look,
 
+		/**
+		 * The test of own keys, see graph.mjs. `route` and `address` as for `resolve`: a zone that has a route is asked by it alone.
+		 * @returns {Promise<{ ok: boolean, reason: string|null } | { field: string, reason: string }>} the second: an entry with these
+		 *   lines would be refused
+		 */
+		check({ name, keys: lines, route = null, address }) {
+			const record = { name, kind: "keys", keys: lines };
+			const read = readEntry(record, time.wall());
+			if (read.entry === undefined) return Promise.resolve(read);
+			const alone = createExceptions({ rows: [record], time });
+			return on((graph) => graph.check(alone, read.entry.name, { route, address }));
+		},
+
+		/** May the repair check ask the names of the entry at `name` without a route? See exceptions.mjs. */
+		direct: (name, sample) => current?.entries?.direct(name, sample) === true,
+
+		/** One round of the repair check, see repair.mjs: true, or it rejects. */
+		repaired: (entry) => on((graph) => graph.repaired(entry)),
+
+		/** `fn({ names })` at each change of the entries in force. @returns {() => void} ends it */
+		follow(fn) {
+			followers.add(fn);
+			return () => followers.delete(fn);
+		},
+
 		/** Digby's time, seconds. */
 		now: () => time.wall(),
+
+		/** A time that has certainly passed, seconds: a day behind Digby's at most while the root answers. */
+		passed: () => time.passed(),
 
 		/** A new set: the memory is empty, the time and what is stored stay. A call that runs stores into the old one. */
 		flush() {
@@ -355,8 +417,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			const { policy } = wanted;
 			const way = policy?.mode === "forward" ? parts?.forward.mode === "forward" : parts?.root.ready === true;
 			const keyed = policy?.validation === "off" || parts?.anchors.state === "known";
+			const { listed } = createExceptions({ rows: wanted.exceptions ?? [], time });
 			return {
 				...parts,
+				...(listed.length > 0 && { trust: listed }),
 				mode: policy?.mode ?? null,
 				ready: reason === null && way && keyed,
 				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),

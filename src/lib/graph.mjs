@@ -31,6 +31,7 @@ import { createRoot } from "./hints.mjs";
 import { createWalk } from "./iterate.mjs";
 import { createProofs, split } from "./proof.mjs";
 import { createRanges } from "./ranges.mjs";
+import { repaired } from "./repair.mjs";
 import { createRescue } from "./rescue.mjs";
 import { createServers, globalAt } from "./servers.mjs";
 import { createStore } from "./store.mjs";
@@ -45,7 +46,8 @@ import { createWhere } from "./where.mjs";
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
  *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
  *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
- *   that was answered the late way (rescue.mjs); without `listed` there is no late way
+ *   that was answered the late way (rescue.mjs); without `listed` there is no late way. `homes` (homes.mjs) is told
+ *   what forwarders say; with `held` its names go to no server without a route
  * @returns {Readonly<object>}
  */
 export function createGraph({
@@ -66,7 +68,9 @@ export function createGraph({
 	run,
 	exceptions,
 	listed,
-	note
+	note,
+	homes,
+	held
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -99,6 +103,7 @@ export function createGraph({
 	const where = createWhere({
 		ranges: limited,
 		forward,
+		...(held === true && homes !== undefined && { kept: homes.holds }),
 		question: (call) => walk.question(call),
 		asks: (server, address) => back.asks(server, address)
 	});
@@ -108,6 +113,7 @@ export function createGraph({
 		random,
 		servers,
 		may: where.may,
+		...(forwarding && homes !== undefined && { told: homes.told }),
 		// The root's hooks look for a network that answers in its place, and ask it again. With forwarders nothing is asked of it.
 		...(!forwarding && {
 			notice: (info, call) => root.notice(info, call),
@@ -188,6 +194,42 @@ export function createGraph({
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 
+	/**
+	 * Does the zone at `name` hold with the keys of `entries` alone (exceptions.mjs, made of that one)? It has a check of its own, and
+	 * the call has no memory (`blank`): nothing that was learnt counts, and nothing is kept.
+	 */
+	async function tried(entries, name, { route, address = () => null }) {
+		const own = createTrust({
+			walk,
+			verify,
+			keys,
+			denial,
+			store,
+			clock: time,
+			anchors,
+			hidden: where.hidden,
+			exceptions: entries
+		});
+		const options = { address, signal: life.signal, lan: true, isolated: true, blank: true, unchecked: false, checking: true };
+		const { minimise, timeout, ipv6 } = policy;
+		try {
+			const state = await walk.run({ ...options, minimise, timeout, ipv6 }, async (call) => {
+				const begin = where.start(name, { route, address: walk.question(call), lan: true, isolated: true });
+				const work = own.begin(call, { strict: true });
+				try {
+					return await own.zone(work, name, { start: begin.start, apart: begin.apart });
+				} finally {
+					own.end(work);
+				}
+			});
+			return state.state === "secure" ? { ok: true, reason: null } : { ok: false, reason: state.reason };
+		} catch (error) {
+			// "address": nobody may be asked, as for a name of the house while there is no forwarder (homes.mjs).
+			if (life.signal.aborted || !["timeout", "unreachable", "address"].includes(error.code)) throw error;
+			return { ok: false, reason: "silent" };
+		}
+	}
+
 	const addresses = () => mine.interfaces.map((each) => each.address);
 
 	/** A call that a set which is replaced still waits for. */
@@ -246,6 +288,15 @@ export function createGraph({
 		resolve(question, options) {
 			const signal = options.signal ? AbortSignal.any([options.signal, life.signal]) : life.signal;
 			return counted(() => answer(question, { ...options, signal }));
+		},
+
+		/** The test of own keys, see `tried`. */
+		check: (entries, name, way) => counted(() => tried(entries, name, way)),
+
+		/** Is the domain of this entry repaired? All of it on this set alone, so nothing changes under it: when it is stopped, it fails. */
+		repaired(entry) {
+			const alone = (question, options) => resolve(question, { ...options, signal: life.signal });
+			return counted(() => repaired(entry, { resolve: alone, direct: exceptions.direct }));
 		},
 
 		/** How many calls run, a test of forwarders among them. */

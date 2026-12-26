@@ -56,6 +56,20 @@ export function near(text) {
 }
 
 /**
+ * In one of the nine private ranges, as written or as the IPv4 address inside `::ffff:0:0/96`. NAT64 and 6to4 are not unpacked
+ * here: through them the machine at the other end is a stranger's.
+ * @returns {boolean} false for what is no address
+ */
+export function standard(text) {
+	const { address } = wire();
+	const octets = address.octets(text);
+	if (octets === null) return false;
+	if (address.standard(octets)) return true;
+	const carried = address.inner(octets);
+	return carried?.form === "mapped" && address.standard(carried.octets);
+}
+
+/**
  * @param {{ list?: unknown, own?: { address: string, prefix: number }[] }} [options] `list` is the setting's texts or anything else,
  *   `own` the addresses of this machine's interfaces with their prefixes
  */
@@ -84,19 +98,6 @@ export function createRanges({ list, own } = {}) {
 		if (global(each?.address)) networks.push(address.range(`${each.address}/56`));
 	}
 	let turned = 0;
-
-	/**
-	 * In one of the nine private ranges, as written or as the IPv4 address inside `::ffff:0:0/96`. NAT64 and 6to4 are not unpacked
-	 * here: through them the machine at the other end is a stranger's.
-	 * @returns {boolean} false for what is no address
-	 */
-	function standard(text) {
-		const octets = address.octets(text);
-		if (octets === null) return false;
-		if (address.standard(octets)) return true;
-		const carried = address.inner(octets);
-		return carried?.form === "mapped" && address.standard(carried.octets);
-	}
 
 	/**
 	 * Why an address may not be asked, or null. The first that fits: "never" (also for what is no address), "private", "never" for any

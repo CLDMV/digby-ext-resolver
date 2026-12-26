@@ -31,7 +31,7 @@ import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { delegation, referral } from "./referral.mjs";
-import { familyOf, idOf, isForwarder, onInternet } from "./servers.mjs";
+import { familyOf, idOf, isForwarder, isGlobal, onInternet } from "./servers.mjs";
 import { createShare, shareKey } from "./share.mjs";
 
 const HEADER = 12;
@@ -180,12 +180,13 @@ function classify(message, question, zone, server) {
  *   `notice(info, call)`, optional, hears every reply of a server of
  *   the internet before anything is noted from what it says: `false` or a throw drops the reply. It is asked once for each
  *   exchange, with the first call that waits, and what it says holds for every call that shares it.
+ *   `told({ server, name, message })`, optional, hears what a global forwarder says to a client's question, once for each exchange.
  *
  * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the
  * internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any more. Without it no family is ever shut. The root's own question
  * (a call begun with `through`) is neither held nor barred by it.
  */
-export function createAsk({ exchange, clock, random, servers, may, notice, gate, watch, back }) {
+export function createAsk({ exchange, clock, random, servers, may, notice, gate, watch, back, told }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
 	if (typeof exchange?.udp !== "function" || typeof exchange.tcp !== "function") throw new TypeError("createAsk: exchange is needed");
 	if (typeof servers?.choose !== "function") throw new TypeError("createAsk: servers is needed");
@@ -328,6 +329,14 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		else watch?.spoke(call, server, said());
 		// Nothing is judged of a copy's reply.
 		if (is !== "read" || asked === null) return;
+		// What a forwarder that takes every name says to a client: names of the house are noted from it (homes.mjs).
+		if (told !== undefined && isGlobal(server) && !call.isolated && !call.ours) {
+			try {
+				told({ server, name: asked.name, message });
+			} catch {
+				// It ends nothing.
+			}
+		}
 		// A reply that somebody else may have made: `foreign` is written for all who wait, and nothing more is noted from what it says.
 		if (notice !== undefined && onInternet(server)) {
 			try {

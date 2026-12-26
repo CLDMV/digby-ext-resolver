@@ -136,24 +136,19 @@ export function readEntry(record, now) {
  */
 const shut = (name) => Object.freeze({ name, kind: "keys", from: null, until: null, sample: null, note: "", records: Object.freeze([]) });
 
-/** Entries in force, as one string: what a set of parts is made with. Notes and samples change nothing about an answer. */
-const textOf = (entries) =>
-	JSON.stringify(
-		entries
-			.map(({ name, kind, until, records }) => [
-				name,
-				kind,
-				until,
-				records
-					.map(({ data }) => `${data.keyTag} ${data.algorithm} ${data.digestType} ${Buffer.from(data.digest).toString("hex")}`)
-					.sort()
-			])
-			.sort(([a], [b]) => (a < b ? -1 : 1))
-	);
+/** One entry in force, as one string: what an answer depends on. Notes and samples change nothing about an answer. */
+const textOf = ({ name, kind, until, records }) =>
+	JSON.stringify([
+		name,
+		kind,
+		until,
+		records.map(({ data }) => `${data.keyTag} ${data.algorithm} ${data.digestType} ${Buffer.from(data.digest).toString("hex")}`).sort()
+	]);
 
 /**
  * @param {{ rows: object[], time: { wall: () => number } }} options `rows` the stored records, `time` Digby's
- * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `ends`, `damaged`, `text`
+ * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `asked(name, routed)`, `direct(at, name)`, `ends`,
+ *   `damaged`, `listed`, `each` (the text of each entry in force, by name), `text`
  */
 export function createExceptions({ rows, time }) {
 	const now = time.wall();
@@ -186,30 +181,76 @@ export function createExceptions({ rows, time }) {
 	// was made stays ended, though the time may go back.
 	const deepest = [...live].sort((a, b) => wire().domain.count(b.name) - wire().domain.count(a.name));
 	Object.freeze(damaged);
+	const each = new Map(live.map((entry) => [entry.name, textOf(entry)]).sort(([a], [b]) => (a < b ? -1 : 1)));
+	/** For each entry whose check is off, by its name: `names` that were asked without a route, and was one asked over a route. */
+	const ways = new Map();
+
+	const reasons = new Map();
+	for (const { name, reason } of damaged) if (!reasons.has(name)) reasons.set(name, reason);
+	const listed = live.map(({ name, kind, until }) => Object.freeze({ name, kind, until, damaged: reasons.get(name) ?? null }));
+	for (const [name, reason] of reasons) {
+		if (!each.has(name)) listed.push(Object.freeze({ name, kind: null, until: null, damaged: reason }));
+	}
+	Object.freeze(listed);
+
+	/**
+	 * The entry that counts for a name: the one at it or the nearest above by whole labels, or null. A check that is switched
+	 * off isn't there once its time is over, nor at all with `strict`.
+	 */
+	function closest(name, { strict = false } = {}) {
+		if (deepest.length === 0) return null;
+		const { domain } = wire();
+		for (const entry of deepest) {
+			if (!domain.within(name, entry.name)) continue;
+			if (entry.kind === "unchecked" && (strict || gone(entry, time.wall()))) continue;
+			return entry;
+		}
+		return null;
+	}
 
 	return Object.freeze({
-		/**
-		 * The entry that counts for a name: the one at it or the nearest above by whole labels, or null. A check that is switched
-		 * off isn't there once its time is over, nor at all with `strict`.
-		 */
-		closest(name, { strict = false } = {}) {
-			if (deepest.length === 0) return null;
-			const { domain } = wire();
-			for (const entry of deepest) {
-				if (!domain.within(name, entry.name)) continue;
-				if (entry.kind === "unchecked" && (strict || gone(entry, time.wall()))) continue;
-				return entry;
-			}
-			return null;
-		},
+		closest,
 		/** The seconds the check at the entry of this name is still off, 0 when it isn't. */
 		left(name) {
 			const entry = live.find((each) => each.name === name && each.kind === "unchecked");
 			return entry === undefined ? 0 : Math.max(0, Math.floor(entry.until - time.wall()));
 		},
+		/**
+		 * A client's question went to this name, over a route or without one. The resolver doesn't know the routes, so this is all it
+		 * knows about which names it may ask without one.
+		 */
+		asked(name, routed) {
+			const entry = closest(name);
+			if (entry?.kind !== "unchecked") return;
+			const way = ways.get(entry.name) ?? { names: new Set(), routed: false };
+			ways.set(entry.name, way);
+			if (routed) {
+				way.routed = true;
+				return;
+			}
+			const { names } = way;
+			const asked = fold(name);
+			// The newest is the last one. The one that was asked longest ago makes room.
+			names.delete(asked);
+			names.add(asked);
+			if (names.size > limits.trust.names) names.delete(names.values().next().value);
+		},
+		/**
+		 * May the repair check ask for `name` (folded; null: for none but the entry's own) on account of the entry at `at`? Only what
+		 * clients asked below that entry without a route, never when one was asked over a route, and the entry's own name with them.
+		 */
+		direct(at, name) {
+			const way = ways.get(at);
+			if (way === undefined || way.routed) return false;
+			return name === null || name === at || way.names.has(name);
+		},
+		/** The entries as `status` shows them, those that can't be read too. */
+		listed,
+		/** The text of each entry in force, by its name. */
+		each,
 		/** When the first check that is off now is on again, seconds, or Infinity. */
 		ends: Math.min(Infinity, ...live.filter((entry) => entry.kind === "unchecked").map((entry) => entry.until)),
 		damaged,
-		text: textOf(live)
+		text: JSON.stringify([...each.values()])
 	});
 }
