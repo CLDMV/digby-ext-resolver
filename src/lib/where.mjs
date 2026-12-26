@@ -343,19 +343,19 @@ export function createWhere({ ranges, question, asks = () => false, forward, kep
 
 	/**
 	 * Where a walk without a route begins: what goes to the public DNS. For iterate.mjs, once for each call.
-	 * @param {{ name: string, address: Function, lan: boolean, isolated: boolean }} options the call's
+	 * @param {{ name: string, address: Function, lan: boolean, isolated: boolean, asker?: string }} options the call's. `asker` only
+	 *   where `start` hasn't been asked for this call
 	 * @returns {object | null} null: at the root. Else a start at the forwarders this client may be sent to, in the administrator's
 	 *   order. A client outside is sent to the public ones and to those marked `outside`, however few that leaves
 	 * @throws `unready`, never the root in its place; `address` or `loop`
 	 */
-	function world({ name, address, lan, isolated }) {
+	function world({ name, address, lan, isolated, asker = askers.get(address) }) {
 		const now = forward?.current();
 		if (now === undefined || now.mode === "recursive") return null;
 		if (now.mode !== "forward") {
 			count("unready", isolated);
 			throw rejection("unready", "the forwarders that are set up can't be used");
 		}
-		const asker = askers.get(address);
 		const servers = [];
 		const taken = new Set();
 		for (const each of now.servers) {

@@ -49,6 +49,11 @@ import { wire } from "./helpers/codec.mjs";
 
 const PUBLIC = "203.0.113.53";
 const HOUSE = "10.0.20.5";
+/** A stub zone that anybody may see, with an alias that leads out of it. */
+const CORP = "203.0.113.70";
+const STUB = { name: "corp.example.", kind: "stub", to: [CORP] };
+const ROUTED = "alias.corp.example.";
+const corp = { "corp.example.": { at: CORP, zone: "alias CNAME www.example.com." } };
 const BOTH = () => forwardTo(FWD, SECOND);
 const unchecked = (...addresses) => ({ ...forwardTo(...addresses), validation: "off" });
 
@@ -85,7 +90,8 @@ async function until(world, wanted = "on", { most = 60, ms = 3_000 } = {}) {
 		if (stateOf(world) === wanted) return i;
 		await step(world, ms);
 	}
-	throw new Error(`never ${wanted}, still ${stateOf(world)}`);
+	expect(stateOf(world), `the state after ${most} questions`).toBe(wanted);
+	return most;
 }
 
 /**
@@ -120,6 +126,60 @@ function router(world, names, address = FWD) {
 	world.exchange.udp.answer({ address, port: 53 }, reply);
 	world.exchange.tcp.answer({ address, port: 53 }, reply);
 	return state;
+}
+
+/**
+ * createFallback over sets that only wait, for unencrypted forwarders. `made` are the sets in order, the forwarders' first: `waiting` its
+ * calls, `told` what `own` gave it, `test` the query it knows as its own. `turn(lost)` sets the forwarders' state and looks.
+ */
+function stand() {
+	const made = [];
+	const timers = new Map();
+	let lost = false;
+	let next = 0;
+	const create = (options) => {
+		const graph = {
+			options,
+			waiting: [],
+			told: [],
+			test: null,
+			stopped: false,
+			start() {},
+			stop: () => (graph.stopped = true),
+			own: (each) => graph.told.push(each),
+			lost: () => lost,
+			open: () => true,
+			rooted: () => true,
+			running: () => 0,
+			first: async () => false,
+			arrived: (bytes) => (bytes === graph.test ? "back" : false),
+			resolve: () => new Promise((resolve, reject) => graph.waiting.push({ resolve, reject }))
+		};
+		made.push(graph);
+		return graph;
+	};
+	const set = createFallback({
+		options: { policy: { mode: "forward", forward: { to: [{ address: FWD }], fallback: false } } },
+		create,
+		entries: () => ({}),
+		homes: { holds: () => false },
+		apart: (fn) => fn(),
+		clock: { timers: { set: (fn, ms) => (timers.set(++next, { fn, ms }), next), clear: (id) => timers.delete(id) } },
+		time: { wall: () => 0 },
+		warn: () => {}
+	});
+	const turned = () => new Promise((done) => setImmediate(done));
+	const turn = (is) => {
+		lost = is;
+		set.look();
+	};
+	/** A call, as far as it goes by itself. */
+	const ask = async () => {
+		const call = watched(set.resolve({ name: "a.example.com.", type: 1, class: 1 }, { route: null }));
+		await turned();
+		return call;
+	};
+	return { set, made, timers, turn, ask, turned };
 }
 
 describe("when Digby looks up itself", () => {
@@ -237,6 +297,61 @@ describe("when Digby looks up itself", () => {
 		expect([stateOf(world), outward(world)]).toEqual([null, []]);
 	});
 
+	it("F33b: nor for one that refuses every check and most names, as a filter may", async () => {
+		const world = await createWorld();
+		const state = forwarder(world, FWD);
+		state.checks = "refused";
+		for (let i = 0; i < 15; i++) state.refused.add(`n${i}.example.com.`);
+		await world.start(unchecked(FWD));
+		for (let i = 0; i < 15; i++) await step(world, 3_000, `n${i}.example.com.`);
+		expect([stateOf(world), outward(world)]).toEqual([null, []]);
+	});
+
+	it("F33c: nor for one that can look nothing up while a name it knows itself is asked in between", async () => {
+		const world = await createWorld();
+		const state = forwarder(world, FWD);
+		state.internet = "servfail";
+		state.home.add("nas.home.example.");
+		await world.start(unchecked(FWD));
+		const seen = new Set();
+		for (let i = 0; i < 24; i++) {
+			await step(world, 3_000, i % 4 === 3 ? "nas.home.example." : `n${i}.example.com.`);
+			seen.add(stateOf(world));
+		}
+		expect([[...seen], outward(world)]).toEqual([[null], []]);
+	});
+
+	it("F34c: starts for one that has said SERVFAIL to everything since Digby started, and ends when it can again", async () => {
+		const world = await createWorld();
+		const state = forwarder(world, FWD);
+		state.internet = "servfail";
+		await world.start(unchecked(FWD));
+		await until(world, "on", { most: 10 });
+		expect(came(await world.question("www.example.com."))[0]).toEqual([WWW]);
+		state.internet = "on";
+		await until(world, null, { most: 5 });
+	});
+
+	it("F34d: goes on for longer than a day of SERVFAIL", async () => {
+		const world = await createWorld();
+		const state = forwarder(world, FWD);
+		await world.start(unchecked(FWD));
+		await step(world);
+		state.internet = "servfail";
+		await until(world);
+		const seen = new Set();
+		// Around the end of the first day it is looked at every 2 s: what is forgotten then is found again by the next checks.
+		for (let i = 0; i < 143; i++) {
+			await step(world, 600_000);
+			seen.add(stateOf(world));
+		}
+		for (let i = 0; i < 600; i++) {
+			await world.clock.run(2_000);
+			seen.add(stateOf(world));
+		}
+		expect([[...seen], lines(world).length]).toEqual([["on"], 1]);
+	}, 120_000);
+
 	it("F34: starts for a forwarder that answers nothing but the root's SOA", async () => {
 		const world = await createWorld();
 		const state = forwarder(world, FWD);
@@ -296,30 +411,61 @@ describe("what stays in the house", () => {
 		expect(outward(world, mark)).not.toEqual([]);
 	});
 
-	it("F35b2: what the router says and the checking refuses is the end of it, and a kept proof still answers", async () => {
-		for (const proof of [false, true]) {
-			let internet = true;
-			const made = (message, about) => {
-				if (about.address !== FWD) return message;
-				if (about.name === "nas.lan.") {
-					const record = { name: about.name, type: types.A, class: 1, ttl: 300, data: { address: HOUSE } };
-					return { ...message, rcode: 0, answers: [record], authorities: [] };
-				}
-				// What the checking itself needs it goes on giving: it is the router's answer that is looked at.
-				return internet || [".", "com.", "example.com.", "lan."].includes(about.name) ? message : null;
-			};
-			const world = createWorld({ texts: behind(tree(), FWD), tree: { change: made } });
-			await world.start(forwardTo(FWD));
-			await step(world);
-			// The root's proof that there is no lan. covers this one and nas.lan.
-			if (proof) await world.question("zz.lan.");
-			internet = false;
-			await until(world);
-			const mark = world.mark();
-			const out = await world.question("nas.lan.");
-			expect([proof, came(out)[0]]).toEqual([proof, proof ? [] : "bogus"]);
-			expect(naming(outward(world, mark), "lan.")).toEqual([]);
-		}
+	it("F35b2: what the router says and the checking refuses is the end of it", async () => {
+		let internet = true;
+		const change = (message, about) => {
+			if (about.address !== FWD) return message;
+			if (about.name === "nas.lan.") {
+				const record = { name: about.name, type: types.A, class: 1, ttl: 300, data: { address: HOUSE } };
+				return { ...message, rcode: 0, answers: [record], authorities: [] };
+			}
+			// What the checking itself needs it goes on giving: it is the router's answer that is looked at.
+			return internet || [".", "com.", "example.com.", "lan."].includes(about.name) ? message : null;
+		};
+		const world = createWorld({ texts: behind(tree(), FWD), tree: { change } });
+		await world.start(forwardTo(FWD));
+		await step(world);
+		internet = false;
+		await until(world);
+		const mark = world.mark();
+		expect(came(await world.question("nas.lan."))).toEqual(["bogus"]);
+		expect(naming(outward(world, mark), "lan.")).toEqual([]);
+	});
+
+	it.each([
+		["is answered by the router while the proof that its domain is unsigned is kept", true],
+		["fails without that proof", false]
+	])("F35b2: with checking, a name of the house %s, and doesn't go out", async (what, proof) => {
+		let internet = true;
+		const change = (message, about) => {
+			if (about.address !== FWD) return message;
+			if (about.name === "nas.plain.com." && about.type === types.A) {
+				const record = { name: about.name, type: types.A, class: 1, ttl: 300, data: { address: HOUSE } };
+				return { ...message, rcode: 0, answers: [record], authorities: [] };
+			}
+			return internet ? message : null;
+		};
+		const world = createWorld({ texts: behind(tree(), FWD), tree: { change } });
+		await world.start(forwardTo(FWD));
+		await step(world);
+		if (proof) expect(came(await world.question("mail.plain.com."))[0]).toEqual(["203.0.113.82"]);
+		internet = false;
+		await until(world);
+		const mark = world.mark();
+		expect(came(await world.question("nas.plain.com."))[0]).toEqual(proof ? [HOUSE] : expect.any(String));
+		expect(naming(outward(world, mark), "plain.com.")).toEqual([]);
+	});
+
+	it("F35e: the test of own keys sends the name to the forwarders only", async () => {
+		const world = await signed({ dead: [FWD, SECOND] });
+		await until(world);
+		const mark = world.mark();
+		const test = watched(world.resolver.check({ name: "house.com.", keys: [`12345 13 2 ${"ab".repeat(32)}`] }));
+		await world.clock.run(30_000);
+		expect(test.done?.value?.ok ?? false).toBe(false);
+		expect(test.done).not.toBe(null);
+		expect(naming(outward(world, mark), "house.com.")).toEqual([]);
+		expect(naming(world.sent(mark), "house.com.")).not.toEqual([]);
 	});
 
 	it("F35c: names the router gave out stay in the house once it is dead, and so do names of one label", async () => {
@@ -374,6 +520,19 @@ describe("who asks", () => {
 			await until(world);
 			expect(came(await world.question("www.example.com.", { client: "outside" }))).toEqual([[WWW], true]);
 		}
+	});
+
+	it("F36c: outside, an alias in a zone with a route leads no further than before the outage", async () => {
+		const world = await signed({ next: only(FWD), zones: [STUB], texts: behind(tree(corp), FWD) });
+		const ask = (client) => world.question(ROUTED, { client });
+		const before = came(await ask("outside"));
+		world.down.add(FWD);
+		await until(world);
+		const mark = world.mark();
+		expect([before, came(await ask("outside"))]).toEqual([["address"], ["address"]]);
+		expect(outward(world, mark).filter((each) => !each.startsWith(`${CORP} `))).toEqual([]);
+		// Inside, where the forwarder would be asked, it is followed.
+		expect(came(await ask("inside"))[0]).toEqual([WWW]);
 	});
 
 	it("F36b: a forwarder that only asks us back counts as down, and gets a loop", async () => {
@@ -433,72 +592,61 @@ describe("what is learnt, and what runs", () => {
 		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
 	});
 
-	it("F39: calls that are on their way when it starts end the old way", async () => {
-		const world = await signed({ dead: [FWD, SECOND] });
-		const calls = Array.from({ length: 10 }, (_, i) => watched(world.resolve(`s${i}.test.`)));
-		await until(world);
-		await world.clock.run(60_000);
-		expect(calls.every((call) => call.done !== null && call.done.error !== undefined)).toBe(true);
-		expect(naming(outward(world), "test.")).toEqual([]);
+	it("F39: calls that are on their way when it starts end the old way, with an answer or without", async () => {
+		const { made, turn, ask, turned } = stand();
+		turn(false);
+		const calls = [];
+		for (let i = 0; i < 10; i++) calls.push(await ask());
+		turn(true);
+		made[0].waiting.forEach(({ resolve, reject }, i) => (i % 2 ? resolve("answer") : reject(new Error("silent"))));
+		await turned();
+		const ends = calls.map(({ done }) => done?.value ?? done?.error?.message ?? null);
+		expect([ends, made.length, made[1].waiting]).toEqual([Array.from({ length: 10 }, (_, i) => (i % 2 ? "answer" : "silent")), 2, []]);
 	});
 
 	it("F39: a call that began while Digby looked up itself ends so, and at most one set is leaving", async () => {
-		const made = [];
-		let lost = true;
-		const create = () => {
-			const graph = {
-				waiting: [],
-				stopped: false,
-				start() {},
-				stop: () => (graph.stopped = true),
-				own() {},
-				lost: () => lost,
-				rooted: () => true,
-				running: () => 0,
-				first: async () => false,
-				resolve: () => new Promise((resolve) => graph.waiting.push(resolve))
-			};
-			made.push(graph);
-			return graph;
-		};
-		const timers = new Map();
-		let next = 0;
-		const set = createFallback({
-			options: { policy: { mode: "forward", forward: { to: [{ address: FWD }], fallback: false } } },
-			create,
-			entries: () => ({}),
-			homes: { holds: () => false },
-			apart: (fn) => fn(),
-			clock: { timers: { set: (fn, ms) => (timers.set(++next, { fn, ms }), next), clear: (id) => timers.delete(id) } },
-			time: { wall: () => 0 },
-			warn: () => {}
-		});
-		const turn = async (is) => {
-			lost = is;
-			set.look();
-			await null;
-		};
-		const ask = () => set.resolve({ name: "a.example.com.", type: 1, class: 1 }, { route: null });
-		await turn(true);
-		const one = ask();
-		await new Promise((done) => setImmediate(done));
-		await turn(false);
+		const { set, made, timers, turn, ask, turned } = stand();
+		turn(true);
+		const one = await ask();
+		turn(false);
 		expect([made[1].stopped, [...timers.values()].map((each) => each.ms), set.running()]).toEqual([false, [limits.drain], 1]);
-		made[1].waiting[0]("one");
-		expect([await one, made[1].stopped, timers.size]).toEqual(["one", true, 0]);
-		await turn(true);
-		ask();
-		await new Promise((done) => setImmediate(done));
-		await turn(false);
-		await turn(true);
-		ask();
-		await new Promise((done) => setImmediate(done));
-		await turn(false);
+		made[1].waiting[0].resolve("one");
+		await turned();
+		expect([one.done, made[1].stopped, timers.size]).toEqual([{ value: "one" }, true, 0]);
+		turn(true);
+		await ask();
+		turn(false);
+		turn(true);
+		await ask();
+		turn(false);
 		expect([made[2].stopped, made[3].stopped, timers.size]).toEqual([true, false, 1]);
 		timers.values().next().value.fn();
 		expect(made[3].stopped).toBe(true);
 		set.stop();
 		expect([made[0].stopped, timers.size]).toEqual([true, 0]);
+	});
+
+	it("F42: new listeners reach every set there is and each one made later", async () => {
+		const { set, made, turn, ask } = stand();
+		turn(true);
+		await ask();
+		turn(false);
+		turn(true);
+		set.own({ listeners: ["new"] });
+		expect(made.map((each) => each.told)).toEqual([[{ listeners: ["new"] }], [{ listeners: ["new"] }], [{ listeners: ["new"] }]]);
+		turn(false);
+		turn(true);
+		expect(made[3].options.listeners).toEqual(["new"]);
+	});
+
+	it("F42: a test name of ours is known whichever set sent it", async () => {
+		const { set, made, turn, ask } = stand();
+		turn(true);
+		await ask();
+		turn(false);
+		turn(true);
+		made.forEach((each, i) => (each.test = `test ${i}`));
+		expect([0, 1, 2, 3].map((i) => set.arrived(`test ${i}`, { address: FWD }))).toEqual(["back", "back", "back", false]);
 	});
 
 	it("F40: an outage of hours stays one, and ends when a public forwarder is back", async () => {
@@ -612,8 +760,9 @@ async function run(seed, met, { told = true } = {}) {
 		return lossy.has(about.address) ? null : message;
 	};
 	const plain = { at: PLAIN, zone: "www A 203.0.113.81\nalias CNAME tv.home.example." };
-	const world = createWorld({ texts: behind(tree({ "plain.com.": plain }), FWD, SECOND, PUBLIC), tree: { change }, zones: [
-		{ name: "home.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] }
+	const world = createWorld({ texts: behind(tree({ "plain.com.": plain, ...corp }), FWD, SECOND, PUBLIC), tree: { change }, zones: [
+		{ name: "home.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] },
+		STUB
 	], seed });
 	const next = () => ({ ...forwardTo(...list), validation: "off" });
 	await world.start(next());
@@ -649,7 +798,7 @@ async function run(seed, met, { told = true } = {}) {
 		} else {
 			const outside = draw.int(4) === 0;
 			const own = `f${serial++}.example.com.`;
-			const name = outside && draw.int(3) === 0 ? SECRET : pick([own, own, "tv.", ALIAS, ...NOTED]);
+			const name = outside && draw.int(3) === 0 ? SECRET : pick([own, own, "tv.", ALIAS, ROUTED, ...NOTED]);
 			const usable = !recursive && !bad() && stateOf(world) === null;
 			const mark = world.mark();
 			const call = watched(world.resolve(name, { client: outside ? "outside" : "inside" }));
@@ -661,7 +810,7 @@ async function run(seed, met, { told = true } = {}) {
 			met.add(`${state} ${outside ? "outside" : "inside"} ${name === own ? "own" : name} ${usable}`);
 			const say = (rule) => wrong.push(`seed ${seed} step ${at}: ${rule} ${name} ${out.join(", ")}`);
 			if (usable && state === null && name === own && naming(out, name).length > 0) say("past the forwarders");
-			if (!recursive && name !== own && name !== SECRET && naming(out, name === ALIAS ? "home.example." : name).length > 0) say("a name of the house went out");
+			if (!recursive && ![own, SECRET, ROUTED].includes(name) && naming(out, name === ALIAS ? "home.example." : name).length > 0) say("a name of the house went out");
 			if (name === SECRET && naming(world.sent(mark), name).length > 0) say("a hidden name went out");
 			if (!recursive && outside && !list.includes(PUBLIC) && call.done?.value !== undefined) say("outside got an answer");
 		}

@@ -209,12 +209,14 @@ export function createServers({ clock, random, store, probe, marked, total: ceil
 				failing: null,
 				/**
 				 * Of a global forwarder: has a check been answered with NOERROR or NXDOMAIN, how many have failed in a row, was the last
-				 * of those silent, and the names in a row that it refused.
+				 * of those silent, and the names in a row that it refused. `unable`: those in a row it said SERVFAIL to, whatever it was
+				 * checked meanwhile.
 				 */
 				well: false,
 				failed: 0,
 				mute: false,
 				refused: [],
+				unable: [],
 				/** The silent checks in a row, what was heard when the last of them went, and when they were enough. */
 				silent: 0,
 				mark: 0,

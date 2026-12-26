@@ -108,7 +108,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 			}
 			// No client asked for it during `probe.idle`: the checks end, and what they showed is too old to pass the server over.
 			if (now - entry.used >= probe.idle) {
-				Object.assign(entry, { silent: 0, doubt: null, quiet: null, failed: 0, mute: false, refused: [] });
+				Object.assign(entry, { silent: 0, doubt: null, quiet: null, failed: 0, mute: false, refused: [], unable: [] });
 			}
 			const at = due(entry);
 			if (at !== null && at <= now) ready.push({ entry, at });
@@ -165,17 +165,20 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 
 	/**
 	 * A packet came back from a check of a global forwarder. It is good when it answers the name. Anything else is a failed check of a
-	 * server that has answered one well before, and says nothing of one that never has.
+	 * server that has answered one well before, and says nothing of one that never has: that one may refuse made-up names. But one that
+	 * says SERVFAIL to the check and to one client's name after the other can look nothing up. That is a failed check whatever it did
+	 * before, and however long it lasts it is no sign that the server answers no checks.
 	 */
-	function heardBack(entry, { sent, heard, down }, good) {
+	function heardBack(entry, { sent, heard, down, rcode }, good) {
 		if (good) {
 			Object.assign(entry, { passed: true, well: true, failed: 0, mute: false, failing: null });
 			return;
 		}
-		if (!entry.well) entry.failing = null;
+		const helpless = rcode === wire().constants.rcode().SERVFAIL && entry.unable.length >= health.down;
+		if (!entry.well || helpless) entry.failing = null;
 		else if (!down) lapse(entry, sent, heard);
 		entry.passed = true;
-		if (entry.well) failedCheck(entry, false);
+		if (entry.well || helpless) failedCheck(entry, false);
 		else Object.assign(entry, { failed: 0, mute: false });
 	}
 
@@ -217,13 +220,16 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 		if (entry.silent === probe.silent) entry.since = clock.now();
 	}
 
-	/** A global forwarder's reply to a client's question: does it refuse one name after the other? */
+	/** A global forwarder's reply to a client's question: does it refuse one name after the other, or say that it can't look them up? */
 	function tally(entry, { name, rcode }) {
 		const rcodes = wire().constants.rcode();
-		if (rcode === rcodes.NOERROR || rcode === rcodes.NXDOMAIN) entry.refused = [];
-		if ((rcode !== rcodes.SERVFAIL && rcode !== rcodes.REFUSED) || entry.refused.length >= health.down) return;
+		if (rcode === rcodes.NOERROR || rcode === rcodes.NXDOMAIN) Object.assign(entry, { refused: [], unable: [] });
+		if (rcode !== rcodes.SERVFAIL && rcode !== rcodes.REFUSED) return;
 		const key = wire().domain.key(name);
-		if (!entry.refused.includes(key)) entry.refused.push(key);
+		// REFUSED may be a filter's word for a name it blocks: only SERVFAIL says that it can't.
+		for (const names of rcode === rcodes.SERVFAIL ? [entry.refused, entry.unable] : [entry.refused]) {
+			if (names.length < health.down && !names.includes(key)) names.push(key);
+		}
 	}
 
 	return Object.freeze({
@@ -266,7 +272,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 			// A global forwarder that was down and is heard is checked at once.
 			const returns = isGlobal(server) && check === undefined && !entry.running && watched.down(entry);
 			entry.machine.heard++;
-			if (check !== undefined) check.answered = true;
+			if (check !== undefined) Object.assign(check, { answered: true, rcode: reply?.rcode });
 			if (!isGlobal(server)) return;
 			entry.quiet = null;
 			if (!call.ours && reply !== undefined) tally(entry, reply);
