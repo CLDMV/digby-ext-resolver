@@ -481,7 +481,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 * @returns {Promise<{ reply: object } | { next: string, clipped?: true, shut?: true }>} clipped: a timeout after less than the
 	 *   server's own wait. shut: nothing went out because the server's family is shut
 	 */
-	async function one(call, { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size }, heard = {}) {
+	async function one(call, options, heard = {}) {
+		const { name, type, server, cut, short = false, lower = false, transport = "udp", size = limits.edns.size, closed } = options;
 		if (transport !== "udp" && transport !== "tcp") throw new TypeError("ask: transport is udp or tcp");
 		if (size !== limits.edns.size && size !== limits.edns.large) throw new TypeError("ask: size is edns.size or edns.large");
 
@@ -516,6 +517,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					timeLeft(call);
 				}
 			}
+			// The question this one belongs to is over: it has nothing more to send.
+			if (closed?.()) return { next: "off" };
 			const refused = why(call, server);
 			if (refused !== null) return refused === "shut" ? { next: "off", shut: true } : { next: "off" };
 			const out = await once(call, question, server, how);
@@ -652,6 +655,10 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 * pause of the cut is read and noted only when every server's origin is that one.
 	 * With `again` this server's reply was of no use: it is left out while another usable one is there that isn't down, and else it is
 	 * asked once more, over TCP.
+	 *
+	 * `more` is given `{ waits, closed }`: it calls `waits` before it waits for a lookup, and takes nothing for this question once `closed`
+	 * says so. Then a server that has had one try and no reply gets its second one beside the lookup, once for the question: a lost
+	 * packet doesn't wait for a lookup that hangs. The first reply of either wins, and the other isn't waited for.
 	 * @returns {Promise<{ reply: object, server: object }>}
 	 */
 	async function cut(call, { name, type, list, cut: zone, short = false, signed = false, accept, more = null, origin: own, again }) {
@@ -721,13 +728,26 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			pool.push(server);
 		}
 
+		/** The question has its reply or is given up: what is still out for it counts no more, and sends nothing more. */
+		let finished = false;
+		const closed = () => finished;
+		/** The second question that goes beside a lookup, while it is out: `{ server, reply }`. */
+		let beside = null;
+		let seconded = false;
+
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
 			const brief = servers.brief(server);
-			const out = await one(call, { name, type, server, cut: zone, short, lower, transport: server === retried ? "tcp" : "udp" }, facts);
+			const transport = server === retried ? "tcp" : "udp";
+			const out = await one(call, { name, type, server, cut: zone, short, lower, transport, closed }, facts);
+			// Another reply was first: this one is shown to nobody.
+			if (finished) return null;
 			if (out.reply !== undefined) {
-				if (accept === undefined || accept(out.reply, server, zone) !== false) return out.reply;
+				if (accept === undefined || accept(out.reply, server, zone) !== false) {
+					finished = true;
+					return out.reply;
+				}
 				facts.reasons.add("failed");
 				if (pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 				return null;
@@ -745,6 +765,41 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			const single = short || out.next !== "timeout" || brief || servers.brief(server);
 			if (single && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
+		}
+
+		/** The next try of one of these servers. */
+		function chosen(among) {
+			const server = servers.choose(call, among, tries, signed, cutKey);
+			tries.set(server, (tries.get(server) ?? 0) + 1);
+			return server;
+		}
+
+		/** A lookup is waited for: a server with one try and no reply gets its second one now. */
+		function waits() {
+			if (seconded || finished) return;
+			const due = pool.filter((server) => tries.get(server) === 1 && !servers.down(server));
+			if (due.length === 0) return;
+			seconded = true;
+			const server = chosen(due);
+			const reply = put(server, false);
+			// It may fail when nobody looks any more. Who waits for it sees the failure all the same.
+			reply.catch(() => {});
+			beside = { server, reply };
+		}
+
+		/**
+		 * What comes first, `job` or the question beside it: `{ value }` is the job's, `{ won }` the reply that ends the question. A
+		 * second question that brings no reply is done with, and the job is waited for alone.
+		 */
+		async function first(job) {
+			if (beside !== null) {
+				const { server, reply } = beside;
+				const came = await Promise.race([job.then((value) => ({ value })), reply.then((other) => ({ other }))]);
+				if (came.other === undefined) return came;
+				beside = null;
+				if (came.other !== null) return { won: { reply: came.other, server } };
+			}
+			return { value: await job };
 		}
 
 		/** Before the question is given up: in lower case to those that refused, then to silent ones. */
@@ -787,12 +842,22 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		try {
 			for (;;) {
 				if (further !== null && pool.every(done)) {
-					const found = await further();
+					const came = await first(further({ waits, closed }));
+					if (came.won !== undefined) return came.won;
+					const found = came.value;
 					if (call.signal?.aborted) throw aborted();
 					if (found === null || found === false) {
 						further = null;
 						if (found === false) left = true;
 					} else for (const server of found) join(server);
+					continue;
+				}
+				// Nothing else is left to do before the second question is through.
+				if (beside !== null && pool.every(done)) {
+					const { server, reply } = beside;
+					beside = null;
+					const other = await reply;
+					if (other !== null) return { reply: other, server };
 					continue;
 				}
 				// A shortened name gets no second round. When all are down, none has been asked yet.
@@ -808,19 +873,22 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					pool.push(shelved);
 				}
 				if (pool.length === 0) break;
-				const server = servers.choose(call, pool, tries, signed, cutKey);
-				tries.set(server, (tries.get(server) ?? 0) + 1);
+				// Never the one whose second question is out: it had more tries than any that is still due.
+				const server = chosen(pool);
 				if (watch !== undefined) {
 					for (const other of pool) if (servers.down(other)) watch.passed(call, other, { name, type });
 				}
-				const reply = await put(server, false);
-				if (reply !== null) return { reply, server };
+				const came = await first(put(server, false));
+				if (came.won !== undefined) return came.won;
+				if (came.value !== null) return { reply: came.value, server };
 			}
 		} catch (err) {
 			// An aborted call is over: it gives its trials back at once.
 			if (err.aborted) servers.failed.release(call);
 			else evidence();
 			throw marked(err);
+		} finally {
+			finished = true;
 		}
 		evidence();
 		throw marked(rejection(used([...seen.values()].map((facts) => facts.reasons)), `no server of ${zone} gave a usable reply`));
