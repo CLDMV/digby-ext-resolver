@@ -1,0 +1,237 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: src/lib/resolver.mjs
+ *	@Date: 2026-12-25T17:49:15-08:00 (1798249755)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T17:49:15-08:00 (1798249755)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Which set of parts (graph.mjs) is in use. It is told what is wanted, the policy, the private ranges, the machine's
+ * addresses and the server's listeners, in whatever order, and makes a new set when that differs from what the current one was made
+ * with. The old one finishes its calls. While anything is missing there is no set and nothing is sent.
+ */
+
+import { CODES } from "./answer.mjs";
+import { rejection } from "./ask.mjs";
+import { wire } from "./codec.mjs";
+import { createGraph } from "./graph.mjs";
+import { createKeys } from "./keys.mjs";
+import { limits } from "./limits.mjs";
+import { near } from "./ranges.mjs";
+import { createTime } from "./time.mjs";
+import { unzoned } from "./where.mjs";
+
+/** How often a mistake of ours is written to the log at most, in milliseconds. */
+const ONCE = 60_000;
+
+/** The same text for the same value, however its keys are ordered. */
+const written = (value) =>
+	JSON.stringify(value, (key, each) =>
+		each !== null && typeof each === "object" && !Array.isArray(each)
+			? Object.fromEntries(Object.entries(each).sort(([a], [b]) => (a < b ? -1 : 1)))
+			: each
+	);
+
+/** The networks the machine is in: each address cut to its prefix, each once, sorted, without loopback and link-local. */
+function networksOf(interfaces) {
+	const found = new Set();
+	for (const { address, prefix } of interfaces) {
+		const text = unzoned(address);
+		const octets = wire().address.octets(text);
+		if (octets === null || near(text)) continue;
+		const bits = [...octets].map((octet, i) => octet & (0xff00 >> Math.min(8, Math.max(0, prefix - 8 * i))));
+		found.add(`${bits.join(".")}/${prefix}`);
+	}
+	return [...found].sort();
+}
+
+/**
+ * @param {object} options `exchange` rummage's upstream exchange, null while there is no way to send; `clock` the machine's
+ *   `{ now, wall, timers }`; `random`; `memory` is `{ clock: { read, write, uptime, boot }, anchors: { read, write } }`; `later` as
+ *   anchors.mjs takes it; `warn(line)` the log. `ds`, `hints` and `run` are for tests, see graph.mjs
+ * @returns {Readonly<object>}
+ */
+export function createResolver({ exchange, clock, random, memory = {}, later, warn = () => {}, ds, hints, run }) {
+	const { read } = memory.clock ?? {};
+	/** `start` of the root's keys waits for this read: one that hangs counts as nothing stored. */
+	const bounded = () =>
+		new Promise((resolve, reject) => {
+			const id = clock.timers.set(() => resolve(null), limits.memory.read);
+			Promise.resolve()
+				.then(() => read())
+				.then(resolve, reject)
+				.finally(() => clock.timers.clear(id));
+		});
+	const time = createTime({ clock, memory: read === undefined ? memory.clock : { ...memory.clock, read: bounded } });
+	const keys = createKeys({ run });
+
+	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null };
+	let wanted = nothing;
+	let stopped = false;
+	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, ended, timer }`. */
+	let current = null;
+	let old = null;
+	let faults = 0;
+	let warned = -Infinity;
+
+	/** Why there is no set, the first that fits, or null: there can be one. */
+	function missing() {
+		if (stopped) return "stopped";
+		if (!exchange) return "network";
+		if (!wanted.listeners?.length) return "listeners";
+		if (wanted.interfaces === null) return "addresses";
+		return wanted.policy === null ? "policy" : null;
+	}
+
+	/** What a set is made of that it can't be told later: a set is replaced when this differs. */
+	const madeOf = ({ policy, ranges, interfaces }) =>
+		written([policy, Array.isArray(ranges) ? [...ranges].sort() : ranges, networksOf(interfaces)]);
+
+	function end(set) {
+		if (set.ended) return;
+		set.ended = true;
+		if (set.timer !== null) clock.timers.clear(set.timer);
+		if (old === set) old = null;
+		set.graph.stop();
+	}
+
+	/** The set gets no new call. At most one is kept until its calls have ended. */
+	function retire(set) {
+		if (set.graph.running() === 0) return end(set);
+		if (old !== null) end(old);
+		old = set;
+		set.timer = clock.timers.set(() => end(set), limits.drain);
+	}
+
+	/** Make the set that fits what is wanted now, if the current one doesn't. `anew`: even then. */
+	function update(anew = false) {
+		const made = missing() === null ? madeOf(wanted) : null;
+		if (made !== null && !anew && current?.made === made) return;
+		if (current !== null) retire(current);
+		current = null;
+		if (made === null) return;
+		const { policy, ranges, interfaces, listeners } = wanted;
+		const graph = createGraph({ exchange, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run });
+		current = { graph, made, ended: false, timer: null };
+		graph.start();
+	}
+
+	/** New listeners or addresses go to every set that runs, at once. */
+	function told(next) {
+		const before = written([wanted.listeners, wanted.interfaces]);
+		wanted = { ...wanted, ...next };
+		if (written([wanted.listeners, wanted.interfaces]) === before) return;
+		const { listeners, interfaces } = wanted;
+		if (listeners === null || interfaces === null) return;
+		for (const set of [current, old]) set?.graph.own({ listeners, interfaces });
+	}
+
+	/** Did the call fail through a mistake of ours? Counted, and written down without the name that was asked. */
+	function noted(error) {
+		if (error?.code !== "failed" || CODES.has(error.cause?.code)) return;
+		faults++;
+		if (clock.now() - warned < ONCE) return;
+		warned = clock.now();
+		const where = String(error.cause?.stack)
+			.split("\n")
+			.filter((line) => /^\s+at /.test(line));
+		warn(`resolver: a mistake in the code (${error.cause?.name})\n${where.join("\n")}`);
+	}
+
+	const unready = (why) => rejection("unready", `no resolver: ${why}`);
+
+	/** Run one call on the current set. When that set was stopped under it, the rejection is `unready`, whatever came out. */
+	async function on(call) {
+		const why = missing();
+		if (why !== null || current === null) throw unready(why);
+		const set = current;
+		try {
+			return await call(set.graph);
+		} catch (error) {
+			if (set.ended) throw unready("it was stopped");
+			noted(error);
+			throw error;
+		} finally {
+			if (old === set && set.graph.running() === 0) end(set);
+		}
+	}
+
+	return Object.freeze({
+		/** What is wanted now. `policy: null`: none can be used. Interfaces that are no list, or an empty one, leave the last. */
+		apply({ policy, ranges, interfaces }) {
+			stopped = false;
+			told({ interfaces: Array.isArray(interfaces) && interfaces.length > 0 ? interfaces : wanted.interfaces });
+			wanted = { ...wanted, policy, ranges };
+			update();
+		},
+
+		listeners({ listeners }) {
+			told({ listeners });
+			update();
+		},
+
+		resolve: (question, options) => on((graph) => graph.resolve(question, { ...options, lan: options.lan === true })),
+
+		/** Is this query, which arrived at the server, one of ours? Every set that runs is asked, the current one first. */
+		own(bytes, from) {
+			for (const set of [current, old]) {
+				const answer = set === null ? false : set.graph.arrived(bytes, from);
+				if (answer !== false) return answer;
+			}
+			return false;
+		},
+
+		/** A new set: the memory is empty, the time and what is stored stay. A call that runs stores into the old one. */
+		flush() {
+			if (current !== null) update(true);
+		},
+
+		/** Everything ends at once and what was wanted is forgotten, until the next `apply`. */
+		stop() {
+			stopped = true;
+			wanted = nothing;
+			for (const set of [old, current]) if (set !== null) end(set);
+			current = null;
+		},
+
+		test: ({ to }) => on((graph) => graph.test({ to })),
+
+		/**
+		 * May a list of forwarders be saved? Null, or why not. `tested`: it has to have passed `test`, since the list, the mode or the
+		 * checking changes.
+		 * @returns {{ reason: string, address?: string, port?: number } | null}
+		 */
+		refusal({ to, tested, validation }) {
+			const why = missing();
+			if (why !== null) return { reason: why };
+			const reason = current.graph.wrong(to);
+			if (reason !== null) return { reason };
+			return tested ? current.graph.passes({ to, validation }) : null;
+		},
+
+		status() {
+			const reason = missing();
+			const parts = current?.graph.status();
+			const { policy } = wanted;
+			const way = policy?.mode === "forward" ? parts?.forward.mode === "forward" : parts?.root.ready === true;
+			const keyed = policy?.validation === "off" || parts?.anchors.state === "known";
+			return {
+				...parts,
+				mode: policy?.mode ?? null,
+				ready: reason === null && way && keyed,
+				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
+				clock: time.status(),
+				running: (current?.graph.running() ?? 0) + (old?.graph.running() ?? 0),
+				fault: faults
+			};
+		}
+	});
+}

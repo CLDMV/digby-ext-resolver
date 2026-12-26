@@ -81,9 +81,10 @@ function shows(address) {
 
 /**
  * @param {{ clock: { now: () => number }, random: { int: (max: number) => number }, store: object, probe?: (family: 4|6) => Promise<boolean>,
- *   marked?: (server: object) => boolean }} options `marked`: is this server known to ask Digby back? `back.has`
+ *   marked?: (server: object) => boolean, total?: number }} options `marked`: is this server known to ask Digby back? `back.has`.
+ *   `total`: the most exchanges in flight, the setting `limit.total`
  */
-export function createServers({ clock, random, store, probe, marked }) {
+export function createServers({ clock, random, store, probe, marked, total: ceiling = exchange.total }) {
 	let total = 0;
 	/** How many trials have been taken: each gets a number, so that a call gives back its own and no other. */
 	let trials = 0;
@@ -337,7 +338,7 @@ export function createServers({ clock, random, store, probe, marked }) {
 		place(server) {
 			const address = server.address.toLowerCase();
 			const most = onInternet(server) ? exchange.public : exchange.route;
-			if (total >= exchange.total || (busy.get(address) ?? 0) >= most) return null;
+			if (total >= ceiling || (busy.get(address) ?? 0) >= most) return null;
 			total++;
 			busy.set(address, (busy.get(address) ?? 0) + 1);
 			let held = true;

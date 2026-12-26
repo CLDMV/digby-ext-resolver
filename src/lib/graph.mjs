@@ -1,0 +1,214 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: src/lib/graph.mjs
+ *	@Date: 2026-12-25T17:49:15-08:00 (1798249755)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T17:49:15-08:00 (1798249755)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview One set of every part of the resolver, made once and connected. It decides nothing: which set there is, and when, is
+ * resolver.mjs's. A set whose policy, private ranges or networks have changed is not changed in place, another one is made.
+ *
+ * The parts need one another in a circle, so some are handed a small function that looks the other up when it is called.
+ */
+
+import { createAnchors } from "./anchors.mjs";
+import { createResolve } from "./answer.mjs";
+import { createAsk } from "./ask.mjs";
+import { createBack } from "./back.mjs";
+import { createCuts } from "./cut.mjs";
+import { createDenial } from "./denial.mjs";
+import { createForward, createForwardStatus, createTrial } from "./forward.mjs";
+import { createRoot } from "./hints.mjs";
+import { createWalk } from "./iterate.mjs";
+import { createProofs, split } from "./proof.mjs";
+import { createRanges } from "./ranges.mjs";
+import { createServers } from "./servers.mjs";
+import { createStore } from "./store.mjs";
+import { createTrust } from "./trust.mjs";
+import { createVerify } from "./verify.mjs";
+import { createWatch } from "./watch.mjs";
+import { createWhere } from "./where.mjs";
+
+/**
+ * @param {object} options `exchange` rummage's upstream exchange; `clock` the machine's `{ now, wall, timers }`; `random`; `time`
+ *   createTime's and `keys` createKeys's, both shared by every set; `policy` as policy.mjs gives it; `ranges` the setting's list;
+ *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
+ *   takes it. `ds`, `hints` and `run` stand in for the built-in keys, the built-in root servers and crypto.verify in tests
+ * @returns {Readonly<object>}
+ */
+export function createGraph({ exchange, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run }) {
+	const forwarding = policy.mode === "forward";
+	const sizes = split(policy.limit.memory);
+	const store = createStore({ clock, size: sizes.store });
+	const denial = createDenial();
+	const proofs = createProofs({ clock, size: sizes.proofs, denial });
+	const limited = createRanges({ list: ranges, own: interfaces });
+	/** What this machine listens on and where it is, as `own` gave it last. */
+	let mine = { listeners, interfaces };
+	let started = false;
+	let stopped = false;
+	/** Aborted by `stop`: every call hangs on it. */
+	const life = new AbortController();
+	let running = 0;
+
+	let root;
+	let walk;
+	let watch;
+	let back;
+	const servers = createServers({
+		clock,
+		random,
+		store,
+		total: policy.limit.total,
+		marked: (server) => back.has(server.address, server.port),
+		// Forwarders are no sign of an address family, and nothing goes to the root then: no family rests.
+		...(!forwarding && { probe: (family) => root.probe(family) })
+	});
+	const forward = createForward({ ranges: limited, own: { has: (server) => where.own.has(server) } });
+	const where = createWhere({
+		ranges: limited,
+		forward,
+		question: (call) => walk.question(call),
+		asks: (server, address) => back.asks(server, address)
+	});
+	const ask = createAsk({
+		exchange,
+		clock,
+		random,
+		servers,
+		may: where.may,
+		// The root's hooks look for a network that answers in its place, and ask it again. With forwarders nothing is asked of it.
+		...(!forwarding && {
+			notice: (info, call) => root.notice(info, call),
+			gate: {
+				shut: (family) => root.family.shut(family),
+				held: (family) => root.family.held(family),
+				settled: (family, options) => root.family.settled(family, options)
+			}
+		}),
+		watch: {
+			asked: (...args) => watch.asked(...args),
+			silent: (...args) => watch.silent(...args),
+			spoke: (...args) => watch.spoke(...args),
+			passed: (...args) => watch.passed(...args)
+		},
+		back: { sent: (...args) => back.sent(...args) }
+	});
+	watch = createWatch({ ask, clock, servers, own: where.own, random, listed: forward.has });
+	back = createBack({ clock, random, ask, own: where.own });
+	const cuts = createCuts({ ranges: limited, clock, random });
+	root = createRoot({ ask, clock, random, store, cuts, hints, ipv6: policy.ipv6 });
+	walk = createWalk({ ask, cuts, ranges: limited, root, store, where });
+	const verify = createVerify({ clock: time, keys, run });
+	const anchors = createAnchors({
+		ask,
+		root,
+		keys,
+		verify,
+		time,
+		store,
+		random,
+		later,
+		ds,
+		ipv6: policy.ipv6,
+		world: () => where.world({ lan: true })
+	});
+	const trust =
+		policy.validation === "off"
+			? undefined
+			: createTrust({ walk, verify, keys, denial, store, clock: time, anchors, hidden: where.hidden, proofs });
+	const resolve = createResolve({
+		walk,
+		clock,
+		start: where.start,
+		hidden: where.hidden,
+		minimise: policy.minimise,
+		trust,
+		validation: policy.validation,
+		proofs,
+		timeout: policy.timeout,
+		ipv6: policy.ipv6
+	});
+	const trial = createTrial({ clock, back, own: where.own, anchors });
+	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
+
+	const addresses = () => mine.interfaces.map((each) => each.address);
+
+	/** The listeners and the machine's addresses, whole. The list of forwarders is judged again: one may have become ours. */
+	function own(next) {
+		mine = { ...mine, ...next };
+		where.own.set({ listeners: mine.listeners, outside: policy.reachable, interfaces: addresses() });
+		forward.set({ mode: policy.mode, to: policy.forward.to });
+		if (started && !forwarding) servers.families.addresses(addresses());
+	}
+
+	return Object.freeze({
+		/** Once; nothing after `stop`. */
+		start() {
+			if (started || stopped) return;
+			own();
+			started = true;
+			if (!forwarding) {
+				root.start();
+				servers.families.addresses(addresses());
+			}
+			if (trust !== undefined) anchors.start();
+			// One that asks us back is then known before the first question goes round in a circle.
+			if (forward.current().mode === "forward") trial.test({ to: policy.forward.to }).catch(() => {});
+		},
+
+		/** The end: the running calls first, then what works by itself. Nothing is sent and no timer is left afterwards. */
+		stop() {
+			if (stopped) return;
+			stopped = true;
+			life.abort();
+			anchors.stop();
+			root.stop();
+			watch.stop();
+			back.stop();
+		},
+
+		own,
+
+		async resolve(question, options) {
+			const signal = options.signal ? AbortSignal.any([options.signal, life.signal]) : life.signal;
+			running++;
+			try {
+				return await resolve(question, { ...options, signal });
+			} finally {
+				running--;
+			}
+		},
+
+		/** How many calls run. */
+		running: () => running,
+
+		/** A query that arrived: is it one of ours? See back.mjs. */
+		arrived: (bytes, from) => back.arrived(bytes, from),
+
+		wrong: (to) => forward.wrong(to),
+		test: ({ to }) => trial.test({ to }),
+		passes: ({ to, validation }) => trial.passes({ to, validation }),
+
+		/** What the parts say, each in its own words. */
+		status: () => ({
+			root: root.status(),
+			anchors: anchors.status(),
+			forward: { mode: forward.current().mode, ...forwarders() },
+			ranges: limited.status(),
+			where: where.status(),
+			servers: servers.status(),
+			memory: { store: store.status(), proofs: proofs.status() },
+			bogus: { inside: resolve.bogus(), outside: resolve.bogus({ lan: false }) }
+		})
+	});
+}

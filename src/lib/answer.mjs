@@ -33,7 +33,7 @@ import { limits } from "./limits.mjs";
 import { sets } from "./sets.mjs";
 
 /** The codes of design 3.4. Anything else is `failed`. */
-const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
+export const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
 
 /** For CNAME and ANY the records at the name itself are the answer, and nothing is followed. */
 function followed(type) {
@@ -308,11 +308,12 @@ function denialOf(message, name, area) {
  *   a chain (where.mjs); without it a question with a route fails. `hidden(name, options)`: may this name not go out, nor be given to
  *   this client? Without it nothing is hidden. `minimise` is the setting.
  *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
- *   "off". `clock` dates the lists of names that failed. `proofs` from proof.mjs; without it no proof is kept or used
+ *   "off". `clock` dates the lists of names that failed. `proofs` from proof.mjs; without it no proof is kept or used. `timeout` and
+ *   `ipv6` are the settings, handed to `walk.run`; left out, its own defaults count
  * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) &
  *   { bogus: (side?: { lan?: boolean }) => object[] }}
  */
-export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs }) {
+export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs, timeout, ipv6 }) {
 	const mode = trust === undefined ? "off" : validation;
 	/**
 	 * `{ name, zone, reason, at }`, the newest first, one list for each side: a client outside can't push out what failed inside.
@@ -641,7 +642,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			const judging = mode !== "off" && dnssec?.unchecked !== true;
 			// A client's CD goes on to a forwarder as it came, whether anything is checked here or not.
 			const unchecked = dnssec?.unchecked === true;
-			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking: judging || dnssec?.wanted === true };
+			const checking = judging || dnssec?.wanted === true;
+			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking, timeout, ipv6 };
 			return await walk.run(settings, async (call) => {
 				const work = judging ? trust.begin(call) : null;
 				try {

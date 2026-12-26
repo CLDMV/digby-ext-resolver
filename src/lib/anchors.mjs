@@ -430,7 +430,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		async one(server) {
 			await proved();
 			const { DNSKEY } = wire().constants.type();
-			const { signal } = new AbortController();
+			// `stop` ends a test that runs too.
+			const { signal } = life;
 			const call = ask.begin({ lan: true, isolated: true, checking: true, ipv6, signal, wait: probe.wait });
 			const out = { tcp: false, dnssec: false };
 			try {

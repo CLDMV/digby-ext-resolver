@@ -114,7 +114,8 @@ export const limits = freeze({
 	// The memory. `outside` is the percentage of its size that the outside may hold, `top` the percentage of a side up to which the
 	// entries of top-level names are pushed out last, `entry` the most one entry may count in
 	// octets, `questions` the most `address` questions one entry may depend on, `depth` how deeply a value may be nested.
-	memory: { outside: 25, top: 50, entry: 262_144, questions: 64, depth: 8 },
+	// `read`: how long a stored value of the clock is waited for, in milliseconds.
+	memory: { outside: 25, top: 50, entry: 262_144, questions: 64, depth: 8, read: 2_000 },
 	// What the memory counts, in octets: `entry` for each entry, `letter` for each character of a string or a key, `string`,
 	// `list`, `object` and `key` (a KeyObject) for each of those, `item` and `field` for each place in a list or an object,
 	// `bytes` for a byte array, `large` in place of `small` above `edge` octets of its own.
@@ -165,5 +166,9 @@ export const limits = freeze({
 		unanswered: { names: 5, over: 10_000 }
 	},
 	// Servers that ask Digby back. Milliseconds; `names` counts test names that are out at once.
-	back: { keep: 7_200_000, every: 3_600_000, again: 60_000, names: 256 }
+	back: { keep: 7_200_000, every: 3_600_000, again: 60_000, names: 256 },
+	// The resolver as a whole. Milliseconds: `drain` is how long the calls of a set that was replaced may take, `network.every` how
+	// often the machine's addresses are looked at.
+	drain: 10_000,
+	network: { every: 30_000 }
 });
