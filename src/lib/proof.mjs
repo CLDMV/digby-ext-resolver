@@ -109,7 +109,10 @@ export function createProofs({ clock, size, denial }) {
 			});
 			const fresh = sets
 				.filter(keepable)
-				.map((set) => ({ name: set.name, next: set.records[0].data.next, labels: set.labels, ...part(set.records, set.signature, set.ttl) }));
+				.map((set) => {
+				const { name, labels, records } = set;
+				return { name, next: records[0].data.next, labels, ...part(records, set.signature, set.ttl) };
+			});
 			if (fresh.length === 0) return;
 
 			// Read, joined and written without a wait between: two calls would lose each other's records.
