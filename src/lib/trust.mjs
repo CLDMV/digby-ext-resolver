@@ -458,7 +458,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		// Not for a quiet reply: what others asked for in public would then hold an unsigned home copy bogus for longer and longer.
 		if (verdict !== null && said.v !== "bogus" && (said.kept ? borrowed && !sealed(how, name) : none || aside !== null)) {
 			const state = said.v === "ds" ? "secure" : "insecure";
-			const value = { state, records: said.records, at: clock.now() };
+			// Without a DS there are no records, and the memory takes no field that is undefined.
+			const value = { state, at: clock.now(), ...(said.v === "ds" && { records: said.records }) };
 			const filed = aside === null ? { said: said.filing?.said, under: said.filing?.under } : { said: rested };
 			note(work, how, "ds", name, { origin: verdict, above: verdict, value, ttl: said.ttl, ...filed });
 		}
