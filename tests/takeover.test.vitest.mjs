@@ -20,6 +20,8 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { createFollow } from "../src/lib/follow.mjs";
+import { createKeys } from "../src/lib/keys.mjs";
 import { createResolver } from "../src/lib/resolver.mjs";
 import { FLOOR } from "../src/lib/time.mjs";
 import { createMemory, DAY } from "./helpers/anchors.mjs";
@@ -280,10 +282,47 @@ describe("the button while Digby knows the root's keys", () => {
 	});
 });
 
+describe("a key of the file that has revoked itself", () => {
+	it("is left out of the offer, so that the good one beside it is taken", async () => {
+		const s = setup({ wall: FLOOR + 90 * DAY });
+		const digest = hex(s.signers.third.ds(2));
+		const third = { tag: keyTag(s.signers.third.key.data), algorithm: 8, digest, state: "revoked", since: REAL, first: null };
+		s.kept.value = { version: 1, seen: { start: null, boot: null, uptime: null }, keys: [third] };
+		s.file(entry(s.signers.third), entry(s.signers.fresh));
+		await s.begin();
+		expect([s.web.calls.length, s.reason(), s.held(s.signers.fresh)]).toEqual([1, null, "valid"]);
+	});
+});
+
+describe("a good set that is older than the newest", () => {
+	it("counts as seen all the same", async () => {
+		let up = 1000;
+		const keys = createKeys({});
+		await keys.prove();
+		const clock = { wall: () => REAL };
+		const signer = createSigner({ zone: ".", algorithm: 8, clock, id: "." });
+		const memory = { uptime: () => up, boot: () => "boot-1" };
+		const follow = createFollow({ keys, verify: {}, time: clock, memory, ds: [signer.ds(2)], wall: () => REAL });
+		await follow.load();
+		const seen = (inception) => follow.seen({ records: [signer.key], signatures: [{ inception, originalTtl: 172_800 }], by: [hex(signer.ds(2))] });
+		seen(REAL - 3600);
+		up += 61 * DAY;
+		expect(follow.slept()).toBe(true);
+		seen(REAL - 7200);
+		expect([follow.slept(), follow.sights()]).toEqual([false, 2]);
+	});
+});
+
 describe("K34, K35: a request that brings nothing", () => {
-	const long = () => new Response("x".repeat(65_537), { status: 200 });
+	it("takes nothing of a file that is too long, although it says the right thing", async () => {
+		const s = setup({ wall: FLOOR + 90 * DAY });
+		const text = document(entry(s.signers.fresh)) + `<!--${"x".repeat(65_536)}-->`;
+		s.web.answer = async () => new Response(text, { status: 200 });
+		await s.begin();
+		expect([s.web.calls.length, s.reason(), s.state()]).toEqual([1, "file", "lost"]);
+	});
+
 	it.each([
-		["is too long", async () => long(), "file"],
 		["is no such file", async () => new Response("<html></html>", { status: 200 }), "file"],
 		["answers 404", async () => new Response("", { status: 404 }), "unreachable"],
 		["leads elsewhere", async () => Promise.reject(new TypeError("fetch failed", { cause: new Error("unexpected redirect") })), "unreachable"],
