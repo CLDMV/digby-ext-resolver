@@ -41,7 +41,7 @@ const ROUND = (2 * rules.tries + 2) * wait.most;
 
 /* Why nothing is handed out. */
 const STOPPED = "the resolver is stopped";
-const LOST = "no built-in key of the root fits the keys the root has";
+const LOST = "no trusted key of the root fits the keys the root has";
 
 /*
  * The root's keys as DS records, from https://data.iana.org/root-anchors/root-anchors.xml: read on 2026-12-23 for the design and on
