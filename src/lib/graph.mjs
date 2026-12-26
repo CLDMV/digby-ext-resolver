@@ -21,7 +21,7 @@
  */
 
 import { createAnchors } from "./anchors.mjs";
-import { createResolve } from "./answer.mjs";
+import { createFailures, createResolve } from "./answer.mjs";
 import { createAsk } from "./ask.mjs";
 import { createBack } from "./back.mjs";
 import { createCuts } from "./cut.mjs";
@@ -32,6 +32,7 @@ import { createWalk } from "./iterate.mjs";
 import { createProofs, split } from "./proof.mjs";
 import { createRanges } from "./ranges.mjs";
 import { repaired } from "./repair.mjs";
+import { createRescue } from "./rescue.mjs";
 import { createServers, globalAt } from "./servers.mjs";
 import { createStore } from "./store.mjs";
 import { createTrust } from "./trust.mjs";
@@ -44,7 +45,8 @@ import { createWhere } from "./where.mjs";
  *   createTime's and `keys` createKeys's, both shared by every set; `policy` as policy.mjs gives it; `ranges` the setting's list;
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
  *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
- *   built-in root servers and crypto.verify in tests
+ *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
+ *   that was answered the late way (rescue.mjs); without `listed` there is no late way
  * @returns {Readonly<object>}
  */
 export function createGraph({
@@ -63,7 +65,9 @@ export function createGraph({
 	ds,
 	hints,
 	run,
-	exceptions
+	exceptions,
+	listed,
+	note
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -146,19 +150,42 @@ export function createGraph({
 		policy.validation === "off"
 			? undefined
 			: createTrust({ walk, verify, keys, denial, store, clock: time, anchors, hidden: where.hidden, proofs, exceptions });
-	const resolve = createResolve({
+	/** What the strict and the late way have in common. */
+	const answering = {
 		walk,
 		clock,
 		start: where.start,
 		hidden: where.hidden,
 		minimise: policy.minimise,
-		trust,
 		validation: policy.validation,
-		proofs,
 		timeout: policy.timeout,
 		ipv6: policy.ipv6,
 		exceptions: trust === undefined ? undefined : exceptions
-	});
+	};
+	const failures = createFailures({ clock });
+	const resolve = createResolve({ ...answering, trust, proofs, failures });
+
+	/** The same resolve, with the time servers' names answered the late way where the strict one can't (rescue.mjs). */
+	function rescuing() {
+		/** A chain of checks like `trust`'s, with what differs. */
+		const trusting = (more) => createTrust({ walk, keys, denial, store, hidden: where.hidden, exceptions, ...more });
+		const from = (ready) => ({ ready, based: anchors.based });
+		// The same once more, but for the root's keys: it doesn't wait on where only a set is there that has ended.
+		const strict = createResolve({
+			...answering,
+			trust: trusting({ verify, clock: time, anchors: from(anchors.strict), proofs }),
+			proofs,
+			failures
+		});
+		// A clock of its own for the dates: what is in date at some moment of the span. Nothing else has it.
+		const between = { now: time.now, wall: () => time.span()?.from ?? time.wall(), between: time.span };
+		const late = createResolve({
+			...answering,
+			trust: trusting({ verify: createVerify({ clock: between, keys, run }), clock: between, anchors: from(anchors.late) })
+		});
+		return createRescue({ resolve, strict, late, listed, span: time.span, note, clock: time });
+	}
+	const answer = policy.validation === "on" && listed !== undefined ? rescuing() : resolve;
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 
@@ -254,7 +281,7 @@ export function createGraph({
 
 		resolve(question, options) {
 			const signal = options.signal ? AbortSignal.any([options.signal, life.signal]) : life.signal;
-			return counted(() => resolve(question, { ...options, signal }));
+			return counted(() => answer(question, { ...options, signal }));
 		},
 
 		/** The test of own keys, see `tried`. */

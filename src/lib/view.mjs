@@ -60,5 +60,11 @@ export function view(full = {}, { problem, stale }, who) {
 		time: { problem }
 	});
 	if (who === "health") return out;
-	return { ...out, bogus: full.bogus ?? { inside: [], outside: [] }, hidden: full.where?.hidden ?? [] };
+	return {
+		...out,
+		// The names of time servers that were answered while the clock was wrong.
+		clock: { ...out.clock, rescued: clock?.rescued ?? [] },
+		bogus: full.bogus ?? { inside: [], outside: [] },
+		hidden: full.where?.hidden ?? []
+	};
 }

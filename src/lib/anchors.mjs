@@ -42,6 +42,7 @@ const ROUND = (2 * rules.tries + 2) * wait.most;
 /* Why nothing is handed out. */
 const STOPPED = "the resolver is stopped";
 const LOST = "no trusted key of the root fits the keys the root has";
+const ENDED = "the key set of the root isn't in date";
 
 /*
  * The root's keys as DS records, from https://data.iana.org/root-anchors/root-anchors.xml: read on 2026-12-23 for the design and on
@@ -103,6 +104,10 @@ export function createAnchors({
 	world
 }) {
 	const waiting = createWaiting({ clock: time });
+	/** Those who wait in `strict` and `late`. */
+	const lateWaiting = createWaiting({ clock: time });
+	/** A key set that is right but has ended: for `late` alone. It never goes into the store. */
+	let aside = null;
 	/** Aborted by `stop`: what runs hangs on it. `start` makes a new one. */
 	let life = new AbortController();
 	let started = false;
@@ -130,10 +135,13 @@ export function createAnchors({
 	/** What every check needs, wherever its chain begins: the algorithms' own check, and the stored time for the dates. */
 	const based = () => Promise.all([proved(), time.load()]);
 
-	/** Which signatures of a key set are in date now, and when none is, why. The one place that says so. */
-	function dateCheck(signatures) {
-		const now = time.wall();
-		const out = signatures.map((signature) => dated(signature, now));
+	/**
+	 * Which signatures of a key set are in date now, or with a `span` at some moment of it, and when none is, why. The one place that
+	 * says so.
+	 */
+	function dateCheck(signatures, span) {
+		const now = span?.from ?? time.wall();
+		const out = signatures.map((signature) => dated(signature, now, span?.to));
 		return { now, good: signatures.filter((signature, i) => out[i] === null), reason: out[0] };
 	}
 
@@ -141,23 +149,34 @@ export function createAnchors({
 	 * The signatures of a key set that count: `vouched` are those of a key that is still trusted, `good` those of them in date now, and
 	 * when none is, `reason` says why.
 	 */
-	function counting(signatures) {
+	function counting(signatures, span) {
 		const vouched = signatures.filter((signature) => follow.trusts(signature.by));
 		if (vouched.length === 0) return { now: time.wall(), vouched, good: [], reason: "revoked" };
-		return { vouched, ...dateCheck(vouched) };
+		return { vouched, ...dateCheck(vouched, span) };
 	}
 
 	/** Without the keys that have revoked themselves: an older set, or one from before the revocation, still lists them. */
 	const living = (loaded) => Object.freeze(loaded.filter((entry) => !follow.revoked(entry.record)));
 
-	/** The key set in hand when it is usable now, or null. */
-	function inDate() {
-		const held = kept();
+	/** A key set when it is usable now, or with a `span` at some moment of it, or null. */
+	function usable(held, span) {
 		if (held === null) return null;
-		const { now, good } = counting(held.signatures);
+		const { now, good } = counting(held.signatures, span);
 		if (good.length === 0) return null;
 		const end = Math.max(...good.map((signature) => near(signature.expiration, now)));
 		return { keys: living(held.keys), signed: held.signed, ttl: good[0].originalTtl, end };
+	}
+
+	/** The key set in hand when it is usable now, or null. */
+	const inDate = () => usable(kept());
+
+	/** What `late` may have: the set in date, or else one that was in date at some moment of the time's span. */
+	function spare() {
+		const set = inDate();
+		// What two addresses have shown to be lost serves nobody. This is the one place that says so for a set that has ended.
+		if (set !== null || last.state === "lost") return set;
+		const span = time.span();
+		return span === null ? null : (usable(aside, span) ?? usable(kept(), span));
 	}
 
 	/** What `ready` gives of a set. */
@@ -313,6 +332,8 @@ export function createAnchors({
 			alive(round);
 			const { good, reason: why } = counting(found.signatures);
 			if (good.length === 0) {
+				const span = time.span();
+				if (span !== null && usable(found, span) !== null) aside = found;
 				reason = why;
 				return null;
 			}
@@ -393,6 +414,7 @@ export function createAnchors({
 		if (out.good !== undefined) {
 			const { records, ...found } = out.good;
 			store.root.set({ ...store.root.get(), keys: found });
+			aside = null;
 			const { good } = counting(found.signatures);
 			if (good.length > 0) follow.seen({ records, signatures: good, by: [...new Set(good.map(({ by }) => by))] });
 		}
@@ -414,6 +436,7 @@ export function createAnchors({
 		if (revoked || out.lost) {
 			become("lost", revoked ? "revoked" : "unmatched");
 			waiting.refuse(LOST);
+			lateWaiting.refuse(LOST);
 		} else if (last.state !== "lost") {
 			// `lost` is what two addresses have shown: only a good key set ends it, and nothing that fails to be one.
 			become("none", out.reason);
@@ -447,8 +470,25 @@ export function createAnchors({
 		const set = inDate();
 		// Whatever the round brought: the set in hand can be in date again because the clock was put right.
 		if (set !== null) waiting.give(handed(set));
+		const other = spare();
+		if (other !== null) lateWaiting.give(handed(other));
 		// The SOA isn't asked for without a set.
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
+	}
+
+	/** With the next round far off it runs now, once for everybody who asks. From there the pauses for "without a set" apply. */
+	function hurry() {
+		if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
+	}
+
+	/** What `find` gives, at once or when a round brings it to `list`. */
+	function handOut(find, list, options) {
+		if (stopped) return Promise.reject(rejection("unready", STOPPED));
+		const set = find();
+		if (set !== null) return Promise.resolve(handed(set));
+		if (last.state === "lost") return Promise.reject(rejection("unready", LOST));
+		hurry();
+		return list.wait(options);
 	}
 
 	return Object.freeze({
@@ -507,6 +547,7 @@ export function createAnchors({
 			cancel = null;
 			if (current !== null) verify.leave(current);
 			waiting.refuse(STOPPED);
+			lateWaiting.refuse(STOPPED);
 		},
 
 		/**
@@ -515,16 +556,26 @@ export function createAnchors({
 		 * @returns {Promise<{ keys: ReadonlyArray<object>, end: number }>} `keys` as `keys.load` gives them, `end` in Unix seconds;
 		 *   rejects with code "unready"
 		 */
-		ready(options) {
-			if (stopped) return Promise.reject(rejection("unready", STOPPED));
+		ready: (options) => handOut(inDate, waiting, options),
+
+		/**
+		 * As `ready`, for the strict try of a time server's name: it waits as long as `late` has nothing either, and no longer. Once
+		 * there is a set that has ended, it rejects with code "unready", and the time that is left is the late way's.
+		 * @param {{ deadline?: number, signal?: AbortSignal }} [options]
+		 */
+		async strict(options) {
+			await handOut(spare, lateWaiting, options);
 			const set = inDate();
-			if (set !== null) return Promise.resolve(handed(set));
-			if (last.state === "lost") return Promise.reject(rejection("unready", LOST));
-			// No set in date and the next round far off: it runs now, once for everybody who asks. From there the pauses for "without a
-			// set" apply.
-			if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
-			return waiting.wait(options);
+			if (set !== null) return handed(set);
+			hurry();
+			throw rejection("unready", ENDED);
 		},
+
+		/**
+		 * As `ready`, for the names of the time servers: a set that was in date at some moment of `time.span()` is enough.
+		 * @param {{ deadline?: number, signal?: AbortSignal }} [options]
+		 */
+		late: (options) => handOut(spare, lateWaiting, options),
 
 		/**
 		 * @returns {{ state: "none"|"known"|"lost", reason: string|null, since: number|null, stored: null|"none"|"unreadable"|"failed", full: boolean,

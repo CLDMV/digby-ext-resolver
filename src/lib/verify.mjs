@@ -48,15 +48,19 @@ export const expanded = (owner, labels) => labels < counted(owner);
 
 /**
  * Is a signature in date at a given moment? Both ends take `check.tolerance`. Serial number arithmetic (RFC 4034 3.1.5): "| 0" is the
- * signed distance modulo 2^32.
+ * signed distance modulo 2^32. With `to`, is there a moment between the two at which it is in date?
  * @param {{ inception: number, expiration: number }} rrsig - RRSIG rdata
  * @param {number} now - Unix seconds
+ * @param {number} [to] - Unix seconds, not before `now`
  * @returns {null|"expired"|"early"}
  */
-export function dated(rrsig, now) {
-	if (((rrsig.expiration - now) | 0) < -limits.check.tolerance) return "expired";
-	if (((rrsig.inception - now) | 0) > limits.check.tolerance) return "early";
-	return null;
+export function dated(rrsig, now, to = now) {
+	const [begins, ends] = [(rrsig.inception - now) | 0, (rrsig.expiration - now) | 0];
+	if (ends < -limits.check.tolerance) return "expired";
+	if (((rrsig.inception - to) | 0) > limits.check.tolerance) return "early";
+	// One that ends before it begins is in date at no moment, however far apart `now` and `to` are. Both are seen from `now`, since one
+	// may last longer than 68 years. Without `to` the two checks above have settled it.
+	return ends - begins < -2 * limits.check.tolerance ? "expired" : null;
 }
 
 /**
@@ -112,7 +116,8 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 
 	const now = clock.wall();
 	if (dates !== false) {
-		const out = dated(rrsig, now);
+		const span = clock.between?.() ?? null;
+		const out = dated(rrsig, span?.from ?? now, span?.to ?? now);
 		if (out !== null) return { reason: out };
 	}
 
@@ -129,7 +134,9 @@ function prepare(clock, { owner, type, records, signature, zone, key, dates = tr
 }
 
 /**
- * @param {{ clock: { wall: () => number }, keys: { supports: (algorithm: number) => boolean }, run?: typeof cryptoVerify }} options -
+ * `clock.between` is for the names of the time servers alone (rescue.mjs): where it gives a span, a signature is in date when it is at
+ * some moment of it. Without it, at `clock.wall()`.
+ * @param {{ clock: { wall: () => number, between?: () => {from: number, to: number}|null }, keys: { supports: (algorithm: number) => boolean }, run?: typeof cryptoVerify }} options -
  *   `run` stands in for crypto.verify in tests
  * @returns {Readonly<object>}
  */

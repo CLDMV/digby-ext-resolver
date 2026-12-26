@@ -820,9 +820,10 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	return Object.freeze({
 		/**
 		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `unchecked`: the client set CD; `timeout` is the setting;
-		 *   `through` only true for the root's own question `. NS`; `upkeep`: Digby's own round, not a client's use of a server.
+		 *   `through` only true for the root's own question `. NS`; `upkeep`: Digby's own round, not a client's use of a server;
+		 *   `blank`: what the memory holds about names and zones isn't for this call (store.mjs). What is known about servers is.
 		 */
-		begin({ lan, isolated, checking, unchecked, deadline, signal, timeout, ipv6 = "auto", through, ours, upkeep, wait } = {}) {
+		begin({ lan, isolated, checking, unchecked, deadline, signal, timeout, ipv6 = "auto", through, ours, upkeep, wait, blank } = {}) {
 			const alone = Boolean(isolated);
 			return {
 				lan: lan === true,
@@ -845,6 +846,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 				// A check or a test name of ours, and the wait it has in place of the server's.
 				...(ours === true && { ours: true }),
 				...(upkeep === true && { upkeep: true }),
+				...(blank === true && { blank: true }),
 				...(wait !== undefined && { wait })
 			};
 		},

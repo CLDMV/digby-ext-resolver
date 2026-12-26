@@ -321,33 +321,52 @@ function denialOf(message, name, area) {
 }
 
 /**
+ * The names whose checks failed: `{ name, zone, reason, at }`, the newest first, one list for each side, so that a client outside can't
+ * push out what failed inside. Nothing reads them to decide anything.
+ * @param {{ clock: { wall: () => number } }} options `clock` dates them
+ */
+export function createFailures({ clock }) {
+	const lists = { inside: [], outside: [] };
+	const listOf = (lan) => (lan === true ? lists.inside : lists.outside);
+	return Object.freeze({
+		note(lan, name, { zone, reason }) {
+			const failed = listOf(lan);
+			const at = failed.findIndex((each) => each.name === name && each.reason === reason);
+			if (at !== -1) failed.splice(at, 1);
+			failed.unshift(Object.freeze({ name, zone, reason, at: clock.wall() }));
+			if (failed.length > limits.bogus.list) failed.pop();
+		},
+		list: (lan) => Object.freeze([...listOf(lan)])
+	});
+}
+
+/**
  * @param {object} options `walk` from iterate.mjs. `start(name, options, from)` gives `walk.find`'s `start` and `apart` for each name of
  *   a chain (where.mjs); without it a question with a route fails. `hidden(name, options)`: may this name not go out, nor be given to
  *   this client? Without it nothing is hidden. `minimise` is the setting.
  *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
  *   "off". `clock` dates the lists of names that failed. `proofs` from proof.mjs; without it no proof is kept or used. `timeout` and
  *   `ipv6` are the settings, handed to `walk.run`; left out, its own defaults count. `exceptions` from exceptions.mjs, the one `trust`
- *   was made with: left out, none. A result for which a check was left out has `unchecked`, the names of the entries
+ *   was made with: left out, none. A result for which a check was left out has `unchecked`, the names of the entries.
+ *   `failures` from `createFailures`: two resolves that are given the same one share its lists
  * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) &
  *   { bogus: (side?: { lan?: boolean }) => object[] }}
  */
-export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs, timeout, ipv6, exceptions }) {
+export function createResolve({
+	walk,
+	clock,
+	start = unrouted,
+	hidden = () => false,
+	minimise = true,
+	trust,
+	validation = "on",
+	proofs,
+	timeout,
+	ipv6,
+	exceptions,
+	failures = createFailures({ clock })
+}) {
 	const mode = trust === undefined ? "off" : validation;
-	/**
-	 * `{ name, zone, reason, at }`, the newest first, one list for each side: a client outside can't push out what failed inside.
-	 * Nothing reads them to decide anything.
-	 */
-	const lists = { inside: [], outside: [] };
-	const listOf = (lan) => (lan === true ? lists.inside : lists.outside);
-
-	function noted(lan, name, { zone, reason }) {
-		const failed = listOf(lan);
-		const at = failed.findIndex((each) => each.name === name && each.reason === reason);
-		if (at !== -1) failed.splice(at, 1);
-		failed.unshift(Object.freeze({ name, zone, reason, at: clock.wall() }));
-		if (failed.length > limits.bogus.list) failed.pop();
-	}
-
 	/**
 	 * Is this walk open for proofs, to keep them and to answer from them? Only a checked one that has no route and leaves none, and
 	 * never one of an isolated call (design 9.11). Nor for a name an administrator has an entry for: what was proven by the rules of
@@ -571,7 +590,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 					if (error.aborted || (error.code === "limit" && held !== "permissive")) throw error;
 				}
 			}
-			if (!options.isolated) noted(options.lan, fold(question.name), part.bogus);
+			if (!options.isolated) failures.note(options.lan, fold(question.name), part.bogus);
 			const { reason, zone } = part.bogus;
 			if (held !== "permissive") throw rejection("bogus", "a check failed", { reason, zone });
 			// The first reply: what the client would have got without checking, and the second may have come from a worse server.
@@ -673,13 +692,13 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 	async function resolve(question, options) {
 		try {
 			if (question.class !== wire().constants.class().IN) throw rejection("failed", "only the class IN is answered");
-			const { address, signal, deadline, lan, isolated, dnssec } = options;
+			const { address, signal, deadline, lan, isolated, blank, dnssec } = options;
 			// The two switches, made once: is anything checked, and does DO go out.
 			const judging = mode !== "off" && dnssec?.unchecked !== true;
 			// A client's CD goes on to a forwarder as it came, whether anything is checked here or not.
 			const unchecked = dnssec?.unchecked === true;
 			const checking = judging || dnssec?.wanted === true;
-			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking, timeout, ipv6 };
+			const settings = { address, signal, deadline, lan, isolated, blank, minimise, unchecked, checking, timeout, ipv6 };
 			return await walk.run(settings, async (call) => {
 				const work = judging ? trust.begin(call, { strict: options.strict === true }) : null;
 				try {
@@ -693,6 +712,6 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		}
 	}
 	/** The names whose checks failed for one side, the newest first: inside unless `lan: false` asks for outside. */
-	resolve.bogus = ({ lan = true } = {}) => Object.freeze([...listOf(lan)]);
+	resolve.bogus = ({ lan = true } = {}) => failures.list(lan);
 	return resolve;
 }

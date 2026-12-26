@@ -23,6 +23,7 @@ import { builtIn } from "./anchors.mjs";
 import { CODES } from "./answer.mjs";
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { fold } from "./cut.mjs";
 import { createExceptions, readEntry } from "./exceptions.mjs";
 import { createFollow } from "./follow.mjs";
 import { createGraph } from "./graph.mjs";
@@ -78,6 +79,31 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		memory: bounded(memory.anchors),
 		ds: ds ?? builtIn()
 	});
+	/** The time servers as rummage named them last, and the names that were answered the late way, the newest first. */
+	let servers = [];
+	const rescued = [];
+	/** Is this the name of one of the time servers? Their addresses aren't names. */
+	function listed(name) {
+		const { address, domain } = wire();
+		// A question's name is absolute, or answer.mjs refuses it. What is listed comes without the last dot.
+		if (!String(name).endsWith(".")) return false;
+		return servers.some((each) => {
+			if (typeof each !== "string" || address.octets(each) !== null) return false;
+			try {
+				return domain.equal(domain.canonical(each, "."), name);
+			} catch {
+				// What isn't a name is no time server's name.
+				return false;
+			}
+		});
+	}
+	function note(name) {
+		const folded = fold(name);
+		const at = rescued.findIndex((each) => each.name === folded);
+		if (at !== -1) rescued.splice(at, 1);
+		rescued.unshift(Object.freeze({ name: folded, at: time.wall() }));
+		if (rescued.length > limits.time.rescued) rescued.pop();
+	}
 	/** What the tests of forwarders found: a result counts for its ten minutes, whatever made a new set meanwhile. */
 	const tested = new Map();
 
@@ -193,7 +219,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			ds,
 			hints,
 			run,
-			exceptions: entries
+			exceptions: entries,
+			listed,
+			note
 		});
 		const ends = rules === null ? Infinity : entries.ends;
 		const kept = rules === null ? null : entries;
@@ -330,12 +358,18 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			stopped = true;
 			wanted = nothing;
 			tested.clear();
+			servers = [];
+			rescued.length = 0;
 			for (const set of [old, current]) if (set !== null) end(set);
 			current = null;
 		},
 
-		/** What rummage's time service says; at each turn. The next `look` sees what it changed. @param {{ reading: object|null }} got */
-		measured({ reading }) {
+		/**
+		 * What rummage's time service says; at each turn. The next `look` sees what it changed, the next question the list of servers.
+		 * @param {{ reading: object|null, servers?: string[] }} got
+		 */
+		measured({ reading, servers: told }) {
+			servers = Array.isArray(told) ? told : [];
 			time.measured(reading);
 		},
 
@@ -381,7 +415,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 				mode: policy?.mode ?? null,
 				ready: reason === null && way && keyed,
 				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
-				clock: { ...time.status(), ...time.difference() },
+				clock: { ...time.status(), ...time.difference(), rescued: [...rescued] },
 				validation: policy?.validation ?? null,
 				ipv6: policy?.ipv6 ?? null,
 				algorithms: { unsupported: keys.unsupported() },

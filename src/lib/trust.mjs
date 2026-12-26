@@ -151,9 +151,10 @@ function way(how, name) {
 export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden, proofs, exceptions }) {
 	/** Does it write nothing to the memory, and drop nothing there? */
 	const alone = (work, how) => Boolean(work.call.isolated) || how.apart === true;
+	/** The memory a call has here. A `blank` one has none; the one thing it is told is in `knownSigned`. */
 	const handle = (work, how) => {
 		live(work);
-		return store.for(work.call.lan, { isolated: alone(work, how) });
+		return store.for(work.call.lan, { isolated: alone(work, how), blank: work.call.blank === true });
 	};
 	const read = (work, how, kind, name) => {
 		const at = way(how, name);
@@ -947,19 +948,20 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	}
 
 	/**
-	 * The DS of the zone of a route as it is kept for the route, or null. What is kept of it in public counts for nothing here: an
-	 * unsigned copy of a signed public name must not fail because somebody asked for that name before.
+	 * Do we know the zone of a route to be signed? Its keys are kept, or it rests and the pause runs, or its DS is kept for the route.
+	 * What is kept of its DS in public counts for nothing here: an unsigned copy of a signed public name must not fail because somebody
+	 * asked for that name before.
+	 *
+	 * The one place that reads the memory for a `blank` call too, or leaving the signatures out would get past it. Only this yes or no
+	 * comes out: that a zone signs doesn't depend on the clock. Whether its signatures are good does, a rest included, and that such a
+	 * call works out for itself.
 	 */
-	function routeDs(work, how) {
-		const at = way(how, how.start.zone);
-		return usable(handle(work, at.how), "ds", how.start.zone, { address: walk.question(work.call), origins: at.own.from });
+	function knownSigned(work, how) {
+		const { zone } = how.start;
+		const memory = store.for(work.call.lan, { isolated: alone(work, how) });
+		const held = (kind) => usable(memory, kind, zone, { address: walk.question(work.call), origins: way(how, zone).own.from });
+		return held("keys") !== null || resting(held("bad")) || held("ds")?.value.state === "secure";
 	}
-
-	/** Do we know the zone of a route to be signed? Its keys are kept, or it rests and the pause runs, or its DS is kept for the route. */
-	const knownSigned = (work, how) =>
-		read(work, how, "keys", how.start.zone) !== null ||
-		resting(read(work, how, "bad", how.start.zone)) ||
-		routeDs(work, how)?.value.state === "secure";
 
 	/** The name a record set speaks about. A DNAME above the zone of a zone's forwarder rewrites names of the zone: it speaks about it. */
 	function spokenOf(how, { name, type }) {
@@ -969,7 +971,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 	/**
 	 * Is a reply to be checked, and how? null: it is taken as unsigned, and nothing is asked. For a private zone only a reply it
-	 * signed is, unless we know that it signs: then every one is, `quiet` where that may not ask outside.
+	 * signed is, unless we know that it signs: then every one is, `quiet`: what is kept of the zone stays, since asking anew goes outside.
+	 * A `blank` call has nothing kept and asks: the zone's name was asked outside before, or we wouldn't know.
 	 * @param {object} [found] what the walk came back with, its reply being judged
 	 * @param {string} [name] what the reply says something about
 	 * @param {number} [type] its type, for a DS record
