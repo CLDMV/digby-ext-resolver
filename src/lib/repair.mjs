@@ -23,14 +23,13 @@ import { wire } from "./codec.mjs";
 import { readEntry } from "./exceptions.mjs";
 import { limits } from "./limits.mjs";
 
-/** What a round asks, strictly and anew, from inside, without a route. */
+/** How a round asks: strictly and anew, from inside, without a route. */
 const OPTIONS = Object.freeze({
 	lan: true,
 	route: null,
 	isolated: true,
 	strict: true,
 	fresh: true,
-	stop: () => false,
 	address: () => null,
 	dnssec: Object.freeze({ wanted: true, unchecked: false })
 });
@@ -59,8 +58,10 @@ export function createRepair({ resolver, time, remove, warn = () => {} }) {
 		const types = type();
 		const asks = [[name, types.SOA], [name, types.A]];
 		if (sample !== null) asks.push([sample, types.A], [sample, types.AAAA]);
+		// A chain that leaves the domain isn't followed: the entry says nothing about the target, and its name may be a private one.
+		const options = { ...OPTIONS, stop: (target) => !wire().domain.within(target, name) };
 		try {
-			for (const [asked, wanted] of asks) await resolver.resolve({ name: asked, type: wanted, class: classes().IN }, OPTIONS);
+			for (const [asked, wanted] of asks) await resolver.resolve({ name: asked, type: wanted, class: classes().IN }, options);
 			return true;
 		} catch {
 			return false;

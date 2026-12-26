@@ -181,7 +181,8 @@ function begin(context) {
 		apart(() =>
 			run("resolver.repair", async () => {
 				const out = await recordsApply({ recordType: "resolver-trust", op: "delete", id: row.id, ifRevision: row.rowVersion });
-				if (out?.status === "review") throw new Error("the entry was saved again meanwhile");
+				// The store deletes what was saved again too, and says so with a review: the throw takes both back with the action.
+				if (out?.review !== undefined) throw new Error("the entry was saved again meanwhile");
 			})
 		);
 	const repair = createRepair({

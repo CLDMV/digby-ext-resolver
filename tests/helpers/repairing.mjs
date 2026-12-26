@@ -59,7 +59,7 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 		},
 		"lost.com.": {
 			at: LOST,
-			zone: "www A 203.0.113.141\nhost A 203.0.113.142",
+			zone: "www A 203.0.113.141\nhost A 203.0.113.142\nalias CNAME www.example.com.",
 			sign: {
 				algorithm: 13,
 				ds: (signer) => (state.signed ? [signer.ds(2)] : []),

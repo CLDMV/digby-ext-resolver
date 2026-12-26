@@ -45,8 +45,12 @@ describe("the composed package", () => {
 			.prepare("SELECT id, data FROM store__records WHERE record_type = 'resolver-trust' AND deleted_at IS NULL")
 			.all()
 			.map((row) => ({ id: row.id, ...JSON.parse(row.data) }));
-	/** The rows as the package reads them. */
-	const read = () => t.live(() => self.host.records.query("resolver-trust"));
+	/** The stored rows as the job holds them: the fields, the id and the revision. */
+	const read = () =>
+		t.storage.raw
+			.prepare("SELECT id, data, row_version FROM store__records WHERE record_type = 'resolver-trust' AND deleted_at IS NULL")
+			.all()
+			.map((row) => ({ id: row.id, rowVersion: row.row_version, ...JSON.parse(row.data) }));
 	const off = (more = {}) => ({ name: "broken.example.", kind: "unchecked", until: now() + 100, ...more });
 
 	it("D4d: takes an entry away whose time is over", async () => {
@@ -66,11 +70,11 @@ describe("the composed package", () => {
 
 	it("D4b: leaves one that was saved again since it was read", async () => {
 		await save(off());
-		const [before] = await read();
+		const [before] = read();
 		await change(before.id, { note: "renewed" });
 		await expect(t.live(({ peek }) => peek().remove(before))).rejects.toThrow();
 		expect(rows()).toHaveLength(1);
-		const [after] = await read();
+		const [after] = read();
 		await t.live(({ peek }) => peek().remove(after));
 		expect(rows()).toEqual([]);
 		await t.tick();

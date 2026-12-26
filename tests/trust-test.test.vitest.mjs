@@ -173,7 +173,7 @@ describe("D13: the entries in the status", () => {
 		expect(world.resolver.status().trust).toEqual([
 			{ name: "broken.com.", kind: "unchecked", until: REAL + 3600, damaged: null },
 			{ name: "other.com.", kind: "keys", until: null, damaged: "line" },
-			{ name: null, kind: null, until: null, damaged: "name" }
+			{ name: null, kind: null, until: null, damaged: "value" }
 		]);
 	});
 });

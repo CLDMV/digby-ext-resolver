@@ -104,6 +104,19 @@ describe("D4: the check is on again when the domain is repaired", () => {
 		expect(site.removed).toEqual([]);
 	});
 
+	it("goes when the name that had failed is changed, once clients have asked the new one", async () => {
+		const site = await due();
+		await site.owner({ broken: false });
+		const next = entry({ rowVersion: 2, sample: "host.lost.com." });
+		await site.entries([next]);
+		expect(await site.turn()).toEqual([]);
+		await site.used("host.lost.com.");
+		await site.turn();
+		await site.hour();
+		await site.turn();
+		expect(site.removed).toEqual([next]);
+	});
+
 	it("asks for all four when all is well", async () => {
 		const site = await due();
 		await site.owner({ broken: false });
@@ -179,6 +192,18 @@ describe("D4c: no name is asked in public because of an entry", () => {
 		["an entry nobody has used", row("broken.com.", null), []]
 	])("%s", async (what, entryRow, questions) => {
 		expect(await after(entryRow, ...questions)).toEqual([]);
+	});
+
+	it("a chain that leaves the domain is not followed", async () => {
+		const site = await due({ rows: [entry({ sample: "alias.lost.com." })] });
+		await site.owner({ broken: false });
+		await site.used("alias.lost.com.");
+		const sent = await site.turn();
+		expect(sent.some((each) => each.toLowerCase().includes(" alias.lost.com. "))).toBe(true);
+		expect(sent.filter((each) => each.toLowerCase().includes("example.com."))).toEqual([]);
+		await site.hour();
+		await site.turn();
+		expect(site.removed).toHaveLength(1);
 	});
 
 	it("an entry that was used without a route is looked at", async () => {

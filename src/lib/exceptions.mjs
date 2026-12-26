@@ -147,7 +147,7 @@ const textOf = ({ name, kind, until, records }) =>
 
 /**
  * @param {{ rows: object[], time: { wall: () => number } }} options `rows` the stored records, `time` Digby's
- * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `asked(name, routed)`, `direct(name, sample)`, `ends`,
+ * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `asked(name, routed)`, `direct(name, sample)`, `renew`, `samples`, `ends`,
  *   `damaged`, `listed`, `each` (the text of each entry in force, by name), `text`
  */
 export function createExceptions({ rows, time }) {
@@ -182,6 +182,8 @@ export function createExceptions({ rows, time }) {
 	const deepest = [...live].sort((a, b) => wire().domain.count(b.name) - wire().domain.count(a.name));
 	Object.freeze(damaged);
 	const each = new Map(live.map((entry) => [entry.name, textOf(entry)]).sort(([a], [b]) => (a < b ? -1 : 1)));
+	/** The name that had failed, by the entry's name. It alone may change while the entries count as the same: see `renew`. */
+	const samples = new Map(live.map((entry) => [entry.name, entry.sample]));
 	/** By which ways the names of each entry whose check is off were asked, by the entry's name: see `asked`. */
 	const ways = new Map();
 
@@ -222,12 +224,13 @@ export function createExceptions({ rows, time }) {
 		asked(name, routed) {
 			const entry = closest(name);
 			if (entry?.kind !== "unchecked") return;
-			const way = ways.get(entry.name) ?? { plain: false, sample: false, routed: false };
+			const way = ways.get(entry.name) ?? { plain: false, sample: null, routed: false };
 			ways.set(entry.name, way);
 			if (routed) way.routed = true;
 			else {
 				way.plain = true;
-				if (entry.sample !== null && wire().domain.equal(name, entry.sample)) way.sample = true;
+				const sample = samples.get(entry.name);
+				if (sample !== null && wire().domain.equal(name, sample)) way.sample = sample;
 			}
 		},
 		/**
@@ -236,9 +239,13 @@ export function createExceptions({ rows, time }) {
 		 */
 		direct(name, sample) {
 			const way = ways.get(name);
-			const known = live.find((entry) => entry.name === name)?.sample;
-			return way !== undefined && way.plain && !way.routed && (sample === null || (sample === known && way.sample));
+			return way !== undefined && way.plain && !way.routed && (sample === null || sample === way.sample);
 		},
+		/** Takes over the samples of entries that are otherwise the same. */
+		renew(next) {
+			for (const [name, sample] of next) if (samples.has(name)) samples.set(name, sample);
+		},
+		samples,
 		/** The entries as `status` shows them, those that can't be read too. */
 		listed,
 		/** The text of each entry in force, by its name. */

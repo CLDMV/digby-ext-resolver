@@ -172,7 +172,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		const rules = entries === null || wanted.policy?.validation === "off" ? null : entries.text;
 		if (rules !== null) announce(entries.each, calls);
 		const made = missing() === null ? madeOf(wanted, rules) : null;
-		if (made !== null && !anew && current?.made === made) return;
+		if (made !== null && !anew && current?.made === made) {
+			current.entries?.renew(entries.samples);
+			return;
+		}
 		if (current !== null) retire(current);
 		current = null;
 		if (made === null) return;
