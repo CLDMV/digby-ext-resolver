@@ -25,9 +25,6 @@ export function within(read, timers) {
 /** The time servers when none are stored (rummage's own defaults). */
 export const DEFAULT_SERVERS = Object.freeze({ servers: Object.freeze(["time.cloudflare.com", "time.google.com", "time.nist.gov"]), interval: "6h" });
 
-/** A call of `configure` that leaves everything out: what rummage had before this package first told it anything. */
-const NONE = Object.freeze({});
-
 /**
  * @param {object} options `get(key)` and `write(key, value)` of the store, `write` in an action of its own; `uptime()` and `boot()` of
  *   the machine
@@ -41,21 +38,46 @@ export function createMemory({ get, write, uptime, boot }) {
 	});
 }
 
-/** A stored value that says which servers: anything else is as unreadable as a failed read, since `[]` may stand there. */
-const usable = (value) => value !== null && typeof value === "object" && Array.isArray(value.servers);
+/**
+ * Does this value say which servers? Anything else that is stored is as unreadable as a failed read, since `[]` may stand there, and
+ * rummage would take it for its own three public servers.
+ */
+export const usable = (value) => value !== null && typeof value === "object" && Array.isArray(value.servers);
 
 /**
  * The time servers: rummage asks them, this package only stores the list and tells rummage.
- * @param {object} options `get(key)` and `write(key, value)` as above; `configure` is `self.host.time.configure` as captured at
- *   `activate`, or undefined where rummage has none
+ * @param {object} options `get(key)` and `write(key, value)` as above; `configure` and `servers` are those of `self.host.time` as
+ *   captured at `activate`, or undefined where rummage has none
  */
-export function createTimeServers({ get, write, configure }) {
-	/** What rummage was told last, by this package. */
-	let told = NONE;
-	/** Why the stored servers aren't in use, or null: `missing`, `unreadable`, `refused`. */
+export function createTimeServers({ get, write, configure, servers }) {
+	/** `{ interval, list }`: the interval rummage was told last by this package, and its list right after. Null before. */
+	let told = null;
+	/** Why the stored servers aren't in use, or null: `missing`, `unreadable`, `refused`, `unsaved`. */
 	let problem = null;
-	/** The start, which a `set` waits for: it would be overwritten by the older stored value. */
-	let starting = Promise.resolve();
+	/** The start and every `set`, one after the other: what one puts back would undo what another has just told. */
+	let last = Promise.resolve();
+
+	/** Run `work` when all before it is over, however that ended. It runs in the request of whoever calls this. */
+	function queued(work) {
+		const done = last.then(work);
+		last = done.catch(() => {});
+		return done;
+	}
+
+	async function tell(value, ask) {
+		await ask(value);
+		told = { interval: value.interval, list: String(servers()) };
+	}
+
+	/**
+	 * What would bring rummage back to where it is now. It gives its list but not its interval: that is what this package told it, or
+	 * the app's own, which it takes where none is given. When another extension has told it other servers since, only the list is sure.
+	 */
+	function standing() {
+		const list = servers();
+		const interval = told?.list === String(list) ? told.interval : undefined;
+		return { servers: [...list], ...(interval === undefined ? {} : { interval }) };
+	}
 
 	async function begin() {
 		if (typeof configure !== "function") {
@@ -73,8 +95,7 @@ export function createTimeServers({ get, write, configure }) {
 			return;
 		}
 		try {
-			await configure(value);
-			told = value;
+			await tell(value, configure);
 		} catch {
 			problem = "refused";
 		}
@@ -82,28 +103,33 @@ export function createTimeServers({ get, write, configure }) {
 
 	return Object.freeze({
 		/** Once, at `activate`. Never rejects. */
-		start() {
-			starting = begin();
-			return starting;
-		},
+		start: () => queued(begin),
 
 		/**
-		 * By `time.set`, with rummage's leaf in the caller's own request: what it throws goes to the caller and nothing is stored.
-		 * @param {{ servers: string[], interval?: string|number }} value
+		 * By `time.set`, with rummage's leaf in the caller's own request: what it throws goes to the caller and nothing is stored. When
+		 * storing fails, rummage is put back to what it had.
+		 * @param {{ servers: string[], interval?: string|number }} value one that is `usable`
 		 * @param {(value: object) => Promise<void>} ask
 		 */
-		async set(value, ask) {
-			await starting;
-			await ask(value);
-			try {
-				await write("servers", value);
-			} catch (err) {
-				await ask(told);
-				throw err;
-			}
-			told = value;
-			problem = null;
-		},
+		set: (value, ask) =>
+			queued(async () => {
+				const before = standing();
+				const held = told;
+				await tell(value, ask);
+				try {
+					await write("servers", value);
+				} catch (err) {
+					try {
+						await ask(before);
+						told = held;
+					} catch {
+						// What is in use isn't what is stored. The caller hears why it couldn't be stored.
+						problem = "unsaved";
+					}
+					throw err;
+				}
+				problem = null;
+			}),
 
 		problem: () => problem
 	});

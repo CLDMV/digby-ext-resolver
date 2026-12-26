@@ -146,7 +146,7 @@ function begin(context) {
 		clear: (timer) => clearTimeout(timer)
 	};
 	// The time servers first: rummage asks them before it asks anything else.
-	const times = createTimeServers({ get: within(get, timers), write, configure: host.time?.configure });
+	const times = createTimeServers({ get: within(get, timers), write, configure: host.time?.configure, servers: host.time?.servers });
 	apart(() => times.start());
 
 	let booted;

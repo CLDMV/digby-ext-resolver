@@ -18,8 +18,8 @@ export function viewer(principal, permitted) {
 
 /**
  * @param {object} full the resolver's `status()`, or undefined where none runs
- * @param {{ problem: string|null, stale: boolean }} beside why the stored time servers aren't in use; whether the policy couldn't be
- *   read since its last change
+ * @param {{ problem: string|null, stale: boolean }} beside why the stored time servers aren't in use; whether the policy or the
+ *   private ranges couldn't be read since their last change
  * @param {"everybody" | "health" | "admin"} who from `viewer`
  */
 export function view(full = {}, { problem, stale }, who) {

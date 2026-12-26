@@ -32,6 +32,10 @@ describe("who may do what, and what is saved", () => {
 			await expect(t.actions.act("resolver.flush", [], who)).rejects.toThrow();
 			await expect(t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], who)).rejects.toThrow();
 		}
+		// An administrator's key that may only read: neither writes anything, so rummage itself wouldn't refuse them.
+		const reader = { ...ADMIN, readOnly: true };
+		await expect(t.actions.act("resolver.flush", [], reader)).rejects.toMatchObject({ code: "read-only" });
+		await expect(t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], reader)).rejects.toMatchObject({ code: "read-only" });
 		await expect(t.save({ timeout: 400 }, null)).rejects.toThrow();
 		expect(t.rows()).toEqual([]);
 		await t.actions.act("resolver.flush", [], ADMIN);
@@ -111,14 +115,18 @@ describe("who may do what, and what is saved", () => {
 		expect(exchange.calls.length).toBeGreaterThan(0);
 	});
 
-	it("V7: leaves nothing behind at deactivate", async () => {
+	it("V7: leaves nothing behind when it is switched off, and starts anew when it is switched on", async () => {
 		expect(t.scheduler.has(JOB)).toBe(true);
 		const held = await t.live(({ running }) => running().resolver);
-		await t.deactivate("digby.resolver");
+		expect(await t.setEnabled("digby.resolver", false)).toMatchObject({ ok: true });
 		expect(t.scheduler.has(JOB)).toBe(false);
 		expect(held.status()).toMatchObject({ ready: false, reason: "stopped" });
 		expect(await t.live(({ peek }) => peek())).toBeNull();
-	});
+		expect(await t.setEnabled("digby.resolver", true)).toMatchObject({ ok: true, activated: true });
+		await t.tick();
+		// Nothing is left of the way to send that the first one had.
+		expect(await t.status(ADMIN)).toMatchObject({ mode: "recursive", ready: false, reason: "network" });
+	}, 120_000);
 });
 
 describe("V10: without a way to send", () => {
@@ -182,6 +190,7 @@ describe("K14d: the time servers", () => {
 			await expect(t.actions.act("resolver.time.set", [{ servers: [...OWN_SERVERS] }], who)).rejects.toThrow();
 		}
 		await expect(t.actions.act("resolver.time.set", [{ servers: ["not a name"] }], ADMIN)).rejects.toThrow();
+		await expect(t.actions.act("resolver.time.set", [{ interval: "1h" }], ADMIN)).rejects.toMatchObject({ code: "value" });
 		expect(t.api.host.time.servers()).toEqual(DEFAULTS);
 		await t.actions.act("resolver.time.set", [{ servers: [...OWN_SERVERS], interval: "1h" }], ADMIN);
 		expect(t.api.host.time.servers()).toEqual(OWN_SERVERS);
@@ -200,6 +209,29 @@ describe("K14d: the time servers", () => {
 			t = await compose(app);
 			await vi.waitFor(() => expect(t.api.host.time.servers()).toEqual([]));
 			expect((await t.status(ADMIN)).time).toEqual({ problem: null });
+		} finally {
+			await t?.close();
+			t = undefined;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 300_000);
+
+	it("K14e: stay off where they were off and the new ones can't be stored", async () => {
+		const dir = scratchDir("resolver-time-");
+		try {
+			t = await compose({ storage: { dir } });
+			await t.actions.act("resolver.time.set", [{ servers: [] }], ADMIN);
+			expect(t.storage.raw.prepare("UPDATE _kv SET value = ? WHERE key = 'servers'").run(JSON.stringify("junk")).changes).toBe(1);
+			await t.close();
+			t = await compose({ storage: { dir } });
+			await vi.waitFor(async () => expect((await t.status(ADMIN)).time).toEqual({ problem: "unreadable" }));
+			expect(t.api.host.time.servers()).toEqual([]);
+			t.storage.raw
+				.prepare("CREATE TRIGGER full BEFORE INSERT ON _kv WHEN NEW.key = 'servers' BEGIN SELECT RAISE(ABORT, 'storage stand-in'); END")
+				.run();
+			await expect(t.actions.act("resolver.time.set", [{ servers: [...OWN_SERVERS] }], ADMIN)).rejects.toThrow();
+			expect(t.api.host.time.servers()).toEqual([]);
+			expect((await t.status(ADMIN)).time).toEqual({ problem: "unreadable" });
 		} finally {
 			await t?.close();
 			t = undefined;
