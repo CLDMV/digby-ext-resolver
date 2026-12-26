@@ -579,7 +579,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 					genuine();
 					if (proof !== null) {
 						const { zone, origin, entry } = cut;
-						return { kept: proof, reply: null, server: null, zone, origin, entry, from: null, said: [], cuts: [] };
+						return { kept: proof, reply: null, server: null, zone, area: zone, origin, entry, from: null, said: [], cuts: [] };
 					}
 				}
 				visit = open(state, half, cut, start, apart, depth, self);

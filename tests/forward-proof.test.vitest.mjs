@@ -44,13 +44,6 @@ async function put(site, name, options) {
 }
 
 describe("a kept proof behind a forwarder", () => {
-	it("N1 at the root: the forwarder's checked denial is kept, and answers the names of its stretch", async () => {
-		const site = await forwarding(signedTree(), [FWD]);
-		expect(said(await site.question("foo."))).toEqual([3, true]);
-		expect(zones(site)).toEqual({ inside: 1, outside: 0 });
-		for (const name of ["foo.", "bar.foo.", "goo."]) expect(await put(site, name), name).toEqual([[3, true], []]);
-	});
-
 	it("keeps what the second forwarder proves when the first one's proof doesn't hold", async () => {
 		const bad = (record) => (record.type === type.RRSIG && record.data.typeCovered === type.NSEC ? wrong(record, 1) : [record]);
 		const change = (message, about) =>

@@ -107,9 +107,7 @@ export function createProofs({ clock, size, denial }) {
 				inception: signature.data.inception,
 				end: now + lasting(soa, ttl) * 1000
 			});
-			const fresh = sets
-				.filter(keepable)
-				.map((set) => {
+			const fresh = sets.filter(keepable).map((set) => {
 				const { name, labels, records } = set;
 				return { name, next: records[0].data.next, labels, ...part(records, set.signature, set.ttl) };
 			});
@@ -120,8 +118,10 @@ export function createProofs({ clock, size, denial }) {
 			const key = fold(zone);
 			const old = usable(half, KIND, key, { address, origins: ["public"] });
 			const own = part(soa.records, soa.signature, soa.ttl);
+			// One that has run out proves nothing any more, however late it began: it would keep the new records from being used.
+			const stays = old !== null && old.value.soa.end > now && later(old.value.soa, own);
 			const value = {
-				soa: old !== null && later(old.value.soa, own) ? old.value.soa : own,
+				soa: stays ? old.value.soa : own,
 				list: joined(old?.value.list ?? [], fresh)
 			};
 			const ttl = (Math.max(value.soa.end, ...value.list.map((each) => each.end)) - now) / 1000;

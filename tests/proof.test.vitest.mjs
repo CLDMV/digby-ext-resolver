@@ -242,6 +242,19 @@ describe("what contradicts", () => {
 		// Only the record that came with the second one is used here, so what ends the answer is the SOA.
 		expect(await left(known(A, { kind: type.AAAA }))).toBe(100);
 	});
+
+	it("but not once that one has run out", async () => {
+		const { clock, keep, known } = memory();
+		const early = { soa: soaOf(ZONE, { inception: 1000 }) };
+		keep([apex(A)], { soa: soaOf(ZONE, { inception: 2000 }) });
+		clock.at += 200_000;
+		// Another signer's: its record lasts longer than the SOA that stays.
+		keep([set(A, K)], early);
+		clock.at += 101_000;
+		expect(await known(A, { kind: type.AAAA })).toBe(null);
+		keep([set(A, K)], early);
+		expect(await left(known(A, { kind: type.AAAA }))).toBe(300);
+	});
 });
 
 describe("how much", () => {

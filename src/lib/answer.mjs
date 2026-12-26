@@ -35,7 +35,6 @@ import { sets } from "./sets.mjs";
 /** The codes of design 3.4. Anything else is `failed`. */
 const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
 
-
 /** For CNAME and ANY the records at the name itself are the answer, and nothing is followed. */
 function followed(type) {
 	const types = wire().constants.type();
