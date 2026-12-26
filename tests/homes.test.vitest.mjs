@@ -23,6 +23,7 @@ import { wire } from "./helpers/codec.mjs";
 import { createClock } from "./helpers/clock.mjs";
 import { createExchange } from "./helpers/exchange.mjs";
 import { forwarder } from "./helpers/forwarding.mjs";
+import { EXAMPLE, signedTree, STUB } from "./helpers/owned.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { came, createWorld, forwardTo, FWD, policy, tree, watched } from "./helpers/resolving.mjs";
 import { respond } from "./helpers/walking.mjs";
@@ -123,6 +124,15 @@ describe("what is held", () => {
 		expect(homes.holds("x.example.com.")).toBe(false);
 	});
 
+	it("F35f2: a stranger's domain can't make a device's address a block page, however many names it has in between", async () => {
+		const homes = await house();
+		for (let i = 0; i < 10; i++) tells(homes, `a.x${i}.example.net.`, "10.0.20.5");
+		expect(held(homes, ...HOME)).toEqual(HOME);
+		// One domain, not none: with two more it is one.
+		for (const name of ["ads.example.com.", "ads.example.org."]) tells(homes, name, "10.0.20.5");
+		expect(homes.holds("ads.example.org.")).toBe(false);
+	});
+
 	it("F35g: keeps a name that another address speaks for", async () => {
 		const homes = await made();
 		tells(homes, "box.home.example.", "10.0.99.1");
@@ -162,6 +172,16 @@ describe("what is held", () => {
 		for (let i = 0; i < 100; i++) tells(other, `n.d${i}.example.`, `10.0.21.${i}`);
 		const names = Array.from({ length: 100 }, (_, i) => `n.d${i}.example.`);
 		expect(held(other, ...names)).toEqual(names.slice(36));
+	});
+
+	it("F35i2: a stranger's domain pushes out no name of the house, however many names it has in between", async () => {
+		const homes = await made();
+		// Under one label, so that only being noted holds each.
+		const devices = Array.from({ length: 32 }, (_, i) => `h${i}.example.`);
+		for (const [i, name] of devices.entries()) tells(homes, name, `10.0.20.${i}`);
+		for (let i = 0; i < 200; i++) tells(homes, `a.x${i}.example.net.`, `10.0.21.${i}`);
+		expect(held(homes, ...devices)).toEqual(devices);
+		expect(held(homes, "a.x0.example.net.", "a.x199.example.net.")).toEqual(["a.x199.example.net."]);
 	});
 
 	it("keeps the block page of an address for as long as it is among the last 64", async () => {
@@ -248,10 +268,13 @@ describe("what `ask` hands on", () => {
 	});
 });
 
-/** `where` with `tv.home.example.` noted, and a server of each kind. */
+const HOUSE = { id: "a", kind: "forward", zone: "home.example.", to: ["10.0.10.3"] };
+
+/** `where` with the names of the house and `box.corp.example.net.` noted. A call carries its own `address` here. */
 async function placed() {
 	const homes = await house();
-	const where = createWhere({ ranges: createRanges({ list: ["10.0.0.0/8"] }), question: () => () => null, kept: homes.holds });
+	tells(homes, "box.corp.example.net.", "10.0.20.9");
+	const where = createWhere({ ranges: createRanges({ list: ["10.0.0.0/8"] }), question: (call) => call.address, kept: homes.holds });
 	where.own.set({ listeners: [{ address: "10.0.10.11", port: 53 }], outside: [], interfaces: ["10.0.10.11"] });
 	return where;
 }
@@ -260,16 +283,48 @@ describe("`where` alone", () => {
 	it("says no to a server without a route, and leaves a route's and our own checks alone", async () => {
 		const where = await placed();
 		const asked = { name: "tv.home.example.", type: types.A };
-		const call = { lan: true, isolated: false };
+		const call = { lan: true, isolated: false, address: () => null };
 		expect(where.may(asked, internet("203.0.113.5"), call)).toBe("may");
 		expect(where.may({ name: "www.example.com.", type: types.A }, internet("203.0.113.5"), call)).toBe(true);
 		expect(where.may(asked, route("10.0.10.3", { zone: "home.example." }), call)).toBe(true);
-		// A server that the zone's own server referred to has no route of its own, but stands for the zone's.
-		const referred = (zone) => ({ ...internet("10.0.10.4"), from: { kind: "stub", zone, id: "a" } });
-		expect(where.may(asked, referred("home.example."), call)).toBe(true);
-		expect(where.may(asked, referred("corp.example.net."), call)).toBe("may");
 		where.own.call(call);
 		expect(where.may(asked, internet("203.0.113.5"), call)).toBe(true);
+	});
+
+	it.each([
+		["nobody it knows", undefined],
+		["the zone's own server", HOUSE],
+		["our own zones", { kind: "server", name: "ns.example.org." }],
+		["another route", { id: "b", kind: "stub", zone: "example.org.", to: [] }]
+	])("F35n: on the way of a route a server without one gets the zone's names, whoever named it: %s", async (_, from) => {
+		const where = await placed();
+		const call = { lan: true, isolated: false, address: () => null };
+		const server = { ...internet("203.0.113.5"), from };
+		const may = (name, of = call) => where.may({ name, type: types.A }, server, of);
+		expect(may("tv.home.example."), "before the walk").toBe("may");
+		where.start("tv.home.example.", { ...call, route: HOUSE });
+		expect(may("tv.home.example.")).toBe(true);
+		expect(may("box.corp.example.net."), "a name of the house outside the zone").toBe("may");
+		expect(may("tv.home.example.", { ...call, address: () => null }), "another call").toBe("may");
+	});
+
+	it("F35o: names above a zone go out only where its DS may be asked for in public", async () => {
+		const answers = [];
+		for (const above of [undefined, "none", "signed", "public"]) {
+			const where = await placed();
+			const call = { lan: true, isolated: false, address: () => null };
+			where.start("a.lab.home.example.", { ...call, route: { ...HOUSE, zone: "lab.home.example.", above } });
+			// A lookup over the same zone's route, as `address` gives it, takes nothing back.
+			where.start("ns.lab.home.example.", { ...call, route: { ...HOUSE, zone: "lab.home.example." } });
+			const may = (name) => where.may({ name, type: types.DS }, internet("203.0.113.5"), call);
+			answers.push([may("lab.home.example."), may("home.example."), may("tv.home.example.")]);
+		}
+		expect(answers).toEqual([
+			[true, "may", "may"],
+			[true, "may", "may"],
+			[true, true, "may"],
+			[true, true, "may"]
+		]);
 	});
 
 	it("refuses to begin a walk without a route", async () => {
@@ -278,8 +333,7 @@ describe("`where` alone", () => {
 		expect(() => where.start("tv.home.example.", options)).toThrow(expect.objectContaining({ code: "address" }));
 		expect(() => where.start("ns.home.example.", options, "public")).toThrow(expect.objectContaining({ code: "address" }));
 		expect(where.start("www.example.com.", options)).toEqual({ start: null, apart: false });
-		const zone = { id: "a", kind: "forward", zone: "home.example.", to: ["10.0.10.3"] };
-		expect(where.start("tv.home.example.", { ...options, route: zone }).start.zone).toBe("home.example.");
+		expect(where.start("tv.home.example.", { ...options, route: HOUSE }).start.zone).toBe("home.example.");
 	});
 });
 
@@ -295,9 +349,9 @@ const texts = () =>
 	});
 
 /** A resolver that looks up itself, with the names of the house noted. */
-async function itself({ keeps = true, zones = [], more = {} } = {}) {
-	Object.assign(wired, { homes: await house(), held: keeps });
-	const world = createWorld({ texts: texts(), zones });
+async function itself({ keeps = true, zones = [], more = {}, homes, served = texts() } = {}) {
+	Object.assign(wired, { homes: homes ?? (await house()), held: keeps });
+	const world = createWorld({ texts: served, zones });
 	await world.start(policy(more));
 	world.got = async (name, options) => came(await world.question(name, options));
 	/** The packets that name something at home. */
@@ -312,8 +366,8 @@ describe("a set that obeys the names", () => {
 		expect(await world.got("alias.plain.com.")).toEqual(["address"]);
 		expect(await world.got("www.cam.com.")).toEqual([["203.0.113.97"], false]);
 		expect(await world.got("home.example.", { type: "DS" })).toEqual(["address"]);
-		// Its only name server is at home, so that one is looked for: a failure, and no records.
-		expect(await world.got("www.den.com.")).toHaveLength(1);
+		// Its only name server is at home, so that one is looked for, and nobody is left to ask.
+		expect(await world.got("www.den.com.")).toEqual(["address"]);
 		expect(world.sent().some((line) => line.split(" ")[1] === "alias.plain.com.")).toBe(true);
 		expect(world.homely()).toEqual([]);
 	});
@@ -324,6 +378,41 @@ describe("a set that obeys the names", () => {
 		expect(await world.got("tv.home.example.")).toEqual([["10.0.20.5"], false]);
 		expect(world.homely().length).toBeGreaterThan(0);
 		expect(world.homely().filter((line) => !line.startsWith(`${FWD} `))).toEqual([]);
+	});
+
+	it("F35l2: asks a server that the zone referred to and whose address is from our own zones", async () => {
+		const zones = [
+			{ name: "home.example.", kind: "stub", to: ["10.0.10.3"] },
+			{ name: "corp.example.net.", kind: "hosted", records: ["ns A 10.0.10.40"] }
+		];
+		const served = {
+			...texts(),
+			"home.example.": { at: "10.0.10.3", zone: "sub NS ns.corp.example.net." },
+			"sub.home.example.": { at: "10.0.10.40", zone: "tv A 10.0.20.7" }
+		};
+		const world = await itself({ zones, served, more: { validation: "off" } });
+		expect(await world.got("tv.sub.home.example.")).toEqual([["10.0.20.7"], false]);
+		expect(world.homely().filter((line) => !line.startsWith("10.0.10."))).toEqual([]);
+	});
+
+	it.each([
+		["in the zone", ["tv.lan.example.com.", "nas.lan.example.com."]],
+		["above the zone too", ["tv.example.com.", "nas.example.com."]]
+	])("F35p: a signed forward zone with `above: public` stays checked, with noted names %s", async (_, noted) => {
+		const homes = await made();
+		for (const [i, name] of noted.entries()) tells(homes, name, `10.0.20.${5 + i}`);
+		const zones = [{ name: "lan.example.com.", kind: "forward", to: [STUB] }];
+		const world = await itself({ zones, homes, served: signedTree({ parent: "ds" }) });
+		const asking = { route: { ...world.engine.route(true, "www.lan.example.com."), above: "public" } };
+		expect(await world.got("www.lan.example.com.", asking)).toEqual([["10.0.30.7"], true]);
+		// Nobody outside sees more than the zone's own name, for its DS, and those above it.
+		const outside = world.sent().filter((line) => !line.startsWith("10."));
+		expect(outside).toContain(`${EXAMPLE} lan.example.com. DS`);
+		expect(outside.filter((line) => line.split(" ")[1].endsWith(".example.com.") && !line.endsWith(" lan.example.com. DS"))).toEqual([]);
+		// The next call has no route: nothing stays open for it.
+		const mark = world.mark();
+		expect(await world.got(noted[0], { route: null })).toEqual(["address"]);
+		expect(world.sent(mark)).toEqual([]);
 	});
 
 	it("F35m: does as ever without `held`", async () => {
@@ -358,13 +447,15 @@ const FORWARDERS = [ROUTER, FILTER, "203.0.113.9"];
 const VALUES = ["10.0.20.1", "10.0.20.2", "10.0.99.1", "198.51.100.1", "203.0.113.20"];
 
 /**
- * Rules 2 to 5 again, from the text, in the plainest way: lists that are searched. `limit` is how many parents an address may have.
+ * Rules 2 to 5 again, from the text, in the plainest way: lists that are searched. `limit` is how many domains an address may have.
  */
 function plainly(limit) {
 	let noted = [];
 	let dropped = 0;
 	const addresses = new Map();
 	const above = (name) => name.slice(name.indexOf(".") + 1) || ".";
+	/** The last two labels of what is above it. */
+	const domain = (name) => above(name).split(".").slice(-3).join(".");
 	const labels = (name) => (name === "." ? 0 : name.split(".").length - 1);
 	return {
 		tell(forwarderAt, name, value) {
@@ -375,12 +466,12 @@ function plainly(limit) {
 			let entry = of.find((each) => each.value === value);
 			if (entry === undefined) {
 				if (of.length === 64) of.shift();
-				entry = { value, parents: [] };
+				entry = { value, domains: [] };
 				of.push(entry);
 			}
-			if (entry.parents.length <= limit && !entry.parents.includes(above(key))) entry.parents.push(above(key));
+			if (entry.domains.length <= limit && !entry.domains.includes(domain(key))) entry.domains.push(domain(key));
 			const reason = `${forwarderAt} ${value}`;
-			if (entry.parents.length > limit) {
+			if (entry.domains.length > limit) {
 				for (const each of noted) each.by = each.by.filter((other) => other !== reason);
 				noted = noted.filter((each) => each.by.length > 0);
 				return;
@@ -391,9 +482,10 @@ function plainly(limit) {
 				return;
 			}
 			if (noted.length === 64) {
-				const count = (parent) => noted.filter((each) => above(each.name) === parent).length;
-				const most = Math.max(...noted.map((each) => count(above(each.name))));
-				noted.splice(noted.findIndex((each) => count(above(each.name)) === most), 1);
+				const every = [...noted.map((each) => each.name), key];
+				const count = (name) => every.filter((each) => domain(each) === domain(name)).length;
+				const most = Math.max(...every.map(count));
+				noted.splice(noted.findIndex((each) => count(each.name) === most), 1);
 				dropped++;
 			}
 			noted.push({ name: key, by: [reason] });
@@ -406,7 +498,7 @@ function plainly(limit) {
 			return false;
 		},
 		full: () => dropped > 0,
-		blocked: () => [...addresses.values()].some((of) => of.some((each) => each.parents.length > limit))
+		blocked: () => [...addresses.values()].some((of) => of.some((each) => each.domains.length > limit))
 	};
 }
 

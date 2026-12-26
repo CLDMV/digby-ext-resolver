@@ -105,6 +105,8 @@ export function createWhere({ ranges, question, asks = () => false, forward, kep
 	const memos = new WeakMap();
 	/** For the `address` of one call: the address its question came from. */
 	const askers = new WeakMap();
+	/** For the `address` of one call: the zones of the routes it has begun a walk at, each with the `above` of its start. */
+	const begun = new WeakMap();
 	/** The checks and test names of our own. */
 	const ourCalls = new WeakSet();
 	/** The entries of `own` that `add` made, the oldest first: a stranger can cause them, so there are only so many. */
@@ -317,7 +319,25 @@ export function createWhere({ ranges, question, asks = () => false, forward, kep
 			});
 		// May the public parent be asked about this zone's DS (trust.mjs)? Never for a delegation: its parent is ours.
 		const above = route.kind !== "delegation" && ["public", "signed"].includes(route.above) ? route.above : "none";
-		return { zone: fold(route.zone), list, names, origin, from: route, takes: lan === true ? null : takes, above };
+		const zone = fold(route.zone);
+		if (typeof address === "function") {
+			const zones = begun.get(address) ?? new Map();
+			begun.set(address, zones);
+			// A route that `address` gave carries no `above`, and takes nothing from what the call's own route says.
+			if (above !== "none" || !zones.has(zone)) zones.set(zone, above);
+		}
+		return { zone, list, names, origin, from: route, takes: lan === true ? null : takes, above };
+	}
+
+	/**
+	 * Is this name on the way of a route that the call has begun at? One in the route's zone is: `start` sends every such name over the
+	 * route, so whoever is asked was named on that way. Where the public parent may be asked for the zone's DS, so are the names above
+	 * the zone: checking needs their keys, and the zone's own name, which goes out then, holds them all. This goes by the walk and
+	 * not by the server: who named a server says nothing about the walk it is asked in.
+	 */
+	function onRoute(name, address) {
+		const { within } = wire().domain;
+		return [...(begun.get(address) ?? [])].some(([zone, above]) => within(name, zone) || (above !== "none" && within(zone, name)));
 	}
 
 	/**
@@ -415,10 +435,8 @@ export function createWhere({ ranges, question, asks = () => false, forward, kep
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");
 			return true;
 		}
-		// A name of the house goes to no server without a route: this catches what `start` never sees. A server that a zone's own
-		// server referred to stands for that zone's route (`from`).
-		const zone = server.from?.zone;
-		if (!ours && kept(asked.name) && !(zone !== undefined && wire().domain.within(asked.name, zone))) return "may";
+		// A name of the house goes to no server without a route: this catches what `start` never sees.
+		if (!ours && kept(asked.name) && !onRoute(asked.name, address)) return "may";
 		const why = ranges.refused(unzoned(server.address), { lan: call.lan });
 		if (why === "never") return no("never");
 		// `learnt` is the origin of a server that a walk apart hands on as `none`.

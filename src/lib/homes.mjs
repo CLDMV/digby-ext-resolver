@@ -27,9 +27,9 @@ import { idOf } from "./servers.mjs";
 import { addressKey, unzoned } from "./where.mjs";
 
 export function createHomes() {
-	/** The noted names by their key, the oldest first: `{ name, parent, by, server, heard }`. `by`: who spoke for it, with what. */
+	/** The noted names by their key, the oldest first: `{ name, parent, domain, by, server, heard }`. `by`: who spoke for it, with what. */
 	const names = new Map();
-	/** For each forwarder its addresses, the oldest first, each with the parents it was given under. */
+	/** For each forwarder its addresses, the oldest first, each with the domains it was given under. */
 	const given = new Map();
 	/** Counts up, so that the last heard of two is known. */
 	let turn = 0;
@@ -40,17 +40,27 @@ export function createHomes() {
 		return labels > 1 ? fold(domain.last(name, labels - 1)) : ".";
 	};
 
+	/**
+	 * Whose name is this, as far as the bounds go: the last two labels of its parent. Everything below one domain counts as one, so
+	 * that whoever owns it gains nothing by making up names in between.
+	 */
+	const domainOf = (name) => {
+		const { domain } = wire();
+		const parent = parentOf(name);
+		return domain.count(parent) > 2 ? fold(domain.last(parent, 2)) : parent;
+	};
+
 	/** Is this address a block page of this forwarder, now that it was given for `name`? The one place that says so. */
 	function blockPage(forwarder, address, name) {
 		const addresses = given.get(forwarder) ?? new Map();
 		given.set(forwarder, addresses);
-		let parents = addresses.get(address);
-		if (parents === undefined) {
+		let domains = addresses.get(address);
+		if (domains === undefined) {
 			if (addresses.size >= limits.homes.addresses) addresses.delete(addresses.keys().next().value);
-			addresses.set(address, (parents = new Set()));
+			addresses.set(address, (domains = new Set()));
 		}
-		if (parents.size <= limits.homes.parents) parents.add(parentOf(name));
-		return parents.size > limits.homes.parents;
+		if (domains.size <= limits.homes.domains) domains.add(domainOf(name));
+		return domains.size > limits.homes.domains;
 	}
 
 	/** Nothing speaks for a name because of `by` any more; what only it spoke for goes. */
@@ -58,20 +68,24 @@ export function createHomes() {
 		for (const [key, each] of names) if (each.by.delete(by) && each.by.size === 0) names.delete(key);
 	}
 
-	/** Room for one more: the oldest name of the parent with the most names goes. */
-	function makeRoom() {
-		const counts = new Map();
-		for (const { parent } of names.values()) counts.set(parent, (counts.get(parent) ?? 0) + 1);
+	/**
+	 * Room for one more name, of `added`: the oldest name of the domain with the most goes. The new one counts already, so a domain
+	 * that has half of the places makes room for itself and pushes nobody out.
+	 */
+	function makeRoom(added) {
+		const counts = new Map([[added, 1]]);
+		for (const { domain } of names.values()) counts.set(domain, (counts.get(domain) ?? 0) + 1);
 		const most = Math.max(...counts.values());
-		for (const [key, { parent }] of names) if (counts.get(parent) === most) return names.delete(key);
+		for (const [key, { domain }] of names) if (counts.get(domain) === most) return names.delete(key);
 	}
 
 	function note(name, by, { address, port }) {
 		const key = wire().domain.key(name);
 		let each = names.get(key);
 		if (each === undefined) {
-			if (names.size >= limits.homes.names) makeRoom();
-			names.set(key, (each = { name: fold(name), parent: parentOf(name), by: new Set() }));
+			const domain = domainOf(name);
+			if (names.size >= limits.homes.names) makeRoom(domain);
+			names.set(key, (each = { name: fold(name), parent: parentOf(name), domain, by: new Set() }));
 		}
 		each.by.add(by);
 		each.server = { address, port };
