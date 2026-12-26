@@ -230,7 +230,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 	const questions = [];
 
 	/** The options of a question, as the engine gives them to a client inside or outside. */
-	function optionsFor(client, name, { type = "A", route, isolated = false, wanted = false, stop, address, asker } = {}) {
+	function optionsFor(client, name, { type = "A", route, isolated = false, wanted = false, unchecked = false, stop, address, asker } = {}) {
 		const lan = client === "inside";
 		const way = route !== undefined ? route : engine.route(lan, name);
 		const code = types[type];
@@ -240,7 +240,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 			route: way,
 			isolated,
 			...(asker !== undefined && { asker }),
-			dnssec: { wanted, unchecked: false },
+			dnssec: { wanted, unchecked },
 			stop: stop ?? ((each) => engine.stops(each, { lan, route: way, type: code })),
 			address:
 				address ??

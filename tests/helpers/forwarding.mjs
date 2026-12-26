@@ -38,8 +38,9 @@ const record = (name, type, value) => ({
  * A forwarder at an address of `on.exchange`. What a row may set:
  * `up` false: silent to everything. `internet` "silent" or "servfail": that to every name it doesn't know itself. `home` the names it
  * knows itself. `dead` names it is silent about, `broken` names it says SERVFAIL to, `refused` names it says REFUSED to, `garbled`
- * names whose reply can't be read. `checks` "ignore" or "refused". `asks`: what it doesn't know itself it asks Digby (`on.back`).
- * `records`: name to lines [type, value]; every other name has the address 203.0.113.80.
+ * names whose reply can't be read. `checks` "ignore" or "refused". `asks`: what it doesn't know itself it asks Digby (`on.back`),
+ * with an id of its own. `relays`: an address it sends Digby the very packet from. `local`: it answers names below `invalid.` itself.
+ * `records`: name to lines [type, value, owner], the owner the name unless said; every other name has the address 203.0.113.80.
  * The root's SOA it always has, as one that keeps answers does.
  */
 export function forwarder(on, address, { port = 53, records = {} } = {}) {
@@ -48,6 +49,8 @@ export function forwarder(on, address, { port = 53, records = {} } = {}) {
 		internet: "on",
 		checks: "as",
 		asks: false,
+		relays: null,
+		local: false,
 		home: new Set(),
 		dead: new Set(),
 		broken: new Set(),
@@ -57,7 +60,9 @@ export function forwarder(on, address, { port = 53, records = {} } = {}) {
 	const answer = (query, name, type) => {
 		if (CHECK.test(name) || TEST.test(name)) return respond(query, { rcode: 3 });
 		const lines = records[name] ?? [["A", "203.0.113.80"]];
-		const answers = lines.filter(([kind]) => kind === "CNAME" || types[kind] === type).map(([kind, value]) => record(name, kind, value));
+		const answers = lines
+			.filter(([kind]) => kind === "CNAME" || types[kind] === type)
+			.map(([kind, value, owner = name]) => record(owner, kind, value));
 		return respond(query, { aa: false, answers });
 	};
 	const reply = (query) => {
@@ -66,7 +71,9 @@ export function forwarder(on, address, { port = 53, records = {} } = {}) {
 		const { type } = wire.decode(query).questions[0];
 		if (name === "." && type === types.SOA) return respond(query);
 		if (state.home.has(name)) return answer(query, name, type);
+		if (state.local && TEST.test(name)) return respond(query, { rcode: 3 });
 		if (state.asks) return on.back.arrived(reasked(query), { address }) === "back" ? respond(query, { rcode: 2 }) : null;
+		if (state.relays !== null) return on.back.arrived(query, { address: state.relays }) === "back" ? respond(query, { rcode: 2 }) : null;
 		if (state.dead.has(name)) return null;
 		if (state.broken.has(name)) return respond(query, { rcode: 2 });
 		if (state.refused.has(name)) return respond(query, { rcode: 5 });

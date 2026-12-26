@@ -37,6 +37,7 @@ import { createDenial } from "../../src/lib/denial.mjs";
 import { createWalk } from "../../src/lib/iterate.mjs";
 import { createKeys } from "../../src/lib/keys.mjs";
 import { createRanges } from "../../src/lib/ranges.mjs";
+import { createForward } from "../../src/lib/forward.mjs";
 import { createServers } from "../../src/lib/servers.mjs";
 import { createStore } from "../../src/lib/store.mjs";
 import { createTime } from "../../src/lib/time.mjs";
@@ -76,9 +77,10 @@ export function signedTree({ parent = "nx", more = "", others = {} } = {}) {
 
 /**
  * @param {object} options `zones` of the engine, `tree` for createTree, `servers` its options, `connected: false` leaves trust.mjs
- *   without `where.hidden`, `claim` stands in for every route's `above`
+ *   without `where.hidden`, `claim` stands in for every route's `above`, `forwarders` are the ones that take every name (and give the
+ *   root's keys), `validation` the resolver's setting
  */
-export async function createOwned({ zones, tree = signedTree(), servers: treeOptions = {}, connected = true, claim, seed = 1 }) {
+export async function createOwned({ zones, tree = signedTree(), servers: treeOptions = {}, connected = true, claim, seed = 1, forwarders, validation }) {
 	const clock = createClock({ wall: REAL });
 	const { exchange } = createTree(tree, { clock, ...treeOptions });
 	const random = createRandom({ seed });
@@ -87,8 +89,10 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 	const servers = createServers({ clock, random, store });
 	const ranges = createRanges({ list: ["10.0.0.0/8"], own: [] });
 	let walk;
-	const where = createWhere({ ranges, question: (call) => walk.question(call), asks: () => false });
+	const forward = forwarders && createForward({ ranges, own: { has: (server) => where.own.has(server) } });
+	const where = createWhere({ ranges, forward, question: (call) => walk.question(call), asks: () => false });
 	where.own.set({ listeners: [{ address: OURS, port: 53 }], outside: [], interfaces: [OURS] });
+	forward?.set({ mode: "forward", to: forwarders });
 	const ask = createAsk({ exchange, clock, random, servers, may: where.may });
 	const cuts = createCuts({ ranges, clock, random });
 	const rootCut = {
@@ -117,18 +121,19 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 		},
 		// The tree's root signs with the pair sign.mjs keeps for this id.
 		ds: [createSigner({ zone: ".", algorithm: 8, clock, id: "." }).ds(2)],
-		ipv6: "off"
+		ipv6: "off",
+		...(forwarders && { world: () => where.world({ lan: true }) })
 	});
 	const trust = createTrust({ walk, verify, keys, denial: createDenial(), store, clock: time, anchors, ...(connected && { hidden: where.hidden }) });
 	const engine = createEngine(zones);
 	const above = new Map(zones.map((zone) => [fold(zone.name), zone.above]));
-	const resolve = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust, minimise: false });
+	const resolve = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust, minimise: false, validation });
 	const shortening = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust });
 	anchors.start();
 	await clock.run(0);
 	const from = exchange.calls.length;
 
-	const site = { clock, exchange, store: real, where, walk, trust, engine };
+	const site = { clock, exchange, store: real, where, walk, trust, engine, forward, anchors };
 
 	function optionsFor(client, name, { type = "A", route, deadline } = {}) {
 		const lan = client === "inside";
