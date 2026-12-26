@@ -174,6 +174,7 @@ describe("a name that is no zone", () => {
 		};
 		const world = await createTrustWorld(chain(), { tree: { change } });
 		await world.run((work, call) => world.find(call, "x.b.example.com."));
+		expect(world.kept("cut").map((entry) => entry.key)).toContain("b.example.com.");
 		expect(said(await world.zone("b.example.com."))).toBe("bogus denial");
 		expect(world.kept("cut").map((entry) => entry.key)).not.toContain("b.example.com.");
 	});
