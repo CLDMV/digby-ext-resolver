@@ -17,6 +17,9 @@
  * @fileoverview Which keys of the root are trusted, and how that changes (RFC 5011). Trust is gained only through a set that a
  * trusted key has signed and after 30 days of patience, and it is lost at once when a key revokes itself. Nobody else can revoke it.
  *
+ * One other way leads to trust, for a Digby that no longer knows any key the root signs with: `take`, which anchors.mjs calls for a
+ * key that the root's own set has and that signed it.
+ *
  * A key is told apart by its fingerprint: the SHA-256 digest of its record with the REVOKE bit cleared, so it stays the same key
  * once it is revoked. What is trusted is a list of DS records, as for the built-in keys.
  */
@@ -71,6 +74,16 @@ function fit(entry) {
 	return { tag, algorithm, digest, state, since, first };
 }
 
+/** Who may have handed over a key. */
+const HANDS = Object.freeze(["person", "iana"]);
+
+/** The note on a key that was taken over, or null: it doesn't fit, and then the value counts without it. */
+function noteOf(value) {
+	if (value === null || typeof value !== "object") return null;
+	const { digest, at, by } = value;
+	return isDigest(digest) && Number.isFinite(at) && HANDS.includes(by) ? { digest, at, by } : null;
+}
+
 /** The stored value as a whole, or null when any of it doesn't fit: then none of it is used. */
 function unpack(value) {
 	if (value === null || typeof value !== "object" || value.version !== VERSION) return null;
@@ -81,7 +94,7 @@ function unpack(value) {
 	const entries = keys.map(fit);
 	if (entries.includes(null)) return null;
 	if (new Set(entries.map((entry) => entry.digest)).size !== entries.length) return null;
-	return { seen: { start, boot, uptime }, keys: entries };
+	return { seen: { start, boot, uptime }, keys: entries, note: noteOf(value.note) };
 }
 
 /**
@@ -113,6 +126,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 	let unread = false;
 	/** The newest set had a new key for which there was no room. */
 	let full = false;
+	/** The note on the key that was taken over last and that no administrator has noted: `{ digest, at, by }`. */
+	let note = null;
 	/** A state changed since the last write; the last write didn't work. */
 	let changed = false;
 	let failed = false;
@@ -194,6 +209,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		held = joined(new Map(taken.keys.map((entry) => [entry.digest, entry])), ahead);
 		if (!ahead) newest = taken.seen;
 		written = start;
+		if (taken.note !== null && (note === null || taken.note.at > note.at)) note = taken.note;
 	}
 
 	/** What a pending key still has to pass: 30 days, or its TTL, on the clock, and 30 days between the starts of the two sets. */
@@ -217,8 +233,48 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		/** Is the key of this fingerprint digest one of those `trusted` gives? */
 		trusts: (digest) => stands(held.get(digest)),
 
-		/** Has the key of this DNSKEY record, of a supported algorithm, revoked itself? */
-		revoked: (record) => held.get(keys.fingerprint(record).digest)?.state === "revoked",
+		/**
+		 * Has this key revoked itself? Of a DNSKEY record of a supported algorithm, or a DS record with a SHA-256 digest; another DS
+		 * record tells nothing without its key.
+		 */
+		revoked(record) {
+			const { data } = record;
+			const digest = data.publicKey === undefined ? Buffer.from(data.digest).toString("hex") : keys.fingerprint(record).digest;
+			return held.get(digest)?.state === "revoked";
+		},
+
+		/**
+		 * Trust a key at once: the root's set has it and it signed that set. A revoked key never.
+		 * @param {object} record its DNSKEY record
+		 * @param {"person"|"iana"} by who handed it over
+		 * @param {object[]} [present] the DNSKEY records of that set: none of them is forgotten to make room
+		 * @returns {null | "revoked" | "full"} null: it is trusted now
+		 */
+		take(record, by, present = []) {
+			const { tag, algorithm, digest } = keys.fingerprint(record);
+			const known = held.get(digest);
+			if (known?.state === "revoked") return "revoked";
+			const kept = new Set(present.filter((each) => keys.supports(each.data.algorithm)).map((each) => keys.fingerprint(each).digest));
+			if (known === undefined && !room(kept)) return "full";
+			if (!stands(known)) put({ tag, algorithm, digest }, "valid");
+			note = { digest, at: time.wall(), by };
+			changed = true;
+			return null;
+		},
+
+		/** @returns {{ tag: number, at: number, by: string } | null} the note on a key that was taken over */
+		taken() {
+			const entry = note === null ? undefined : held.get(note.digest);
+			return entry === undefined ? null : Object.freeze({ tag: entry.tag, at: note.at, by: note.by });
+		},
+
+		/** An administrator has read the note. */
+		noted() {
+			if (note === null) return;
+			note = null;
+			changed = true;
+			this.keep();
+		},
 
 		/**
 		 * Look for keys that revoke themselves in a set as it came: whatever its date, and whoever else signed it.
@@ -254,7 +310,10 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			if (older(start)) return;
 			// A key may have been withdrawn in a set in between, which nobody here saw.
 			const missed = newest.start !== null && start - newest.start > rules.gap;
-			if (start !== newest.start) newest = { start, boot: memory.boot?.() ?? null, uptime: memory.uptime?.() ?? null };
+			// The boot and the uptime are those of the last look: after a restart of the machine they are renewed for the same set too.
+			const boot = memory.boot?.() ?? null;
+			if (boot !== newest.boot) changed = true;
+			if (start !== newest.start || boot !== newest.boot) newest = { start, boot, uptime: memory.uptime?.() ?? null };
 			const now = time.wall();
 
 			// A set was missed, or whoever vouched for a waiting key is trusted no more: it starts over.
@@ -315,7 +374,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			const value = {
 				version: VERSION,
 				seen: { ...newest },
-				keys: [...held.values()].map((entry) => ({ ...entry, first: entry.first === null ? null : { ...entry.first, by: [...entry.first.by] } }))
+				keys: [...held.values()].map((entry) => ({ ...entry, first: entry.first === null ? null : { ...entry.first, by: [...entry.first.by] } })),
+				...(note !== null && { note: { ...note } })
 			};
 			writing = writing
 				.then(() => memory.write(value))

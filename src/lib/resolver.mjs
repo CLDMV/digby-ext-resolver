@@ -322,6 +322,15 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			look();
 		},
 
+		/** A key for the root while Digby knows none that fits, see anchors.mjs. */
+		offer: (records, by) => on((graph) => graph.offer(records, by)),
+
+		/** An administrator has read the note on a key that was taken over. */
+		async noted() {
+			await follow.load();
+			follow.noted();
+		},
+
 		test: ({ to }) => on((graph) => graph.test({ to })),
 
 		/** Why this list can't be asked at all, or null, also where no set could say. */

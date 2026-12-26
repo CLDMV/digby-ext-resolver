@@ -60,8 +60,12 @@ surfaces: { "@cldmv/rummage": { "time.configure": ["@cldmv/digby-ext-resolver"] 
 
 When Digby's time jumps by more than five minutes against the machine's steady clock, what was learnt is forgotten once. That happens when a root signature proves the machine's clock wrong, when the machine's clock is set, after a long sleep, or after months of drift. A machine whose clock is before the date of the built-in root file stands at that date until its clock or a root signature passes it: that is no jump.
 
+## A key of the root
+
+While Digby knows none of the root's keys, an administrator can enter one with `resolver.anchors.add({ key })`; [the root's keys](root-keys.md) says what is checked. A refusal names the field `key` and says why: `line`, `known`, `unanswered`, `absent`, `unsigned`, `revoked`, `clock` or `full`. No read-only key and no AI connection may do it. `resolver.anchors.noted()` takes the note on a key that was taken away.
+
 ## Status
 
-`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up.
+`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. `keys` holds what is wrong with the stored keys of the root (`stored`, `full`) and, until it has been noted, the key that was taken over: `taken` with `tag`, `at` and `by`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up.
 
 `clock` holds `state` and `root` (the start of the newest root signature), and what a time server measured: `offset` in seconds, positive when the machine is ahead, `servers`, `since`, `ask` (an administrator has to decide) and `by` (`digby` or `person`, when the difference is in use). A person with the permission also gets `clock.rescued`: the last names of time servers that were answered while the clock was wrong, each with `name` and `at`. See [the clock](clock.md).

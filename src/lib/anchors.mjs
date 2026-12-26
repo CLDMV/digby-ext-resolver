@@ -18,6 +18,9 @@
  * ones that are trusted (follow.mjs) and fetched again in time (RFC 4035 5.2, RFC 5011 2.3). And the root's SOA record every hour,
  * whose signature moves Digby's time.
  *
+ * A Digby that slept through a change of the root's keys says `lost`: then, and only then, a key may be offered (`offer`). It counts
+ * only when the root's own key set has it and is signed by it.
+ *
  * One round is one call: `. DNSKEY` over TCP, at another address of the root for each try and once over UDP when TCP brought nothing,
  * then `. SOA`. Or only `. SOA`, while the key set in hand is good. `ask.mjs` and the root decide who is really the root.
  *
@@ -27,6 +30,7 @@
 
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { flag } from "./dnskey.mjs";
 import { createFollow, delegation } from "./follow.mjs";
 import { createWaiting, inOrder, rootServer } from "./hints.mjs";
 import { limits } from "./limits.mjs";
@@ -86,7 +90,8 @@ function counts(message, wanted) {
  * @param {object} options `ask` is `createAsk`'s, `root` `createRoot`'s, `keys` and `verify` R7's (`verify` made with `time` as its
  *   clock), `time` `createTime`'s, `store` the resolver's memory, `ds` the built-in records unless a test passes its own, `memory`
  *   where the changes of the root's keys are kept and `follow` the follower itself (follow.mjs), one for every set of the resolver, `ipv6` the setting. `later(ms, fn)` returns a function that cancels it. `world()` gives the start of where.mjs when forwarders take every
- *   name, null when Digby asks the root itself; left out it is always the root.
+ *   name, null when Digby asks the root itself; left out it is always the root. `lost()` is told after each round that ended in the
+ *   state `lost`.
  */
 export function createAnchors({
 	ask,
@@ -101,7 +106,8 @@ export function createAnchors({
 	memory,
 	follow = createFollow({ keys, verify, time, memory, ds }),
 	ipv6 = "auto",
-	world
+	world,
+	lost
 }) {
 	const waiting = createWaiting({ clock: time });
 	/** Those who wait in `strict` and `late`. */
@@ -116,6 +122,12 @@ export function createAnchors({
 	let running = null;
 	/** The call of the round that runs. */
 	let current = null;
+	/** The round that runs or ran last, as a promise: an offer waits for it. */
+	let ongoing = null;
+	/** The offers, one after another. */
+	let offers = Promise.resolve();
+	/** The life in which a key is being tried: no round begins meanwhile. */
+	let offering = null;
 	let cancel = null;
 	/** When the planned round runs, when the keys are due and when the SOA is, on time.now(). */
 	let dueAt = 0;
@@ -248,6 +260,9 @@ export function createAnchors({
 		return { signatures, heard };
 	}
 
+	/** Those of these SOA signatures that began while a signature of the key set was in date. */
+	const fitting = (keySignatures, soa) => soa.filter((signature) => keySignatures.some((other) => dated(other, signature.inception) === null));
+
 	/**
 	 * Move Digby's time by those of these SOA signatures that began while a signature of the key set was in date. A key set that
 	 * wasn't in date then proves nothing by it.
@@ -255,16 +270,17 @@ export function createAnchors({
 	 * @returns {boolean} whether one did
 	 */
 	function prove(keySignatures, soa, forwarded) {
-		const fitting = soa.filter((signature) => keySignatures.some((other) => dated(other, signature.inception) === null));
+		const proving = fitting(keySignatures, soa);
 		// The time drops any that began before the newest one.
-		for (const { inception, expiration } of fitting) time.root(inception, expiration, { forwarded });
-		return fitting.length > 0;
+		for (const { inception, expiration } of proving) time.root(inception, expiration, { forwarded });
+		return proving.length > 0;
 	}
 
 	/**
 	 * What a key set is worth: null when no trusted DS names any of its keys, otherwise its records and keys, the signatures that are
 	 * good under a named key with their dates aside (none: its signature is wrong), each with the fingerprint of its key in `by`, and
-	 * those fingerprints in `signed`. A round first looks for keys that revoke themselves in it.
+	 * those fingerprints in `signed`. A round first looks for keys that revoke themselves in it. A round with `records` of its own goes
+	 * by those instead of the trusted ones: the try of an offered key.
 	 */
 	async function judged(round, set) {
 		if (round.keeps) {
@@ -272,7 +288,7 @@ export function createAnchors({
 			alive(round);
 		}
 		const loaded = living(keys.load(keys.sift(set.records)));
-		const trusted = keys.sift(follow.trusted());
+		const trusted = keys.sift(round.records ?? follow.trusted());
 		const matching = [...new Set(trusted.flatMap((record) => keys.match(".", [record], loaded)))];
 		if (matching.length === 0) return null;
 		const signatures = (await signedBy(round, set, matching)).map(({ data: { inception, expiration, originalTtl }, key }) => ({
@@ -293,27 +309,42 @@ export function createAnchors({
 		return set === null ? null : { set, found: await judged(round, set) };
 	}
 
-	/** `. DNSKEY` and `. SOA`: `{ good }`, `{ lost: true }` or `{ reason }`. */
+	/**
+	 * Is this set signed by strangers only? As it came it is no good under any trusted key, dates aside, and it is signed by a key of
+	 * its own. A set that nobody signed, or whose signature is wrong, isn't one.
+	 * @param {object|null} found what {@link judged} made of it
+	 */
+	async function strange(round, set, found) {
+		if (found !== null && found.signatures.length > 0) return false;
+		const own = living(keys.load(keys.sift(set.records))).filter((entry) => entry.flags & flag.sep);
+		return (await signedBy(round, set, own)).length > 0;
+	}
+
+	/** `. DNSKEY` and `. SOA`: `{ good }`, `{ lost: reason }` or `{ reason }`. */
 	async function fetchKeys(round) {
 		const { DNSKEY } = wire().constants.type();
-		/** The addresses whose set has no key that a built-in DS names, and whether any set of this round had one. */
+		/** The addresses whose set is a stranger's, and whether any set of this round had a trusted key. */
 		const strangers = new Set();
 		let named = false;
+		/** Did a reply say anything else? With forwarders each one that answers has to say so. */
+		let otherwise = false;
 		let heard = false;
 		let reason = "unanswered";
 
 		async function judge(message, server) {
 			heard = true;
 			const made = await keySet(round, message);
+			if (made !== null && (await strange(round, made.set, made.found))) {
+				// The page names the clock first where nothing in the set is in date by it.
+				reason = dateCheck(made.set.signatures.map(({ data }) => data)).good.length > 0 ? "unmatched" : "clock";
+				strangers.add(server.address);
+				return !round.forwarded && !named && strangers.size >= 2 ? { lost: reason } : null;
+			}
+			if (made === null || made.found === null || made.found.signatures.length === 0) otherwise = true;
 			if (made === null) return null;
 			const { set, found } = made;
-			if (found === null) {
-				reason = "unmatched";
-				strangers.add(server.address);
-				return !named && strangers.size >= 2 ? { lost: true } : null;
-			}
-			named = true;
-			if (found.signatures.length === 0) {
+			named ||= found !== null;
+			if (found === null || found.signatures.length === 0) {
 				// With no signature at all the server left them out: a forwarder that doesn't do DNSSEC.
 				reason = set.signatures.length === 0 ? "unsigned" : "signature";
 				return null;
@@ -337,6 +368,7 @@ export function createAnchors({
 				reason = why;
 				return null;
 			}
+			otherwise = true;
 			return { good: found };
 		}
 
@@ -345,10 +377,114 @@ export function createAnchors({
 			// Some networks block TCP on port 53.
 			const large = { size: edns.large, tries: 1 };
 			made = await each(round, DNSKEY, large, judge);
-			// "Lost" takes two addresses: a second one is asked only when the first one's set had no key that a built-in DS names.
-			if (made === null && !named && strangers.size === 1) made = await each(round, DNSKEY, large, judge);
+			// "Lost" takes two addresses: a second one is asked only when the first one's set was a stranger's. With forwarders, the others.
+			if (made === null && !named && strangers.size === 1) {
+				made = await each(round, DNSKEY, round.forwarded ? { ...large, tries: rules.tries - 1 } : large, judge);
+			}
 		}
+		// With forwarders every one that answered has to have said so, one alone if there is one alone.
+		if (made === null && round.forwarded && strangers.size > 0 && !otherwise) made = { lost: reason };
 		return made ?? { reason };
+	}
+
+	/**
+	 * Is one of the offered keys withdrawn: stored as revoked, or in this set with the mark "revoked" on it?
+	 * @param {object[]} offered DS records
+	 */
+	function withdrawn(set, offered) {
+		if (offered.some((record) => follow.revoked(record))) return true;
+		return set.records.some((record) => {
+			if (!keys.supports(record.data.algorithm)) return false;
+			// The mark changes the digest, so the key is looked for without it.
+			const unmarked = { ...record, data: { ...record.data, flags: record.data.flags & ~flag.revoke } };
+			if (keys.match(".", offered, keys.load([unmarked])).length === 0) return false;
+			return (record.data.flags & flag.revoke) !== 0 || follow.revoked(record);
+		});
+	}
+
+	/** Why an offered key isn't taken, from the least that was found out to the most. */
+	const FURTHER = ["unanswered", "absent", "unsigned", "clock"];
+
+	/**
+	 * One round for an offered key: `. DNSKEY` and `. SOA` under the offered records. Nothing of it is kept.
+	 * @returns {Promise<{ made: { set: object, found: object, soa: object[] } } | { reason: string }>}
+	 */
+	async function fetchOffered(round) {
+		const { DNSKEY } = wire().constants.type();
+		let heard = false;
+		let reason = "unanswered";
+		const note = (next) => {
+			if (FURTHER.indexOf(next) > FURTHER.indexOf(reason)) reason = next;
+			return null;
+		};
+
+		async function judge(message) {
+			heard = true;
+			const read = await keySet(round, message);
+			if (read === null) return null;
+			const { set, found } = read;
+			if (withdrawn(set, round.records)) return { reason: "revoked" };
+			if (found === null) return note("absent");
+			if (found.signatures.length === 0) return note("unsigned");
+			const soa = (await rootSoa(round, found.keys)).signatures;
+			if (soa === null) return note("unanswered");
+			// Dates come last, as at a cold start: the SOA gives a time that has certainly passed, and a clock far behind is no obstacle.
+			const now = time.wall();
+			const at = Math.max(now, ...fitting(found.signatures, soa).map((signature) => near(signature.inception, now)));
+			const inDateThen = (signatures) => dateCheck(signatures, { from: at, to: at }).good.length > 0;
+			if (!inDateThen(found.signatures) || !inDateThen(soa)) return note("clock");
+			return { made: { set, found, soa } };
+		}
+
+		let out = await each(round, DNSKEY, { transport: "tcp" }, judge);
+		if (out === null && !heard) out = await each(round, DNSKEY, { size: edns.large }, judge);
+		return out ?? { reason };
+	}
+
+	/**
+	 * Try the offered keys and take those that signed the root's set.
+	 * @returns {Promise<{ taken: { tag: number, digest: string } | null, reason: string|null }>}
+	 */
+	async function attempt(mine, records, by) {
+		const refused = (reason) => ({ taken: null, reason });
+		if (last.state !== "lost") return refused("known");
+		await Promise.all([proved(), follow.load()]);
+		let out;
+		let forwarded;
+		let call = null;
+		try {
+			const from = await whom(mine.signal);
+			forwarded = from.forwarded;
+			call = ask.begin({ lan: true, checking: true, upkeep: true, ipv6, signal: mine.signal, deadline: time.now() + ROUND });
+			current = call;
+			out = await fetchOffered({ call, order: from.order(call), forwarded, at: 0, signal: mine.signal, keeps: false, records });
+		} catch {
+			// The root isn't ready, or the round's time or exchanges are used up.
+			out = refused("unanswered");
+		} finally {
+			if (call !== null) {
+				verify.leave(call);
+				ask.end(call);
+				if (current === call) current = null;
+			}
+		}
+		// A stop: nothing is stored.
+		alive(mine);
+		if (out.made === undefined) return refused(out.reason);
+		const { set, found, soa } = out.made;
+		let taken = null;
+		let reason = "full";
+		for (const entry of found.keys) {
+			const { tag, digest } = keys.fingerprint(entry.record);
+			if (!found.signed.includes(digest)) continue;
+			const no = follow.take(entry.record, by, set.records);
+			if (no === null) taken ??= Object.freeze({ tag, digest });
+			else reason = no;
+		}
+		if (taken === null) return refused(reason);
+		prove(found.signatures, soa, forwarded);
+		follow.keep();
+		return { taken, reason: null };
 	}
 
 	/** `. SOA` alone, checked with the keys in hand: `{ stale }`, true when those keys don't serve for it. */
@@ -434,7 +570,7 @@ export function createAnchors({
 		keysAt = now + pause;
 		const revoked = follow.trusted().length === 0;
 		if (revoked || out.lost) {
-			become("lost", revoked ? "revoked" : "unmatched");
+			become("lost", revoked ? "revoked" : out.lost);
 			waiting.refuse(LOST);
 			lateWaiting.refuse(LOST);
 		} else if (last.state !== "lost") {
@@ -452,12 +588,13 @@ export function createAnchors({
 
 	async function round() {
 		const mine = life;
-		if (!started || running === mine) return;
+		if (!started || running === mine || offering === mine) return;
 		running = mine;
 		const whole = inDate() === null || time.now() >= keysAt;
 		let out;
 		try {
-			out = await ran(mine, whole);
+			ongoing = ran(mine, whole);
+			out = await ongoing;
 		} catch {
 			// The root isn't ready, the round's time or exchanges are used up, or it was stopped.
 			out = { reason: "unanswered" };
@@ -474,6 +611,7 @@ export function createAnchors({
 		if (other !== null) lateWaiting.give(handed(other));
 		// The SOA isn't asked for without a set.
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
+		if (whole && last.state === "lost") lost?.();
 	}
 
 	/** With the next round far off it runs now, once for everybody who asks. From there the pauses for "without a set" apply. */
@@ -537,6 +675,42 @@ export function createAnchors({
 			return out;
 		},
 
+		/**
+		 * A key for the root, offered by a person or by IANA's file. Only while `lost`, and only a key that the root's set has and that
+		 * signed it. After one is taken a round runs at once, and only that one ends `lost`.
+		 * @param {object[]} records DS records
+		 * @param {"person"|"iana"} [by]
+		 * @returns {Promise<{ taken: { tag: number, digest: string } | null, reason: string|null }>} `reason`: null, `known`, `unanswered`,
+		 *   `absent`, `unsigned`, `revoked`, `clock` or `full`; rejects with code "unready"
+		 */
+		offer(records, by = "person") {
+			const mine = life;
+			const gone = () => stopped || mine !== life;
+			const out = offers.then(async () => {
+				if (gone()) throw rejection("unready", STOPPED);
+				// What a running round brings comes first.
+				await ongoing?.catch(() => {});
+				if (gone()) throw rejection("unready", STOPPED);
+				offering = mine;
+				let done = null;
+				try {
+					done = await attempt(mine, records, by);
+				} finally {
+					offering = null;
+					if (!gone()) {
+						if (done?.taken) {
+							cancel?.();
+							cancel = null;
+							round();
+						} else if (cancel === null) schedule(dueAt);
+					}
+				}
+				return done;
+			});
+			offers = out.catch(() => {});
+			return out;
+		},
+
 		/** Ends what runs and cancels what `later` gave. The keys stay. */
 		stop() {
 			if (stopped) return;
@@ -579,7 +753,9 @@ export function createAnchors({
 
 		/**
 		 * @returns {{ state: "none"|"known"|"lost", reason: string|null, since: number|null, stored: null|"none"|"unreadable"|"failed", full: boolean,
-		 *   anchors: { tag: number, algorithm: number, signed: boolean, state: string, since: number|null }[] }} `since` in Unix seconds;
+		 *   anchors: { tag: number, algorithm: number, signed: boolean, state: string, since: number|null }[],
+		 *   taken: { tag: number, at: number, by: string } | null }} `since` in Unix seconds; `taken`: a key that was taken over by
+		 *   `offer` and that no administrator has noted;
 		 *   `signed`: this key signed the set in hand; `stored`: what is wrong with the stored keys; `full`: the newest
 		 *   set has a new key that isn't followed, since too many are held
 		 */
@@ -593,12 +769,14 @@ export function createAnchors({
 				state,
 				since
 			}));
-			if (set !== null) return { state: "known", reason: null, since: last.state === "known" ? last.since : null, stored, full, anchors };
-			if (last.state !== "known") return { ...last, stored, full, anchors };
+			const taken = follow.taken();
+			const rest = { stored, full, anchors, taken };
+			if (set !== null) return { state: "known", reason: null, since: last.state === "known" ? last.since : null, ...rest };
+			if (last.state !== "known") return { ...last, ...rest };
 			// The set has ended, or its keys were revoked, since the round that brought it.
 			const { now, reason, vouched } = counting(kept().signatures);
 			const since = reason === "expired" ? near(vouched[0].expiration, now) : null;
-			return { state: "none", reason, since, stored, full, anchors };
+			return { state: "none", reason, since, ...rest };
 		}
 	});
 }

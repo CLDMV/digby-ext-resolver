@@ -53,8 +53,8 @@ function nameOf(value) {
 	}
 }
 
-/** The data of a DS record from one line of an entry for `name`, or null: the line can't be used. */
-function dsOf(name, line) {
+/** The data of a DS record from one line of keys for `name`, of an entry or of the root's own, or null: the line can't be used. */
+export function dsOf(name, line) {
 	const { record, rdata, domain, constants } = wire();
 	const { DS, DNSKEY } = constants.type();
 	if (typeof line !== "string" || /[\r\n]/.test(line)) return null;

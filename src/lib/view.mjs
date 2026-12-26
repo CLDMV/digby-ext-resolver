@@ -52,7 +52,8 @@ export function view(full = {}, { problem, stale }, who) {
 		forward: full.forward ?? null,
 		memory: full.memory ?? null,
 		// What is wrong with the stored keys of the root, and whether there was no room for a new one.
-		keys: { stored: anchors?.stored ?? null, full: anchors?.full === true },
+		// And a key of the root that was taken over by hand or from IANA, until an administrator has noted it.
+		keys: { stored: anchors?.stored ?? null, full: anchors?.full === true, ...(anchors?.taken && { taken: anchors.taken }) },
 		ranges: full.ranges ?? null,
 		running: full.running ?? 0,
 		time: { problem }

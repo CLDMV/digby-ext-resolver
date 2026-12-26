@@ -106,6 +106,21 @@ export function read(record) {
 
 const NOT_RUNNING = "The resolver isn't running yet.";
 
+/**
+ * What a person reads when a key for the root that was entered by hand isn't taken, by anchors.mjs's reason. A list of its own:
+ * "unsigned" says something else of a forwarder.
+ */
+export const ROOT_TEXTS = Object.freeze({
+	line: "This key line can't be used.",
+	known: "Digby knows the root's keys. There is nothing to enter.",
+	unanswered: "The internet's root didn't answer. Try again in a moment.",
+	absent: "The internet's root doesn't use this key. Compare it with the page once more.",
+	unsigned: "The internet's root doesn't use this key. Compare it with the page once more.",
+	revoked: "This key has been withdrawn and can't be used again.",
+	clock: "This machine's clock is ahead. Set it, then enter the key again.",
+	full: "Digby holds too many keys to add another."
+});
+
 /** What a person reads when a write is refused, by its reason. */
 export const TEXTS = Object.freeze({
 	value: "This setting isn't valid.",

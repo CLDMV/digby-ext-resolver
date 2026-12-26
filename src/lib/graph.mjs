@@ -254,6 +254,9 @@ export function createGraph({
 		/** A query that arrived: is it one of ours? See back.mjs. */
 		arrived: (bytes, from) => back.arrived(bytes, from),
 
+		/** A key for the root, see anchors.mjs. */
+		offer: (records, by) => counted(() => anchors.offer(records, by)),
+
 		wrong: (to) => forward.wrong(to),
 		test: ({ to }) => counted(() => trial.test({ to })),
 		passes: ({ to, validation }) => trial.passes({ to, validation }),
