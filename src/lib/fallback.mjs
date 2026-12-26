@@ -140,7 +140,7 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 		});
 	}
 
-	/** For the test of own keys and the repair check: the set that would answer now. */
+	/** For the repair check: the set that would answer now. */
 	const answering = (call) => (state === "on" ? on(own, call) : call(chosen));
 
 	return Object.freeze({
@@ -162,8 +162,9 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 
 		resolve(question, way) {
 			look();
-			// What isn't the class of the internet is refused as ever.
-			if (state !== "on" || question.class !== wire().constants.class().IN) return chosen.resolve(question, way);
+			// What isn't the class of the internet is refused as ever. And whoever may be sent to none of the forwarders gets no more from an
+			// outage: all of the call stays here, over a route too, since an alias there may lead to a name without one.
+			if (state !== "on" || question.class !== wire().constants.class().IN || !chosen.open(question, way)) return chosen.resolve(question, way);
 			between++;
 			return away(question, way, own).finally(() => between--);
 		},
@@ -180,7 +181,8 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 			return out;
 		},
 
-		check: (...args) => answering((graph) => graph.check(...args)),
+		/** Always the forwarders' set: own keys are mostly for a zone of the house, and nothing says so of a name that is only tried. */
+		check: (...args) => chosen.check(...args),
 		repaired: (entry) => answering((graph) => graph.repaired(entry)),
 
 		/** See exceptions.mjs's `direct`: undefined, but while the own set answers: its entries say it. */
