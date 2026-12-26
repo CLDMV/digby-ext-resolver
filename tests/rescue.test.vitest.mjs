@@ -47,7 +47,7 @@ function wentOut(world, ...sets) {
 	const asked = world.sent().map((line) => line.split(" ").slice(1).join(" ").toLowerCase());
 	for (const [name, kind] of sets) {
 		expect(changed, `${name} ${kind}: signed otherwise`).toContain(`${name} ${type[kind]}`);
-		expect(asked, `${name} ${kind}: asked for`).toContain(`${name} ${kind}`);
+		expect(asked, `${name} ${kind}: asked for`).toContain(`${name} ${kind}`.toLowerCase());
 	}
 }
 
