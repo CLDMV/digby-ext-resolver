@@ -18,9 +18,10 @@ const SHUT = { next: "off", shut: true };
 
 /**
  * Holds the exchanges to the addresses of `delay` for so many milliseconds before anything is written. `seen`: the options of every
- * exchange; `written`: the addresses something was written to, held or not. `deaf`: `unsent` isn't looked at.
+ * exchange; `written`: the addresses something was written to, held or not. `deaf`: `unsent` isn't looked at. `late`: so many
+ * milliseconds pass before the exchange says that it is held, as when another process does the writing.
  */
-function connecting(exchange, clock, { delay = {}, deaf = false } = {}) {
+function connecting(exchange, clock, { delay = {}, deaf = false, late = 0 } = {}) {
 	const seen = [];
 	const written = [];
 	const wrapped = {};
@@ -37,7 +38,11 @@ function connecting(exchange, clock, { delay = {}, deaf = false } = {}) {
 			if (ms === undefined) return write();
 			return new Promise((resolve, reject) => {
 				const unsent = deaf ? undefined : options.unsent;
-				const held = () => end("held");
+				const held = () => {
+					if (late === 0) return end("held");
+					clock.timers.clear(timer);
+					timer = clock.timers.set(() => end("held"), late);
+				};
 				const aborted = () => end("aborted");
 				let timer = null;
 				const done = () => {
@@ -200,13 +205,23 @@ describe("a connection that is still being set up", () => {
 	});
 
 	it("L9: goes on to a server of the other family, over UDP as over TCP", async () => {
-		const world = setup({ delay: { [`udp ${SERVER.address}`]: 500 } });
-		const out = watch(world.ask.cut(world.call(), { name: NAME, type: types.A, list: [SERVER, SIX], cut: "." }));
-		await world.clock.run(10);
-		await redirect(world);
-		await world.clock.run(1000);
-		expect(out.value?.server.address).toBe(SIX.address);
-		expect([to(world.written, SERVER), to(world.written, SIX).length]).toEqual([[], 1]);
+		for (const transport of ["udp", "tcp"]) {
+			const world = setup({ delay: { [`${transport} ${SERVER.address}`]: 500 } });
+			// Over TCP after a truncated reply, which was written before.
+			if (transport === "tcp") {
+				world.exchange.udp.answer({ address: SERVER.address, port: 53 }, (query) => packet(query, { tc: true }));
+			}
+			const further = [[SIX]];
+			const more = async () => further.shift() ?? null;
+			const out = watch(world.ask.cut(world.call(), { name: NAME, type: types.A, list: [SERVER], cut: ".", more }));
+			await world.clock.run(10);
+			await redirect(world);
+			await world.clock.run(1000);
+			expect(out.value?.server.address, transport).toBe(SIX.address);
+			const tried = to(world.seen, SERVER).map((each) => each.transport);
+			expect(tried, transport).toEqual(transport === "tcp" ? ["udp", "tcp"] : ["udp"]);
+			expect([to(world.written, SERVER).length, to(world.written, SIX).length], transport).toEqual([tried.length - 1, 1]);
+		}
 	});
 
 	it("L10: writes while a check only holds the family", async () => {
@@ -273,6 +288,39 @@ describe("a connection that is still being set up", () => {
 		const noted = held(world, SERVER);
 		expect([out.value, noted?.trial]).toEqual([SHUT, false]);
 		expect(noted.until - world.clock.now()).toBeGreaterThan(100_000);
+	});
+
+	it("L16: is asked anew when its family is open again by the time the exchange says that it is held", async () => {
+		const delay = { [SERVER.address]: 500 };
+		const world = setup({ delay, late: 1200 });
+		const calls = [world.call(), world.call()];
+		const out = calls.map((call) => ask(world, SERVER, { call }));
+		await world.clock.run(10);
+		await redirect(world);
+		serveAll(world, HINTED4, primingReply);
+		world.root.probe(4);
+		await world.clock.run(1000);
+		expect([world.root.family.shut(4), ...out.map((each) => each.done)]).toEqual([false, false, false]);
+		delete delay[SERVER.address];
+		await world.clock.run(1500);
+		expect(out.map((each) => each.value?.reply?.rcode)).toEqual([0, 0]);
+		expect([to(world.seen, SERVER).length, to(world.written, SERVER).length]).toEqual([2, 1]);
+		expect(calls.map((call) => call.exchanges)).toEqual([1, 1]);
+	});
+
+	it("L17: takes `held` without a raised signal as a fault of this machine", async () => {
+		for (const server of [SERVER, HOME]) {
+			const world = setup();
+			const real = world.exchange.tcp;
+			let left = 3;
+			world.exchange.tcp = Object.assign(async (options) => {
+				if (left-- > 0) throw Object.assign(new Error("exchange: held"), { code: "held" });
+				return real(options);
+			}, real);
+			const out = ask(world, server);
+			await world.clock.run(1000);
+			expect([out.error?.code, left], server.address).toEqual(["failed", 2]);
+		}
 	});
 
 	it("L13: the resolver itself hands the signal to every question to a server of the internet, but the root's own", async () => {

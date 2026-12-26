@@ -376,10 +376,10 @@ export function createServers({ clock, random, store, probe, marked, total: ceil
 			change(call, server, (value) => ({ ...value, trial: true, until }));
 			// For a question that was never written: the rest is over again. Only while the entry still shows the trial taken here; a
 			// silence or a reply noted meanwhile stands.
-			return () =>
-				change(call, server, (value) =>
-					value.trial === true && value.until === until ? { ...value, trial: false, until: clock.now() } : value
-				);
+			return () => {
+				const now = read(call, server);
+				if (now.trial === true && now.until === until) change(call, server, (value) => ({ ...value, trial: false, until: clock.now() }));
+			};
 		},
 
 		/** A reply came: its time (RFC 6298 2), and the silences are over. Nothing is kept about a forwarder. */

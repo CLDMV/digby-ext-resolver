@@ -318,7 +318,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			over?.();
 		}).then(
 			(reply) => became(judged(reply, packet, mixed, bare)),
-			(error) => became({ error, fault: !ENDS.has(error?.code) })
+			// "held" is only true of a signal that was raised.
+			(error) => became({ error, fault: !ENDS.has(error?.code) || (error.code === "held" && unsent?.aborted !== true) })
 		);
 	}
 
@@ -457,7 +458,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		const toward = { why: "loop", mismatched: 0, caseSeen: false };
 		if (is === undefined) {
 			if (looped && !signal?.aborted) return toward;
-			switch (error?.code) {
+			switch (fault ? "fault" : error?.code) {
 				case "timeout": {
 					// Another call's exchange ended before this call's time: that was no try of its own.
 					if (!out.whole) call.repeats.set(repeat, call.repeats.get(repeat) - 1);
@@ -545,8 +546,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			const udp = how.transport === "udp";
 
 			if (out.why !== undefined) {
-				// The answer a new question to a shut family gets.
-				if (out.why === "held") return { next: "off", shut: true };
+				// Nothing was asked: it is a new question again, and the gate above says what becomes of it now.
+				if (out.why === "held") continue;
 				if (out.why === "timeout" && udp && out.mismatched > 0) {
 					changed = out.caseSeen && out.mismatched <= limits.exchange.mismatched;
 					how.transport = "tcp";
