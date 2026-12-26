@@ -472,7 +472,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		const filed = (reply) => work.filing.set(name, { origin: reply.origin, above: said.origin, said: reply.said, under: reply.entry });
 		filed(came);
 		const judgeKeys = (reply) => keysOf(work, how, name, reply, said.records);
-		const { out, found } = await twice(work, how, name, types().DNSKEY, came, judgeKeys, (each) => each.failed !== undefined);
+		const { out, found } = await twice(work, how, name, types().DNSKEY, came, judgeKeys, (each) => each.failed);
 		filed(found);
 		const [first] = found.cuts ?? [];
 		const old = before(work, first?.entry) && same(first.zone, name);
@@ -523,11 +523,12 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/**
 	 * What `judgeOf` makes of the reply to a DS or DNSKEY question. A forwarder for every name whose reply doesn't hold may be one that
 	 * leaves the signatures out: the next one is asked, once, and what it says counts if that holds. Else the first verdict stands.
+	 * `failed` gives the "bogus" of a verdict, if it is one. Only a fault of the reply itself can be another server's to mend.
 	 * @returns {Promise<{ out: object, found: object }>} the verdict and the reply it is about
 	 */
 	async function twice(work, how, name, type, found, judgeOf, failed) {
 		const first = await judgeOf(found);
-		if (!failed(first) || !isGlobal(found.server)) return { out: first, found };
+		if (failed(first)?.fault !== "reply" || !isGlobal(found.server)) return { out: first, found };
 		try {
 			const next = await ask(work, how, name, type, { server: found.server });
 			const out = await judgeOf(next);
@@ -655,7 +656,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 				raw: false
 			});
 		const came = await ask(work, how, name, types().DS);
-		const { out, found } = await twice(work, how, name, types().DS, came, judgeDs, (each) => each.v === "bogus");
+		const { out, found } = await twice(work, how, name, types().DS, came, judgeDs, (each) => each.failed);
 		return settled(out, found.said);
 	}
 
