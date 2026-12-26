@@ -131,6 +131,9 @@ export function createAnchors({
 	/** Until the algorithms are proven, `keys` supports nothing: every set would look as if no DS fitted. Once, for everybody. */
 	const proved = () => (proven ??= (async () => keys.prove())().catch(() => {}));
 
+	/** What every check needs, wherever its chain begins: the algorithms' own check, and the stored time for the dates. */
+	const based = () => Promise.all([proved(), time.load()]);
+
 	/**
 	 * Which signatures of a key set are in date now, or with a `span` at some moment of it, and when none is, why. The one place that
 	 * says so.
@@ -484,8 +487,8 @@ export function createAnchors({
 	}
 
 	return Object.freeze({
-		/** The algorithms' own check, for a chain that doesn't begin at the root (trust.mjs). */
-		proved,
+		/** For a chain that doesn't begin at the root (trust.mjs). */
+		based,
 
 		/** Proves the algorithms, reads the stored time, then fetches at once and from then on by `later`. A second start does nothing. */
 		start() {
@@ -496,7 +499,7 @@ export function createAnchors({
 			const mine = life;
 			keysAt = 0;
 			pause = 0;
-			Promise.all([proved(), time.load(), follow.load()]).then(() => {
+			Promise.all([based(), follow.load()]).then(() => {
 				if (mine === life) round();
 			});
 		},

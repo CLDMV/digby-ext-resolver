@@ -23,6 +23,7 @@ import { fold } from "./cut.mjs";
 import { algorithms, flag, readKey } from "./dnskey.mjs";
 import { digestOf, STRONG } from "./keys.mjs";
 import { limits } from "./limits.mjs";
+import { demand, reading, STORED } from "./record.mjs";
 
 /** What a person reads when an entry is refused, by its reason. */
 export const TEXTS = Object.freeze({
@@ -35,28 +36,12 @@ export const TEXTS = Object.freeze({
 	stopped: "The resolver isn't running yet."
 });
 
-/** What the store adds to a record. */
-const STORED = ["id", "rowVersion"];
-
 /** The fields of each kind. */
 const FIELDS = Object.freeze({
 	unchecked: Object.freeze(["name", "kind", "from", "until", "sample", "note"]),
 	keys: Object.freeze(["name", "kind", "keys", "note"])
 });
 const KNOWN = new Set(Object.values(FIELDS).flat());
-
-/** A refused field and why. */
-class Refused extends Error {
-	constructor(field, reason) {
-		super(field);
-		this.field = field;
-		this.reason = reason;
-	}
-}
-
-const demand = (ok, field, reason = "value") => {
-	if (!ok) throw new Refused(field, reason);
-};
 
 /** A full name in the one form it is compared in, or null: it is none. */
 function nameOf(value) {
@@ -114,7 +99,7 @@ function records(name, lines) {
  *   records }`, the names folded. `records`: the DS records of an entry with keys, none otherwise.
  */
 export function readEntry(record, now) {
-	try {
+	return reading(() => {
 		demand(record !== null && typeof record === "object" && !Array.isArray(record), "");
 		demand(typeof record.kind === "string" && Object.hasOwn(FIELDS, record.kind), "kind");
 		for (const [key, value] of Object.entries(record)) {
@@ -142,10 +127,7 @@ export function readEntry(record, now) {
 		}
 		Object.freeze(entry.records);
 		return { entry: Object.freeze(entry) };
-	} catch (err) {
-		if (!(err instanceof Refused)) throw err;
-		return { field: err.field, reason: err.reason };
-	}
+	});
 }
 
 /**

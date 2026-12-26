@@ -176,7 +176,7 @@ export function createGraph({
 				denial,
 				store,
 				clock: between,
-				anchors: { ready: anchors.late, proved: anchors.proved },
+				anchors: { ready: anchors.late, based: anchors.based },
 				hidden: where.hidden,
 				exceptions
 			})
