@@ -146,7 +146,8 @@ export function createTrial({ clock, back, own, anchors }) {
 export function createForwardStatus({ forward, watch, back, anchors }) {
 	return () => {
 		const now = forward.current();
-		const seen = new Map(watch.status().map((each) => [keyOf(each.address, each.port), each]));
+		const global = watch.status().filter((each) => each.global);
+		const seen = new Map(global.map((each) => [keyOf(each.address, each.port), each]));
 		const servers = (now.mode === "forward" ? now.servers : []).map(({ address, port }) => {
 			const each = seen.get(keyOf(address, port));
 			const loop = back.has(address, port);

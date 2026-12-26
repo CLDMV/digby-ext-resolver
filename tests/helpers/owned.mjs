@@ -135,7 +135,7 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 
 	const site = { clock, exchange, store: real, where, walk, trust, engine, forward, anchors };
 
-	function optionsFor(client, name, { type = "A", route, deadline } = {}) {
+	function optionsFor(client, name, { type = "A", route, deadline, wanted = true } = {}) {
 		const lan = client === "inside";
 		let way = route !== undefined ? route : engine.route(lan, name);
 		if (way !== null && way !== "engine") {
@@ -149,7 +149,7 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 			route: way,
 			isolated: false,
 			deadline,
-			dnssec: { wanted: true, unchecked: false },
+			dnssec: { wanted, unchecked: false },
 			stop: (each) => engine.stops(each, { lan, route: way, type: code }),
 			address: (host, origin) => engine.address(lan, host, origin)
 		};

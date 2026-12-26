@@ -44,7 +44,7 @@ const ROOT = "198.51.100.1";
 const COM = "198.51.100.2";
 
 /** A signed root and `com.`, served at the forwarders' addresses as well. BARE leaves the signatures out. */
-function trialFor({ tcp = true } = {}) {
+function trialFor({ tcp = true, begun = () => {} } = {}) {
 	const tree = {
 		".": { at: [ROOT, GOOD, BARE], zone: delegate("com.", "a.nic.com.", COM), sign: { algorithm: 8 } },
 		"com.": { at: [COM, GOOD, BARE], zone: "", sign: SIGN }
@@ -58,7 +58,7 @@ function trialFor({ tcp = true } = {}) {
 	const keys = createKeys({ run: direct });
 	const time = createTime({ clock: site.clock });
 	const anchors = createAnchors({
-		ask: site.ask,
+		ask: { ...site.ask, begin: (options) => (begun(options), site.ask.begin(options)) },
 		root: { ready: async () => null },
 		keys,
 		verify: createVerify({ clock: time, keys, run: direct }),
@@ -97,14 +97,16 @@ describe("the test of a forwarder", () => {
 	});
 
 	it("gives what a server answers with, every call waited for as long as a check is", async () => {
-		const { site, test } = trialFor();
+		const waits = [];
+		const { test } = trialFor({ begun: (options) => waits.push(options.wait) });
 		const [good, bare, silent] = await test(GOOD, BARE, NOBODY);
 		expect([good, bare, silent]).toEqual([
 			{ address: GOOD, port: 53, reached: true, loop: false, dnssec: true, tcp: true, elapsed: expect.any(Number) },
 			{ address: BARE, port: 53, reached: true, loop: false, dnssec: false, tcp: true, elapsed: expect.any(Number) },
 			{ address: NOBODY, port: 53, reached: false, loop: false, dnssec: false, tcp: false, elapsed: null }
 		]);
-		expect(to(site, GOOD).filter((call) => call.timeout !== 1500)).toEqual([]);
+		// Also one still marked as asking us, which would otherwise get the shortest wait.
+		expect(waits).toEqual([1500, 1500, 1500]);
 	});
 
 	it("says when a server answers over UDP only", async () => {
@@ -139,6 +141,21 @@ function statusFor(anchors = { state: "known", reason: null }) {
 const fine = (address) => ({ address, port: 53, down: false, away: false, reason: null, since: null, back: false });
 
 describe("what status says of the forwarders", () => {
+	it("takes what is known of the global forwarder, not of a route's server at the same address", () => {
+		const entry = { address: GOOD, port: 53, mute: false, passed: true };
+		const watched = [
+			{ ...entry, global: true, down: false, away: true, since: 7 },
+			{ ...entry, global: false, down: false, away: false, since: null }
+		];
+		const status = createForwardStatus({
+			forward: { current: () => ({ mode: "forward", servers: [{ address: GOOD, port: 53 }] }) },
+			watch: { status: () => watched },
+			back: { has: () => false, since: () => null },
+			anchors: { status: () => ({ state: "known", reason: null }) }
+		});
+		expect(status().servers).toEqual([{ ...fine(GOOD), away: true, reason: "rcode", since: 7 }]);
+	});
+
 	it("says nothing against ones that answer, and nothing at all when there are none", async () => {
 		const { rig, status, ask } = statusFor();
 		await ask("first");

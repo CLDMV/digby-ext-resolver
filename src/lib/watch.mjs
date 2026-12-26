@@ -293,7 +293,9 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 				const down = watched.down(entry);
 				const away = watched.away(entry);
 				const since = down ? entry.since : away ? entry.lost : null;
-				return { address: entry.address, port: entry.port, down, away, mute: entry.mute, passed: entry.passed, since };
+				// One address may be a global forwarder and a route's server, each with a state of its own.
+				const global = isGlobal(entry.server);
+				return { address: entry.address, port: entry.port, global, down, away, mute: entry.mute, passed: entry.passed, since };
 			})
 	});
 }

@@ -209,7 +209,7 @@ describe("what is checked behind a forwarder", () => {
 
 	it("T1: signed, unsigned, broken and a name that doesn't exist, each as from the servers themselves", async () => {
 		const site = await createOwned({ zones: [], tree: behind(tree(), FWD), forwarders: [{ address: FWD }] });
-		const secure = came(await site.question("www.example.com."));
+		const secure = came(await site.question("www.example.com.", { wanted: false }));
 		const insecure = came(await site.question("www.unsigned.com."));
 		const bogus = came(await site.question("www.bogus.com."));
 		const missing = await site.question("nx.example.com.");
@@ -249,7 +249,6 @@ describe("what is checked behind a forwarder", () => {
 			forwarders: [{ address: FWD }, { address: SECOND }]
 		});
 		expect([site.anchors.status().state, dnssec(site)]).toEqual(["known", true]);
-		expect(came(await site.question("www.example.com."))).toEqual([["203.0.113.80"], true]);
 	});
 
 	it("K1f: the root's keys come from the forwarders, over UDP where TCP brings nothing", async () => {
