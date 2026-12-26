@@ -168,6 +168,18 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 			return away(question, way, own).finally(() => between--);
 		},
 
+		/**
+		 * A key for the root goes to the set that answers. Once taken, the other one is offered it too: the keys are shared, but one that
+		 * has lost them would only look again with its next round.
+		 */
+		async offer(records, by) {
+			look();
+			const other = state === "on" ? chosen : own?.graph;
+			const out = await answering((graph) => graph.offer(records, by));
+			if (out.taken) other?.offer(records, by).catch(() => {});
+			return out;
+		},
+
 		check: (...args) => answering((graph) => graph.check(...args)),
 		repaired: (entry) => answering((graph) => graph.repaired(entry)),
 
