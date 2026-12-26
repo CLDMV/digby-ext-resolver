@@ -163,6 +163,17 @@ describe("the tree of name servers", () => {
 		expect(await ask(tree, ROOT, "com.", types.A, { transport: "tcp" })).toBe("timeout");
 	});
 
+	it("gives `change` the name in small letters, and the reply those of the question", async () => {
+		const seen = [];
+		const change = (message, { address, name, type, transport }) => {
+			seen.push([address, name, type, transport]);
+			return message;
+		};
+		const reply = await ask(createTree(ZONES, { change }), EXAMPLE, "wWw.eXample.com.", types.A);
+		expect(seen).toEqual([[EXAMPLE, "www.example.com.", types.A, "udp"]]);
+		expect([reply.questions[0].name, reply.answers[0].name]).toEqual(["wWw.eXample.com.", "wWw.eXample.com."]);
+	});
+
 	it("stays silent to mixed case, and says FORMERR to EDNS", async () => {
 		const tree = createTree(ZONES, { uppercase: [EXAMPLE], noedns: [OTHER] });
 		expect(await ask(tree, EXAMPLE, "wWw.example.com.", types.A)).toBe("timeout");

@@ -26,7 +26,7 @@ import { spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { showsSigned } from "./helpers/shape.mjs";
 import { RUNS, takeDown } from "./helpers/walls.mjs";
-import { types } from "./helpers/zones.mjs";
+import { createEngine, types } from "./helpers/zones.mjs";
 import { type } from "./helpers/trusting.mjs";
 
 vi.mock("../src/lib/origin.mjs", async (importOriginal) => {
@@ -57,6 +57,18 @@ const strip = (on) => ({
 	change: (message, about) =>
 		about.address === STUB && about.type === type.A && on() ? { ...message, answers: unsigned(message.answers) } : message
 });
+
+/**
+ * A question while no zone is ours, so that the public DNS answers it. With the zone set up, the engine sends the lookup of its public
+ * name server's host to our own server, which doesn't know that host.
+ */
+async function before(site, name) {
+	const ours = { ...site.engine };
+	Object.assign(site.engine, createEngine([]));
+	const out = await site.question(name);
+	Object.assign(site.engine, ours);
+	return out;
+}
 
 /** What a public question may name: nothing longer than the zone. */
 const longer = (list) => list.filter((each) => each.split(" ")[1].toLowerCase().endsWith(`.${ZONE}`));
@@ -178,7 +190,8 @@ describe.each(RUNS)("%s", (_, wall) => {
 
 		it("asks for its keys over the route though the public ones are kept", async () => {
 			const site = await createOwned({ zones });
-			expect(came(await site.question(NAME, { route: null }))).toEqual([["10.0.30.7"], true]);
+			expect(came(await before(site, NAME))).toEqual([["10.0.30.7"], true]);
+			expect(site.zonesKept()).toContain(`keys ${ZONE_ORG} public`);
 			const mark = site.mark();
 			expect(came(await site.question(`www2.${ZONE_ORG}`))).toEqual([["10.0.30.8"], true]);
 			expect(site.all(mark)).toContain(`${STUB} ${ZONE_ORG} DNSKEY`);
@@ -312,7 +325,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const tree = signedTree({ parent: "ds", others });
 			tree[ZONE].sign.after = (records) => records.map((each) => (each.type === type.DNSKEY ? { ...each, ttl: 60 } : each));
 			const site = await createOwned({ zones: stub("signed"), tree, servers: strip(() => stripped.on) });
-			expect(came(await site.question(`www2.${ZONE}`, { route: null }))).toEqual([["10.0.30.8"], true]);
+			expect(came(await before(site, `www2.${ZONE}`))).toEqual([["10.0.30.8"], true]);
 			expect(site.zonesKept()).toContain(`ds ${ZONE} public`);
 			const mark = site.mark();
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
@@ -345,7 +358,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const site = await createOwned({ zones: stub("signed"), tree, servers: strip(() => stripped.on) });
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
 			site.clock.advance(3_000_000);
-			expect(came(await site.question(`www2.${ZONE}`, { route: null }))).toEqual([["10.0.30.8"], true]);
+			expect(came(await before(site, `www2.${ZONE}`))).toEqual([["10.0.30.8"], true]);
 			stripped.on = true;
 			site.clock.advance(100_000);
 			const mark = site.mark();
