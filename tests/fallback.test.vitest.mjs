@@ -250,7 +250,9 @@ describe("when Digby looks up itself", () => {
 		const world = await signed({ dead: [FWD, SECOND, ROOT] });
 		await until(world, "waiting");
 		const mark = world.mark();
-		for (let i = 0; i < 60; i++) await step(world, 60_000, `w${i}.test.`);
+		const codes = [];
+		for (let i = 0; i < 60; i++) codes.push(came(await step(world, 60_000, `w${i}.test.`))[0]);
+		expect(codes).not.toContain("unready");
 		expect([stateOf(world), world.resolver.status().ready, world.resolver.status().reason]).toEqual(["waiting", false, "down"]);
 		expect(naming(outward(world, mark), "test.")).toEqual([]);
 		world.down.delete(ROOT);
@@ -375,7 +377,7 @@ describe("who asks", () => {
 	});
 
 	it("F36b: a forwarder that only asks us back counts as down, and gets a loop", async () => {
-		const world = await signed({ next: forwardTo(FWD), exchange: asksBack(FWD) });
+		const world = await signed({ next: forwardTo(FWD), dead: [FWD], exchange: asksBack(FWD) });
 		await until(world);
 		const mark = world.mark();
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
@@ -581,6 +583,8 @@ const RUNS = 300;
 const STEPS = 30;
 const NOTED = ["tv.home.example.", "nas.home.example."];
 const SECRET = "nas.home.example.com.";
+/** A public name that points into the house: no rule about the question itself keeps its target in. */
+const ALIAS = "alias.plain.com.";
 
 /**
  * One run. `told` false is the built-in fault: the forwarders give the names of the house a public address, so nothing is noted, while
@@ -607,7 +611,8 @@ async function run(seed, met, { told = true } = {}) {
 		}
 		return lossy.has(about.address) ? null : message;
 	};
-	const world = createWorld({ texts: behind(tree(), FWD, SECOND, PUBLIC), tree: { change }, zones: [
+	const plain = { at: PLAIN, zone: "www A 203.0.113.81\nalias CNAME tv.home.example." };
+	const world = createWorld({ texts: behind(tree({ "plain.com.": plain }), FWD, SECOND, PUBLIC), tree: { change }, zones: [
 		{ name: "home.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] }
 	], seed });
 	const next = () => ({ ...forwardTo(...list), validation: "off" });
@@ -644,7 +649,7 @@ async function run(seed, met, { told = true } = {}) {
 		} else {
 			const outside = draw.int(4) === 0;
 			const own = `f${serial++}.example.com.`;
-			const name = outside && draw.int(3) === 0 ? SECRET : pick([own, own, "tv.", ...NOTED]);
+			const name = outside && draw.int(3) === 0 ? SECRET : pick([own, own, "tv.", ALIAS, ...NOTED]);
 			const usable = !recursive && !bad() && stateOf(world) === null;
 			const mark = world.mark();
 			const call = watched(world.resolve(name, { client: outside ? "outside" : "inside" }));
@@ -656,10 +661,9 @@ async function run(seed, met, { told = true } = {}) {
 			met.add(`${state} ${outside ? "outside" : "inside"} ${name === own ? "own" : name} ${usable}`);
 			const say = (rule) => wrong.push(`seed ${seed} step ${at}: ${rule} ${name} ${out.join(", ")}`);
 			if (usable && state === null && name === own && naming(out, name).length > 0) say("past the forwarders");
-			if (!recursive && name !== own && name !== SECRET && naming(out, name).length > 0) say("a name of the house went out");
+			if (!recursive && name !== own && name !== SECRET && naming(out, name === ALIAS ? "home.example." : name).length > 0) say("a name of the house went out");
 			if (name === SECRET && naming(world.sent(mark), name).length > 0) say("a hidden name went out");
-			const got = call.done?.value?.answers.map((record) => record.data.address) ?? [];
-			if (outside && !list.includes(PUBLIC) && got.includes(HOUSE)) say("outside got an address of the house");
+			if (!recursive && outside && !list.includes(PUBLIC) && call.done?.value !== undefined) say("outside got an answer");
 		}
 	}
 	await world.clock.run(30_000);
