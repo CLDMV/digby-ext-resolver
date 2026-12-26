@@ -25,6 +25,7 @@
  */
 
 import { wire } from "./codec.mjs";
+import { behind } from "./difference.mjs";
 import { dsRecord, flag } from "./dnskey.mjs";
 import { limits } from "./limits.mjs";
 import { due, FLOOR } from "./time.mjs";
@@ -77,22 +78,44 @@ function noteOf(value) {
 	return isDigest(digest) && Number.isFinite(at) && HANDS.includes(by) ? { digest, at, by } : null;
 }
 
-/** The stored value as a whole, or null when any of it doesn't fit: then only its {@link revocations} are used. */
-function unpack(value) {
-	if (value === null || typeof value !== "object" || value.version !== VERSION) return null;
-	const { seen, keys } = value;
-	if (seen === null || typeof seen !== "object" || !Array.isArray(keys)) return null;
-	const { start, boot, uptime } = seen;
-	if (!orNull(start, Number.isFinite) || !orNull(boot, (name) => typeof name === "string") || !orNull(uptime, Number.isFinite)) return null;
-	const entries = keys.map(fit);
-	if (entries.includes(null)) return null;
-	if (new Set(entries.map((entry) => entry.digest)).size !== entries.length) return null;
-	return { seen: { start, boot, uptime }, keys: entries, note: noteOf(value.note) };
-}
+const isName = (value) => typeof value === "string";
 
-/** The keys that a damaged value still names as revoked. They only ever take trust away, so they count without the rest of it. */
-function revocations(value) {
-	return Array.isArray(value?.keys) ? value.keys.map(fit).filter((entry) => entry?.state === "revoked") : [];
+/**
+ * The stored value, read field by field: the one place that says what of it counts. `whole`: all of it fits, and it counts as it
+ * stands. Of a damaged value only two things count: the keys it names as revoked, which only ever take trust away, and when the root
+ * was last seen.
+ *
+ * A time that can't be true is unknown: a start that lies ahead of Digby's time, and an uptime of this boot that the machine hasn't
+ * reached (a snapshot). Unknown is never "just now". The keys that waited since a start to come start over: nothing says whether a
+ * set was missed. A start from before the first release stays, since a set may well begin before it: `slept` counts from the release.
+ * @param {any} value
+ * @param {{ now: number, boot: string|null, uptime: number|null }} here Digby's time, and the machine's boot and uptime
+ */
+function unpack(value, here) {
+	const { version, seen, keys, note } = value !== null && typeof value === "object" ? value : {};
+	const last = seen !== null && typeof seen === "object" ? seen : {};
+	const { start, boot, uptime } = last;
+	const entries = Array.isArray(keys) ? keys.map(fit) : [];
+	const whole =
+		version === VERSION &&
+		last === seen &&
+		Array.isArray(keys) &&
+		orNull(start, Number.isFinite) &&
+		orNull(boot, isName) &&
+		orNull(uptime, Number.isFinite) &&
+		!entries.includes(null) &&
+		new Set(entries.map((entry) => entry.digest)).size === entries.length;
+	const toCome = Number.isFinite(start) && behind(start, here.now);
+	// The boot and the uptime say something only together.
+	const counts =
+		isName(boot) && Number.isFinite(uptime) && uptime >= 0 && !(boot === here.boot && here.uptime !== null && uptime > here.uptime);
+	const taken = whole ? entries.filter((entry) => !toCome || entry.state !== "pending") : entries.filter((entry) => entry?.state === "revoked");
+	return {
+		whole,
+		seen: { start: Number.isFinite(start) && !toCome ? start : null, boot: counts ? boot : null, uptime: counts ? uptime : null },
+		keys: taken,
+		note: whole ? noteOf(note) : null
+	};
 }
 
 /** Keys by fingerprint. */
@@ -125,6 +148,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 	let good = 0;
 	/** The start as it was read or written last. */
 	let written = null;
+	/** What was read is damaged: the next good set writes a new value. */
+	let mend = false;
 	/** What came of reading: null, "none" or "unreadable". A write that worked ends it. */
 	let stored = null;
 	/**
@@ -210,24 +235,24 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 			stored = "unreadable";
 			return;
 		}
+		// Digby's time is never behind the root's line once that is loaded: a machine clock that is behind doesn't make a true start
+		// look like one to come.
+		await time.load?.();
 		unread = false;
 		if (value === null) {
 			stored = "none";
 			return;
 		}
-		const taken = unpack(value);
-		if (taken === null) {
-			stored = "unreadable";
-			held = joined(byDigest(revocations(value)), true);
-			return;
-		}
-		stored = null;
+		const taken = unpack(value, { now: time.wall(), boot: memory.boot?.() ?? null, uptime: memory.uptime?.() ?? null });
+		stored = taken.whole ? null : "unreadable";
 		// Sets may have been seen since a first read failed.
 		const { start } = taken.seen;
 		const ahead = newest.start !== null && (start === null || newest.start > start);
-		held = joined(byDigest(taken.keys), ahead);
+		// A damaged value says nothing about which keys wait.
+		held = joined(byDigest(taken.keys), ahead || !taken.whole);
 		if (!ahead) newest = taken.seen;
-		written = start;
+		if (taken.whole || !ahead) written = start;
+		if (!taken.whole && !ahead) mend = true;
 		if (taken.note !== null && (note === null || taken.note.at > note.at)) note = taken.note;
 	}
 
@@ -279,7 +304,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 			const boot = memory.boot?.() ?? null;
 			const since = looked ?? (boot !== null && boot === newest.boot ? newest.uptime : null);
 			if (since !== null && uptime !== null) return uptime - since > takeover.after;
-			return wall !== undefined && wall() - (newest.start ?? FLOOR) > takeover.after;
+			// No set that Digby saw is older than its first release.
+			return wall !== undefined && wall() - Math.max(newest.start ?? FLOOR, FLOOR) > takeover.after;
 		},
 
 		/**
@@ -354,6 +380,10 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 			// An older set changes no key, but it is a good one all the same: Digby is in touch.
 			looked = memory.uptime?.() ?? null;
 			good++;
+			if (mend) {
+				changed = true;
+				mend = false;
+			}
 			if (older(start)) return;
 			// A key may have been withdrawn in a set in between, which nobody here saw.
 			const missed = newest.start !== null && start - newest.start > rules.gap;
