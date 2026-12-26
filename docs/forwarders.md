@@ -29,7 +29,7 @@ Of what a global forwarder says only what has been proven is remembered, not the
 
 ## Testing one before it is saved
 
-The test sends each server two made-up names to see that it doesn't ask Digby back, then asks for the root's keys over UDP and TCP. A list can be saved when every server was tested in the last ten minutes, was reached and, with checking on, gave the signatures.
+The test sends each server two made-up names to see that it doesn't ask Digby back, then asks for the root's keys over UDP and TCP. A server counts as reached when it answers the made-up name below `com.`, also with "no such name". One that refuses it, or says nothing, would resolve nothing, whatever it gives of the root's keys. A list can be saved when every server was tested in the last ten minutes, was reached, doesn't ask Digby back and, with checking on, gave the signatures. With checking off a router that refuses the question for the root's keys is fine.
 
 ## Down and away
 

@@ -31,6 +31,7 @@ import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
+import { globalAt } from "./servers.mjs";
 
 const PORT = 53;
 /** An address without its zone (`%eth0`). */
@@ -337,7 +338,7 @@ export function createWhere({ ranges, question, asks = () => false, forward }) {
 		const servers = [];
 		const taken = new Set();
 		for (const each of now.servers) {
-			const server = { address: each.address, port: each.port, origin: "public", route: "forward", from: null };
+			const server = globalAt(each);
 			servers.push(server);
 			const best = rank(server, lan);
 			if (best === 0 || (best !== null && each.outside)) taken.add(server);

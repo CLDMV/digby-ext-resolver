@@ -103,7 +103,8 @@ export function createBack({ clock, random, ask, own }) {
 
 	/**
 	 * Send one test name, and remember it for its time. `zone` is what it lies below, `test` what is told when it arrives.
-	 * @returns {Promise<void> | undefined} when its exchange is over; undefined when nothing went
+	 * @returns {Promise<object | undefined> | undefined} the reply, if a good one came, when its exchange is over; undefined when nothing
+	 *   went
 	 */
 	function dispatch(server, zone, cut, lan, test) {
 		const name = `${madeUp(random)}.${zone}`;
@@ -148,9 +149,10 @@ export function createBack({ clock, random, ask, own }) {
 		const call = ask.begin({ lan, isolated: true, checking: false, signal: controller.signal, ours: true, wait: probe.wait });
 		own.call(call);
 		try {
-			await ask.one(call, { name, type, server, cut });
+			return (await ask.one(call, { name, type, server, cut })).reply;
 		} catch {
 			// Not sent, or cut off.
+			return undefined;
 		} finally {
 			ask.end(call);
 			sending.delete(controller);
@@ -247,16 +249,17 @@ export function createBack({ clock, random, ask, own }) {
 		asks,
 
 		/**
-		 * Does this server ask us for what it doesn't know? For the test of a forwarder: two test names, one below `invalid.` and one
-		 * below `com.` for a router that answers the first itself. Nothing is noted of the server.
-		 * @returns {Promise<boolean>} whether one of them arrived, from its address or as the very packet that went to it
+		 * Does this server ask us for what it doesn't know, and does it look names up? For the test of a forwarder: two test names, one
+		 * below `invalid.` and one below `com.` for a router that answers the first itself. Nothing is noted of the server.
+		 * @returns {Promise<{ loop: boolean, elapsed: number | null }>} `loop`: one of them arrived, from its address or as the very packet
+		 *   that went to it. `elapsed`: how long the answer to the one below `com.` took, null when none came that says anything of the name
 		 */
 		async probe(server) {
-			if (stopped) return false;
-			let came = false;
-			const hit = () => (came = true);
-			await Promise.all(["invalid.", "com."].map((zone) => dispatch(server, zone, ".", true, { kind: "probe", hit })));
-			return came;
+			if (stopped) return { loop: false, elapsed: null };
+			let loop = false;
+			const hit = () => (loop = true);
+			const [, reply] = await Promise.all(["invalid.", "com."].map((zone) => dispatch(server, zone, ".", true, { kind: "probe", hit })));
+			return { loop, elapsed: reply?.elapsed ?? null };
 		},
 
 		/** Since when this server is marked, or null. */

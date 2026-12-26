@@ -424,22 +424,20 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		/**
 		 * What one server gives of the root's keys: for the test of a forwarder, before it is saved. Nothing is kept of it.
 		 * @param {object} server with origin "none", so that nothing is noted of it either
-		 * @returns {Promise<{ reached: boolean, tcp: boolean, dnssec: boolean, elapsed: number | null }>} `dnssec`: a signature of the key
-		 *   set holds under a built-in key, its dates aside; `tcp`: it answers over TCP too
+		 * @returns {Promise<{ tcp: boolean, dnssec: boolean }>} `dnssec`: a signature of the key set holds under a built-in key, its dates
+		 *   aside; `tcp`: it gives the set over TCP too
 		 */
 		async one(server) {
 			await proved();
 			const { DNSKEY } = wire().constants.type();
 			const { signal } = new AbortController();
 			const call = ask.begin({ lan: true, isolated: true, checking: true, ipv6, signal, wait: probe.wait });
-			const out = { reached: false, tcp: false, dnssec: false, elapsed: null };
+			const out = { tcp: false, dnssec: false };
 			try {
 				for (const transport of ["udp", "tcp"]) {
 					const { reply } = await ask.one(call, { name: ".", type: DNSKEY, server, cut: ".", transport, size: edns.large });
 					if (reply === undefined) continue;
-					out.reached = true;
 					out.tcp ||= transport === "tcp";
-					out.elapsed ??= reply.elapsed;
 					const made = await keySet({ call, signal }, reply.message);
 					out.dnssec ||= made?.found?.signatures.length > 0;
 				}

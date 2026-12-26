@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import { createAnchors } from "../src/lib/anchors.mjs";
 import { createForwardStatus, createTrial } from "../src/lib/forward.mjs";
 import { createKeys } from "../src/lib/keys.mjs";
+import { isGlobal } from "../src/lib/servers.mjs";
 import { createTime } from "../src/lib/time.mjs";
 import { createVerify } from "../src/lib/verify.mjs";
 import { direct } from "./helpers/anchors.mjs";
@@ -40,18 +41,24 @@ const BARE = "10.0.10.32";
 const ROUTER = "10.0.10.33";
 const LOCAL = "10.0.10.34";
 const RELAY = "10.0.10.35";
+const PLAIN = "10.0.10.36";
+const KEYS = "10.0.10.37";
 const NOBODY = "10.0.10.39";
 const ROOT = "198.51.100.1";
 const COM = "198.51.100.2";
 
-/** A signed root and `com.`, served at the forwarders' addresses as well. BARE leaves the signatures out. */
+/**
+ * A signed root and `com.`, served at the forwarders' addresses as well. BARE leaves the signatures out, KEYS refuses all
+ * but the root's own records.
+ */
 function trialFor({ tcp = true, begun = () => {} } = {}) {
 	const tree = {
-		".": { at: [ROOT, GOOD, BARE], zone: delegate("com.", "a.nic.com.", COM), sign: { algorithm: 8 } },
+		".": { at: [ROOT, GOOD, BARE, KEYS], zone: delegate("com.", "a.nic.com.", COM), sign: { algorithm: 8 } },
 		"com.": { at: [COM, GOOD, BARE], zone: "", sign: SIGN }
 	};
 	const change = (message, about) => {
 		if (!tcp && about.address === GOOD && about.transport === "tcp") return null;
+		if (about.address === KEYS && about.name !== ".") return { ...message, rcode: 5, answers: [], authorities: [] };
 		if (about.address !== BARE) return message;
 		return { ...message, answers: unsigned(message.answers), authorities: unsigned(message.authorities) };
 	};
@@ -110,6 +117,14 @@ describe("the test of a forwarder", () => {
 		expect(waits).toEqual([1500, 1500, 1500]);
 	});
 
+	it("takes a server as reached when it answers a name below com., whatever it does with the question for the root's keys", async () => {
+		const { site, test, passes } = trialFor();
+		forwarder(site, PLAIN).broken.add(".");
+		const [plain, keys] = await test(PLAIN, KEYS);
+		expect([plain.reached, plain.dnssec, passes(PLAIN), passes(PLAIN, "off")]).toEqual([true, false, "unsigned", null]);
+		expect([keys.reached, keys.dnssec, passes(KEYS), passes(KEYS, "off")]).toEqual([false, true, "silent", "silent"]);
+	});
+
 	it("says when a server answers over UDP only", async () => {
 		const { test } = trialFor({ tcp: false });
 		const [out] = await test(GOOD);
@@ -134,7 +149,13 @@ describe("the test of a forwarder", () => {
 function statusFor(anchors = { state: "known", reason: null }) {
 	const rig = createRig({ forwarders: [{ address: GOOD }, { address: BARE }] });
 	const states = [GOOD, BARE].map((address) => forwarder(rig, address));
-	const status = createForwardStatus({ forward: rig.forward, watch: rig.watch, back: rig.back, anchors: { status: () => anchors } });
+	const status = createForwardStatus({
+		forward: rig.forward,
+		servers: rig.servers,
+		watch: rig.watch,
+		back: rig.back,
+		anchors: { status: () => anchors }
+	});
 	const list = () => rig.where.world({ name: "x.", address: () => null, lan: true, isolated: false }).list;
 	const ask = (label) => settled(rig, question(rig, list(), `${label}.example.net.`));
 	return { rig, state: states[0], status, ask };
@@ -180,11 +201,24 @@ describe("what status says of the forwarders", () => {
 		];
 		const status = createForwardStatus({
 			forward: { current: () => ({ mode: "forward", servers: [{ address: GOOD, port: 53 }] }) },
+			servers: { down: () => false, away: (server) => isGlobal(server) && server.origin === "public", brief: () => false },
 			watch: { status: () => watched },
 			back: { has: () => false, since: () => null },
 			anchors: { status: () => ({ state: "known", reason: null }) }
 		});
 		expect(status().servers).toEqual([{ ...fine(GOOD), away: true, reason: "rcode", since: 7 }]);
+	});
+
+	it("calls one down that asks back, though its checks are answered: what is asked next is decided by the same", () => {
+		const watched = [{ address: GOOD, port: 53, global: true, mute: false, passed: true, down: false, away: false, since: null }];
+		const status = createForwardStatus({
+			forward: { current: () => ({ mode: "forward", servers: [{ address: GOOD, port: 53 }] }) },
+			servers: { down: () => true, away: () => false, brief: () => true },
+			watch: { status: () => watched },
+			back: { has: () => true, since: () => 5 },
+			anchors: { status: () => ({ state: "known", reason: null }) }
+		});
+		expect(status().servers).toEqual([{ ...fine(GOOD), down: true, reason: "loop", since: 5, back: true }]);
 	});
 
 	it("says nothing against ones that answer, and nothing at all when there are none", async () => {

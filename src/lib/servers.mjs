@@ -55,6 +55,8 @@ export const isForwarder = (server) => server.route === "forward";
 
 /** A forwarder that takes every name that has no route: it belongs to no zone. */
 export const isGlobal = (server) => isForwarder(server) && server.from === null;
+/** Such a forwarder as a server. The one place that makes it: what is known of it is held by what is said here. */
+export const globalAt = ({ address, port }, origin = "public") => ({ address, port, origin, route: "forward", from: null });
 
 /**
  * May what becomes of this call's questions to this server be noted? Not for an isolated call and not for a walk apart. A test name of

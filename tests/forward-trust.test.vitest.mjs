@@ -49,6 +49,7 @@ const stripped = (address) => ({
 const dnssec = (site) =>
 	createForwardStatus({
 		forward: site.forward,
+		servers: { down: () => false, away: () => false, brief: () => false },
 		watch: { status: () => [] },
 		back: { has: () => false, since: () => null },
 		anchors: site.anchors
@@ -262,6 +263,29 @@ describe("what is checked behind a forwarder", () => {
 		const site = await createOwned({ zones: [], tree: behind(signedTree(), FWD, SECOND), servers: { change }, forwarders });
 		expect(came(await site.question("www.example.com."))[0]).toBe("bogus");
 		expect(site.all(0).filter((each) => each.endsWith(" com. DS"))).toEqual([`${FWD} com. DS`, `${SECOND} com. DS`]);
+	});
+
+	it("F5b: when it is the zone above that fails, no second one is asked for the DS", async () => {
+		const tree = signedTree();
+		const after = (records) => spoilt(records, type.DNSKEY, "com.");
+		const broken = { ...tree, "com.": { ...tree["com."], sign: { ...SIGN, after } } };
+		const site = await createOwned({ zones: [], tree: behind(broken, FWD, SECOND), forwarders: [{ address: FWD }, { address: SECOND }] });
+		expect(came(await site.question("www.example.com."))[0]).toBe("bogus");
+		const asked = (what) => site.all(0).filter((each) => each.endsWith(` ${what}`));
+		// The keys that don't hold are asked of the second one too, what lies below them isn't.
+		expect(asked("com. DNSKEY")).toEqual([`${FWD} com. DNSKEY`, `${SECOND} com. DNSKEY`]);
+		expect(asked("example.com. DS")).toEqual([`${FWD} example.com. DS`]);
+	});
+
+	it("F5b: a zone's own forwarder whose keys don't hold isn't asked once more", async () => {
+		const zones = [{ name: ZONE, kind: "forward", to: [STUB], above: "public" }];
+		const tree = signedTree({ parent: "ds" });
+		const after = (records) => spoilt(records, type.DNSKEY, ZONE);
+		const broken = { ...tree, [ZONE]: { ...tree[ZONE], sign: { ...tree[ZONE].sign, after } } };
+		const site = await createOwned({ zones, tree: broken });
+		expect(came(await site.question(WWW))[0]).toBe("bogus");
+		// Once more would be over TCP, as it is the only one.
+		expect(site.exchange.calls.filter((call) => call.to.address === STUB && call.transport === "tcp")).toEqual([]);
 	});
 
 	it("K1f: the root's keys come from the forwarders, over UDP where TCP brings nothing", async () => {
