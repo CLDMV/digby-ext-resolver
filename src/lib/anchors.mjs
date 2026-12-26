@@ -128,6 +128,8 @@ export function createAnchors({
 	let offers = Promise.resolve();
 	/** The life in which a key is being tried: no round begins meanwhile. */
 	let offering = null;
+	/** Did a round want to run meanwhile? */
+	let skipped = false;
 	let cancel = null;
 	/** When the planned round runs, when the keys are due and when the SOA is, on time.now(). */
 	let dueAt = 0;
@@ -181,6 +183,9 @@ export function createAnchors({
 
 	/** The key set in hand when it is usable now, or null. */
 	const inDate = () => usable(kept());
+
+	/** Is it lost now? `status()` says the same: a set that is in date again, after the clock was put right, ends it. */
+	const isLost = () => last.state === "lost" && inDate() === null;
 
 	/** What `late` may have: the set in date, or else one that was in date at some moment of the time's span. */
 	function spare() {
@@ -340,7 +345,7 @@ export function createAnchors({
 				strangers.add(server.address);
 				return !round.forwarded && !named && strangers.size >= 2 ? { lost: reason } : null;
 			}
-			if (made === null || made.found === null || made.found.signatures.length === 0) otherwise = true;
+			otherwise = true;
 			if (made === null) return null;
 			const { set, found } = made;
 			named ||= found !== null;
@@ -368,7 +373,6 @@ export function createAnchors({
 				reason = why;
 				return null;
 			}
-			otherwise = true;
 			return { good: found };
 		}
 
@@ -407,7 +411,8 @@ export function createAnchors({
 
 	/**
 	 * One round for an offered key: `. DNSKEY` and `. SOA` under the offered records. Nothing of it is kept.
-	 * @returns {Promise<{ made: { set: object, found: object, soa: object[] } } | { reason: string }>}
+	 * @returns {Promise<{ made: { set: object, found: object, soa: object[], signed: Set<string> } } | { reason: string }>} `signed`:
+	 *   the digests of the offered keys whose own signature of the set is in date
 	 */
 	async function fetchOffered(round) {
 		const { DNSKEY } = wire().constants.type();
@@ -432,8 +437,9 @@ export function createAnchors({
 			const now = time.wall();
 			const at = Math.max(now, ...fitting(found.signatures, soa).map((signature) => near(signature.inception, now)));
 			const inDateThen = (signatures) => dateCheck(signatures, { from: at, to: at }).good.length > 0;
-			if (!inDateThen(found.signatures) || !inDateThen(soa)) return note("clock");
-			return { made: { set, found, soa } };
+			const signed = new Set(found.signatures.filter((signature) => inDateThen([signature])).map(({ by }) => by));
+			if (signed.size === 0 || !inDateThen(soa)) return note("clock");
+			return { made: { set, found, soa, signed } };
 		}
 
 		let out = await each(round, DNSKEY, { transport: "tcp" }, judge);
@@ -447,7 +453,7 @@ export function createAnchors({
 	 */
 	async function attempt(mine, records, by) {
 		const refused = (reason) => ({ taken: null, reason });
-		if (last.state !== "lost") return refused("known");
+		if (!isLost()) return refused("known");
 		await Promise.all([proved(), follow.load()]);
 		let out;
 		let forwarded;
@@ -471,12 +477,12 @@ export function createAnchors({
 		// A stop: nothing is stored.
 		alive(mine);
 		if (out.made === undefined) return refused(out.reason);
-		const { set, found, soa } = out.made;
+		const { set, found, soa, signed } = out.made;
 		let taken = null;
 		let reason = "full";
 		for (const entry of found.keys) {
 			const { tag, digest } = keys.fingerprint(entry.record);
-			if (!found.signed.includes(digest)) continue;
+			if (!signed.has(digest)) continue;
 			const no = follow.take(entry.record, by, set.records);
 			if (no === null) taken ??= Object.freeze({ tag, digest });
 			else reason = no;
@@ -588,7 +594,11 @@ export function createAnchors({
 
 	async function round() {
 		const mine = life;
-		if (!started || running === mine || offering === mine) return;
+		if (!started || running === mine) return;
+		if (offering === mine) {
+			skipped = true;
+			return;
+		}
 		running = mine;
 		const whole = inDate() === null || time.now() >= keysAt;
 		let out;
@@ -611,7 +621,7 @@ export function createAnchors({
 		if (other !== null) lateWaiting.give(handed(other));
 		// The SOA isn't asked for without a set.
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
-		if (whole && last.state === "lost") lost?.();
+		if (whole && isLost()) lost?.();
 	}
 
 	/** With the next round far off it runs now, once for everybody who asks. From there the pauses for "without a set" apply. */
@@ -692,6 +702,7 @@ export function createAnchors({
 				await ongoing?.catch(() => {});
 				if (gone()) throw rejection("unready", STOPPED);
 				offering = mine;
+				skipped = false;
 				let done = null;
 				try {
 					done = await attempt(mine, records, by);
@@ -702,7 +713,7 @@ export function createAnchors({
 							cancel?.();
 							cancel = null;
 							round();
-						} else if (cancel === null) schedule(dueAt);
+						} else if (skipped) schedule(dueAt);
 					}
 				}
 				return done;

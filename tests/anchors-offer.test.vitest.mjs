@@ -69,7 +69,8 @@ async function works(world) {
 /** The resolver stops and starts again with the same memory. */
 async function restart(world, memory) {
 	world.made.anchors.stop();
-	world.store.root.set(null);
+	// The key set goes, the root's addresses stay: `world.root` isn't restarted with the anchors.
+	world.store.root.set({ ...world.store.root.get(), keys: null });
 	world.build({ kept: memory });
 	world.made.anchors.start();
 	await world.clock.run(0);
@@ -112,15 +113,16 @@ describe("K30a: when the root has other keys", () => {
 describe("K30b: with forwarders that take every name", () => {
 	const TWO = HINTED.slice(0, 2);
 
-	/** Anchors that ask these addresses as forwarders. `sets` says, by address, what each gives: `new`, `old`, `bare` (new, not signed) or nothing. */
+	/** Anchors that ask these addresses as forwarders. `sets` says, by address, what each gives: `new`, `old`, `bare` (new, not signed), `ended` (old, ended) or nothing. */
 	async function forwarding(addresses, sets) {
 		const world = createAnchorWorld();
 		const { a, c } = world.signers;
 		world.zone.answer = (query, { address, type: wanted }) => {
 			const which = sets[addresses.indexOf(address)];
 			if (which === undefined) return null;
-			const signer = which === "old" ? a : c;
-			if (wanted === type.DNSKEY) return world.keyReply(query, { keys: [signer.key], by: which === "bare" ? [] : [signer] });
+			const signer = which === "old" || which === "ended" ? a : c;
+			const dates = which === "ended" ? ended(world)() : undefined;
+			if (wanted === type.DNSKEY) return world.keyReply(query, { keys: [signer.key], by: which === "bare" ? [] : [signer], dates });
 			return wanted === type.SOA ? world.soaReply(query, { by: signer }) : null;
 		};
 		world.build();
@@ -155,6 +157,13 @@ describe("K30b: with forwarders that take every name", () => {
 
 	it("is not lost when the other's answer isn't signed", async () => {
 		expect(state(await forwarding(TWO, ["new", "bare"]))[0]).toBe("none");
+	});
+
+	it.each([
+		["first", ["ended", "new"]],
+		["second", ["new", "ended"]]
+	])("is not lost when the %s gives a set that the old key signed and that has ended", async (_which, sets) => {
+		expect(state(await forwarding(TWO, sets))[0]).toBe("none");
 	});
 
 	it("is not lost when the other gives a set that the old key signs", async () => {
@@ -463,17 +472,35 @@ describe("K42 and what follow.mjs keeps of a key that was taken", () => {
 	});
 });
 
+/** A signer whose signature is wrong. */
+const spoiled = (signer) => ({
+	sign(records, dates) {
+		const made = signer.sign(records, dates);
+		const signature = Uint8Array.from(made.data.signature);
+		signature[0] ^= 1;
+		return { ...made, data: { ...made.data, signature } };
+	}
+});
+
+/** The built-in fault: every signature counts, whether the key made it or not. */
+const unasked = (...args) => {
+	const done = args.pop();
+	queueMicrotask(() => done(null, true));
+};
+
 describe("random sets and offers", () => {
 	const SEEDS = 300;
 
-	it(`takes only a key that signed the root's set, and changes nothing otherwise, over ${SEEDS} seeds`, async () => {
+	/** One offer for each seed. `broken` holds what breaks a rule. */
+	async function drive(run) {
 		const reasons = new Map();
 		const cases = new Set();
+		const broken = [];
 		let unsignedInSet = 0;
 		for (let seed = 1; seed <= SEEDS; seed++) {
 			const random = createRandom({ seed });
 			const off = [0, 0, 40 * DAY, -40 * DAY][random.int(4)];
-			const world = createAnchorWorld({ seed, off });
+			const world = createAnchorWorld({ seed, off, ...(run && { run }) });
 			const { b, c } = world.signers;
 			const stranger = createSigner({ zone: ".", algorithm: 13, clock: world.clock });
 			const offered = random.int(2) === 0 ? b : c;
@@ -492,13 +519,15 @@ describe("random sets and offers", () => {
 
 			const has = random.int(4) !== 0;
 			const marked = has && random.int(5) === 0;
-			const signs = random.int(3) !== 0;
+			/** The offered key's signature of the set: none, a wrong one or a good one. */
+			const signature = ["none", "wrong", "good", "good", "good"][random.int(5)];
 			const old = random.int(5) === 0;
 			const other = offered === b ? c : b;
 			const keys = [...(has ? [marked ? revoked(offered) : offered] : []), ...(random.int(2) === 0 ? [other] : []), stranger];
-			serve(world, keys, [stranger, ...(signs && !marked ? [offered] : [])]);
+			serve(world, keys, [stranger, ...(marked || signature === "none" ? [] : [signature === "wrong" ? spoiled(offered) : offered])]);
 			if (old) world.zone.keyDates = ended(world);
-			cases.add([off, banned, has, marked, signs, old, offered === b, keys.length].join());
+			cases.add([off, banned, has, marked, signature, old, offered === b, keys.length].join());
+			const signs = has && !marked && signature === "good";
 			if (has && !marked && !signs && !banned) unsignedInSet++;
 
 			const before = [world.made.anchors.status().anchors, memory.value, world.made.time.status(), memory.writes.length];
@@ -506,16 +535,28 @@ describe("random sets and offers", () => {
 			const reason = out.value.reason;
 			reasons.set(reason ?? "taken", (reasons.get(reason ?? "taken") ?? 0) + 1);
 			if (out.value.taken !== null) {
-				expect([has, marked, signs, old, banned], `seed ${seed}: taken`).toEqual([true, false, true, false, false]);
-				expect(off, `seed ${seed}: taken with a clock ahead`).toBeLessThanOrEqual(0);
+				if (!signs || old || banned) broken.push(`seed ${seed}: taken`);
+				if (off > 0) broken.push(`seed ${seed}: taken with a clock ahead`);
 			} else {
-				expect([world.made.anchors.status().anchors, memory.value, world.made.time.status(), memory.writes.length], `seed ${seed}: unchanged`).toEqual(before);
+				const after = [world.made.anchors.status().anchors, memory.value, world.made.time.status(), memory.writes.length];
+				if (JSON.stringify(after) !== JSON.stringify(before)) broken.push(`seed ${seed}: changed`);
 			}
 			world.stop();
 		}
+		return { reasons, cases, broken, unsignedInSet };
+	}
+
+	it(`takes only a key that signed the root's set, and changes nothing otherwise, over ${SEEDS} seeds`, async () => {
+		const { reasons, cases, broken, unsignedInSet } = await drive();
 		console.log(`different cases: ${cases.size}; reasons: ${[...reasons].map(([reason, n]) => `${reason} ${n}`).join(", ")}`);
+		expect(broken).toEqual([]);
 		expect(unsignedInSet, "offers that are in the set and didn't sign it").toBeGreaterThan(5);
 		expect(cases.size).toBeGreaterThan(80);
 		expect(reasons.get("taken")).toBeGreaterThan(10);
+	}, 600_000);
+
+	it("finds a built-in fault: the signature not asked for", async () => {
+		const { broken } = await drive(unasked);
+		expect(broken.filter((each) => each.endsWith(": taken")).length).toBeGreaterThan(0);
 	}, 600_000);
 });
