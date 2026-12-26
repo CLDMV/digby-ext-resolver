@@ -135,8 +135,13 @@ describe("what connects the parts", () => {
 		const world = await forwarding([FWD, SECOND], { exchange: asksBack(FWD) }).start(forwardTo(FWD, SECOND));
 		await world.clock.run(10_000);
 		const mark = world.mark();
+		const toIt = (since) => world.sent(since).filter((each) => each.startsWith(`${FWD} `));
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
-		expect(world.sent(mark).filter((each) => each.startsWith(`${FWD} `))).toEqual([]);
+		// As any server that is down, it gets a copy of a question once a minute. Nothing else is asked of it.
+		expect(toIt(mark)).toEqual([`${FWD} www.example.com. A`]);
+		const next = world.mark();
+		await world.question("nb.example.com.");
+		expect(toIt(next)).toEqual([]);
 		expect(world.resolver.status().forward.servers.map((each) => [each.address, each.back])).toEqual([
 			[FWD, true],
 			[SECOND, false]

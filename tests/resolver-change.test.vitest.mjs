@@ -226,7 +226,7 @@ describe("flush and stop", () => {
 		world.resolver.stop();
 		const mark = world.mark();
 		await world.clock.run(86_400_000);
-		expect([came(test.done), world.sent(mark), world.clock.pending()]).toEqual([["unready"], [], 0]);
+		expect([test.done?.error?.code, world.sent(mark), world.clock.pending()]).toEqual(["unready", [], 0]);
 	});
 });
 
