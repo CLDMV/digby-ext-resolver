@@ -22,7 +22,6 @@ import { describe, expect, it } from "vitest";
 import { createAnchorWorld, createMemory, DAY, HOUR, REAL } from "./helpers/anchors.mjs";
 import { HINTED, watch } from "./helpers/root.mjs";
 import { createSigner, keyTag, type } from "./helpers/sign.mjs";
-import { createFollow } from "../src/lib/follow.mjs";
 import { rootServer } from "../src/lib/hints.mjs";
 
 /** The key with the REVOKE bit. */
@@ -405,6 +404,8 @@ describe("limits", () => {
 		const { world, visit, a } = setup();
 		world.zone.answer = silent;
 		await visit(0);
+		// Imported here, so that on a tree without the file the other rows still say what they miss.
+		const { createFollow } = await import("../src/lib/follow.mjs");
 		const follow = createFollow({ keys: world.made.keys, verify: world.made.verify, time: world.made.time, ds: [a.ds(2)] });
 		const many = Array.from({ length: 40 }, (_, i) => createSigner({ zone: ".", algorithm: 13, clock: world.clock, id: `n${i}` }));
 		const records = [a.key, ...many.map((each) => each.key)];
