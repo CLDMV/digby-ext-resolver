@@ -32,6 +32,20 @@ Within a side, each entry records where it was learnt: from the public DNS, or f
 
 The entries that haven't been used for the longest go first. The servers, DS and keys of the root and of top-level names such as `com.` go last, as long as they take no more than half of that side.
 
+## Proofs that a name doesn't exist
+
+A signed zone that uses NSEC records says which names lie between two names that it holds, and that says more than the question asked for. The resolver keeps those records after they have passed the check, and answers a later question for a name in the same gap without asking anybody: that the name doesn't exist, or that it has no records of that type. The code is `src/lib/proof.mjs`; like the rest of the memory, nothing in the running service uses it yet.
+
+What is kept: the NSEC records, the zone's SOA and their signatures, at most 64 records for each zone. A record that was learnt last is never the one that goes; of the others, those that end first go. When two records say different things, the one whose signature began later stays.
+
+What is never kept: anything from NSEC3 zones; records that a wildcard made, or that a server made up for one question; anything learnt or asked by way of the route of one of your own servers; and anything from a question that asked for no check, or from an isolated lookup. A proof is never used for a name that is yours or hidden, because the resolver looks at that first. It is used only for the whole name that is asked, once at each zone on the way down.
+
+How long: the shortest of the record's own time, the SOA's time, the time the SOA gives for a name that doesn't exist, the end of the signature, and 3 hours. Asking doesn't make it longer.
+
+The proofs have a size of their own, an eighth of the whole memory, so that they can't push out the servers and keys. The two sides are separate here too.
+
+When they go: a zone's proofs go when its keys are thrown away. They have to go as well when the whole memory is emptied or part of it is cleared: whatever does that has to call `flush()` or `clear()` on the proofs too, and `resize()` when the size changes. Nothing calls those yet.
+
 ## Restart
 
 The memory lives only in the running process. A restart empties it, and nothing of it is written to disk.
