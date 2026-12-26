@@ -57,10 +57,9 @@ const batches = (...list) => {
 	more.called = () => called;
 	return more;
 };
-/** The cut's note, after two names. */
-async function twice(world, list, extra) {
-	await cut(world, world.call(), list, { ...extra, more: extra?.again?.() });
-	await cut(world, world.call(), list, { ...extra, name: "other.example.com.", more: extra?.again?.() });
+/** The cut's note, after two names. `brings` makes the `more` of each of the two questions; the rest goes to both as it is. */
+async function twice(world, list, { brings, ...extra } = {}) {
+	for (const name of [NAME, "other.example.com."]) await cut(world, world.call(), list, { ...extra, name, more: brings?.() });
 	return entriesOf(world, "failed").map((entry) => `${entry.origin} ${entry.value.pause}`);
 }
 
@@ -170,14 +169,15 @@ describe("more", () => {
 		const world = createWorld();
 		serve(world, S, silent);
 		serve(world, T, rcodeReply(rcodes.SERVFAIL));
-		expect(await twice(world, [S], { again: () => batches([T]) })).toEqual([]);
+		expect(await twice(world, [S], { brings: () => batches([T]) })).toEqual([]);
+		expect(new Set(asked(world))).toEqual(new Set([S.address, T.address]));
 	});
 
 	it("rests the cut after two names when the servers it brought are silent too", async () => {
 		const world = createWorld();
 		serve(world, S, silent);
 		serve(world, T, silent);
-		expect(await twice(world, [S], { again: () => batches([T]) })).toEqual(["public 5000"]);
+		expect(await twice(world, [S], { brings: () => batches([T]) })).toEqual(["public 5000"]);
 	});
 });
 
