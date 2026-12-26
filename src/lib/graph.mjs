@@ -250,6 +250,19 @@ export function createGraph({
 	}
 
 	/**
+	 * Is there a forwarder this client may be sent to for a name without a route? Where there is none, such a name is refused, whatever
+	 * the forwarders' state. Nothing is counted: the call itself is still to come.
+	 */
+	function open({ name }, { address, lan, asker }) {
+		try {
+			where.world({ name, address, lan, isolated: true, asker });
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
 	 * The first question of a call while the forwarders are lost: does one of them say something after all? Each is asked once, with the
 	 * shortest wait: those that aren't down, and those in the home even when they are.
 	 * @throws what `where` says of the name (it may not be asked, or the question is a loop), `timeout` when the caller's signal fires
@@ -354,6 +367,7 @@ export function createGraph({
 		arrived: (bytes, from) => back.arrived(bytes, from),
 
 		lost,
+		open,
 
 		/** Has the root been found? Only of a set that walks from it. */
 		rooted: () => root.status().ready === true,
