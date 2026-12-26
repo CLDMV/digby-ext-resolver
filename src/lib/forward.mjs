@@ -71,7 +71,11 @@ export function createForward({ ranges, own }) {
 		},
 
 		/** `{ mode: "recursive" }`, `{ mode: "forward", servers }` or `{ mode: "unusable" }`, which it is before the first `set`. */
-		current: () => held
+		current: () => held,
+
+		/** Is this server on the list as it is now? */
+		has: ({ address, port }) =>
+			held.servers?.some((each) => each.port === port && addressKey(each.address) === addressKey(address)) === true
 	});
 }
 
