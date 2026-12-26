@@ -17,6 +17,20 @@ The first of the list is asked. The next is asked when one stays silent, can't b
 
 A forwarder at a private address isn't asked for a client outside, unless it is marked for that. With no other forwarder such a client gets nothing for names that have to be forwarded. A marked one may tell people outside every name it knows, the devices at home included. Digby still keeps its own hidden names back.
 
+A zone set to check with the public parent (`above: "public"`) needs that parent's answer to be asked for. With only private forwarders nobody may be asked for a client outside, so the zone's names fail for one. A public forwarder helps, or `outside: true` on a private one.
+
+## Checking
+
+With checking on, Digby checks what a forwarder says as it checks what it would have fetched itself, and takes the root's keys from the global forwarders. A forwarder that leaves the signatures out can't be used with checking on: no name would pass. Status says so.
+
+What a zone's forwarder says about names outside its zone isn't checked. A client inside gets it as the forwarder gave it, without the mark that says it was checked. A client outside gets those names looked up the ordinary way.
+
+Of what a global forwarder says only what has been proven is remembered, not the addresses of name servers.
+
+## Testing one before it is saved
+
+The test sends each server two made-up names to see that it doesn't ask Digby back, then asks for the root's keys over UDP and TCP. A list can be saved when every server was tested in the last ten minutes, was reached and, with checking on, gave the signatures.
+
 ## Down and away
 
 Digby checks a global forwarder by asking it a made-up name below `com.`, which it has to look up each time.
@@ -26,6 +40,8 @@ Digby checks a global forwarder by asking it a made-up name below `com.`, which 
 
 A check is sent when a question stays silent, when three names in a row are refused, and now and then while the forwarder is in use. A forwarder that never answers such a check isn't called down or away for that, and neither is one whose checks have failed for a whole day while it answered other questions. One that is taken off the list isn't checked any more. A forwarder that asks Digby back counts as down.
 
+A router that says it can't answer while names it knows itself are asked in between may not show as away. It keeps being asked first, and the next one answers each question it refuses.
+
 ## Not there yet
 
-Encrypted forwarders, checking signatures behind a forwarder, testing a forwarder before it is saved, its status, and going on without forwarders when all are down.
+Encrypted forwarders, and going on without forwarders when all are down.

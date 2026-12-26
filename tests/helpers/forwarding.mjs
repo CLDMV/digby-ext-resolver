@@ -40,6 +40,7 @@ const record = (name, type, value) => ({
  * knows itself. `dead` names it is silent about, `broken` names it says SERVFAIL to, `refused` names it says REFUSED to, `garbled`
  * names whose reply can't be read. `checks` "ignore" or "refused". `asks`: what it doesn't know itself it asks Digby (`on.back`),
  * with an id of its own. `relays`: an address it sends Digby the very packet from. `local`: it answers names below `invalid.` itself.
+ * `nodata` names it says have nothing, with a SOA.
  * `records`: name to lines [type, value, owner], the owner the name unless said; every other name has the address 203.0.113.80.
  * The root's SOA it always has, as one that keeps answers does.
  */
@@ -51,13 +52,19 @@ export function forwarder(on, address, { port = 53, records = {} } = {}) {
 		asks: false,
 		relays: null,
 		local: false,
+		nodata: new Set(),
 		home: new Set(),
 		dead: new Set(),
 		broken: new Set(),
 		refused: new Set(),
 		garbled: new Set()
 	};
+	const soa = (name) => {
+		const data = { mname: "ns.example.net.", rname: "hostmaster.example.net.", serial: 1, refresh: 3600, retry: 600, expire: 86400, minimum: 300 };
+		return { name, type: types.SOA, class: 1, ttl: 300, data };
+	};
 	const answer = (query, name, type) => {
+		if (state.nodata.has(name)) return respond(query, { aa: false, authorities: [soa(name)] });
 		if (CHECK.test(name) || TEST.test(name)) return respond(query, { rcode: 3 });
 		const lines = records[name] ?? [["A", "203.0.113.80"]];
 		const answers = lines

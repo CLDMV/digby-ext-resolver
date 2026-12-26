@@ -283,6 +283,16 @@ describe("what is checked behind a forwarder", () => {
 });
 
 describe("what is kept", () => {
+	it("keeps neither that a forwarder says a name server has no address", async () => {
+		const zones = [{ name: "home.example.", kind: "hosted", records: ["sub NS ns1.example.net."] }];
+		const site = createSite({ zones, forwarders: { mode: "forward", to: [{ address: FWD }] } });
+		forwarder(site, FWD).nodata.add("ns1.example.net.");
+		await site.question("x.sub.home.example.");
+		const from = site.exchange.calls.length;
+		await site.question("y.sub.home.example.");
+		expect(reached(site, from).includes(`${FWD} ns1.example.net.`)).toBe(true);
+	});
+
 	it("keeps no address that a forwarder gave for a name server", async () => {
 		const zones = [{ name: "home.example.", kind: "hosted", records: ["sub NS ns1.example.net."] }];
 		const site = createSite({ zones, forwarders: { mode: "forward", to: [{ address: FWD }] } });
