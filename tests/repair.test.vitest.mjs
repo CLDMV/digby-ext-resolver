@@ -21,8 +21,11 @@
 import { describe, expect, it } from "vitest";
 import { entry, HOUR, repairing } from "./helpers/repairing.mjs";
 import { CORP, excepting, off } from "./helpers/excepting.mjs";
+import { createExceptions } from "../src/lib/exceptions.mjs";
+import { limits } from "../src/lib/limits.mjs";
 import { createRepair } from "../src/lib/repair.mjs";
 import { settle } from "./helpers/asking.mjs";
+import { watched } from "./helpers/resolving.mjs";
 import { REAL } from "./helpers/trusting.mjs";
 
 /** The questions about the domain's own name. */
@@ -135,6 +138,40 @@ describe("D4: the check is on again when the domain is repaired", () => {
 		expect(site.removed).toEqual([]);
 	});
 
+	it("goes by what the servers say now, not by what was learnt before", async () => {
+		const site = await due();
+		await site.owner({ broken: false });
+		expect(await site.good()).toBe(true);
+		site.parent({ foreign: true });
+		expect(await site.good()).toBe(false);
+	});
+
+	it("is one round with one set of parts: checking switched off meanwhile lets nothing pass", async () => {
+		const site = await due();
+		await site.owner({ broken: "www.lost.com." });
+		site.world.hold = true;
+		const round = watched(site.world.resolver.repaired(entry()));
+		await site.world.clock.run(0);
+		expect(round.done).toBe(null);
+		await site.entries(site.rows, { validation: "off" });
+		await site.world.release();
+		await site.world.clock.run(1_000);
+		expect(round.done?.error?.code).toBe("bogus");
+	});
+
+	it("fails the round when the entries change meanwhile", async () => {
+		const site = await due();
+		await site.owner({ broken: false });
+		site.world.hold = true;
+		const round = watched(site.world.resolver.repaired(entry()));
+		await site.world.clock.run(0);
+		expect(round.done).toBe(null);
+		await site.entries([entry({ rowVersion: 2, until: REAL + 5 * 86_400 })]);
+		await site.world.release();
+		await site.world.clock.run(1_000);
+		expect(round.done?.error?.code).toBe("unready");
+	});
+
 	it("looks at nothing while checking is off", async () => {
 		const site = await due({ how: { validation: "off" } });
 		expect(await site.turn()).toEqual([]);
@@ -178,7 +215,9 @@ describe("D4c: no name is asked in public because of an entry", () => {
 		await world.entries([entryRow]);
 		for (const [name, more] of questions) await world.question(name, more);
 		await world.clock.run(HOUR);
-		const repair = createRepair({ resolver: world.resolver, time: { wall: () => world.resolver.now(), now: () => world.clock.now() }, remove: async () => {} });
+		const { resolver, clock } = world;
+		const time = { wall: () => resolver.now(), passed: () => resolver.passed(), now: () => clock.now() };
+		const repair = createRepair({ resolver, time, remove: async () => {} });
 		const since = world.mark();
 		await settle(world, Promise.resolve(repair.run([entryRow])));
 		return world.sent(since);
@@ -206,6 +245,40 @@ describe("D4c: no name is asked in public because of an entry", () => {
 		expect(site.removed).toHaveLength(1);
 	});
 
+	it("an alias to a name of the domain that no client's question went to is not followed", async () => {
+		const site = await due({ rows: [entry({ sample: "vpn.lost.com." })] });
+		await site.owner({ broken: false });
+		// The server answers for the target itself, so it stops there.
+		await site.world.question("vpn.lost.com.", { stop: () => true });
+		const sent = (await site.turn()).map((each) => each.toLowerCase());
+		expect(sent.some((each) => each.includes(" vpn.lost.com. "))).toBe(true);
+		expect(sent.filter((each) => each.includes("lan.lost.com."))).toEqual([]);
+		await site.hour();
+		await site.turn();
+		expect(site.removed).toHaveLength(1);
+	});
+
+	it("an alias to a name that a client's question went to is followed, and has to be good", async () => {
+		const site = await due({ rows: [entry({ sample: "inner.lost.com." })] });
+		await site.owner({ broken: "host.lost.com." });
+		await site.used("inner.lost.com.");
+		for (let i = 0; i < 3; i++) {
+			expect((await site.turn()).some((each) => each.toLowerCase().includes(" inner.lost.com. "))).toBe(true);
+			await site.hour();
+		}
+		expect(site.removed).toEqual([]);
+	});
+
+	it("remembers the names that were asked last, and not without end", () => {
+		const entries = createExceptions({ rows: [entry()], time: { wall: () => REAL } });
+		entries.asked("www.lost.com.", false);
+		for (let i = 1; i < limits.trust.names; i++) entries.asked(`n${i}.lost.com.`, false);
+		expect(entries.direct("lost.com.", "www.lost.com.")).toBe(true);
+		entries.asked("WWW.lost.com.", false);
+		entries.asked("more.lost.com.", false);
+		expect(["www.lost.com.", "n1.lost.com.", "n2.lost.com."].map((name) => entries.direct("lost.com.", name))).toEqual([true, false, true]);
+	});
+
 	it("an entry that was used without a route is looked at", async () => {
 		expect((await after(row("broken.com.", null), ["www.broken.com."])).length).toBeGreaterThan(0);
 	});
@@ -221,9 +294,16 @@ describe("D4d: an entry whose time is over", () => {
 				throw new Error("delete stand-in");
 			}
 		});
+		await site.world.clock.run(600_000);
+		// Over by Digby's time, and not yet by what the root's signatures prove.
 		await site.turn();
 		expect(tries).toBe(0);
-		await site.world.clock.run(600_000);
+		const left = REAL + 600 - site.world.resolver.passed();
+		expect(left).toBeGreaterThan(1);
+		await site.world.clock.run((left - 1) * 1000);
+		await site.turn();
+		expect(tries).toBe(0);
+		await site.world.clock.run(1_000);
 		await site.turn();
 		await site.turn();
 		expect(tries).toBe(1);
@@ -234,5 +314,16 @@ describe("D4d: an entry whose time is over", () => {
 		await site.turn();
 		expect(tries).toBe(2);
 		expect((await site.world.question("www.lost.com.")).error?.code).toBe("bogus");
+	});
+
+	it("is still there when the machine's clock was ahead for a while", async () => {
+		const site = await repairing();
+		const week = 7 * 86_400;
+		site.world.clock.shift(week);
+		expect((await site.world.question("www.lost.com.")).error).toBeDefined();
+		await site.turn();
+		expect(site.removed).toEqual([]);
+		site.world.clock.shift(-week);
+		expect((await site.world.question("www.lost.com.")).value?.unchecked).toEqual(["lost.com."]);
 	});
 });

@@ -147,7 +147,7 @@ const textOf = ({ name, kind, until, records }) =>
 
 /**
  * @param {{ rows: object[], time: { wall: () => number } }} options `rows` the stored records, `time` Digby's
- * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `asked(name, routed)`, `direct(name, sample)`, `renew`, `samples`, `ends`,
+ * @returns {Readonly<object>} `closest(name, { strict })`, `left(name)`, `asked(name, routed)`, `direct(at, name)`, `ends`,
  *   `damaged`, `listed`, `each` (the text of each entry in force, by name), `text`
  */
 export function createExceptions({ rows, time }) {
@@ -182,9 +182,7 @@ export function createExceptions({ rows, time }) {
 	const deepest = [...live].sort((a, b) => wire().domain.count(b.name) - wire().domain.count(a.name));
 	Object.freeze(damaged);
 	const each = new Map(live.map((entry) => [entry.name, textOf(entry)]).sort(([a], [b]) => (a < b ? -1 : 1)));
-	/** The name that had failed, by the entry's name. It alone may change while the entries count as the same: see `renew`. */
-	const samples = new Map(live.map((entry) => [entry.name, entry.sample]));
-	/** By which ways the names of each entry whose check is off were asked, by the entry's name: see `asked`. */
+	/** For each entry whose check is off, by its name: `names` that were asked without a route, and was one asked over a route. */
 	const ways = new Map();
 
 	const reasons = new Map();
@@ -218,34 +216,34 @@ export function createExceptions({ rows, time }) {
 			return entry === undefined ? 0 : Math.max(0, Math.floor(entry.until - time.wall()));
 		},
 		/**
-		 * A client asked for this name, over a route or without one. The resolver doesn't know the routes, so this is all it knows about
-		 * which names it may ask without one.
+		 * A client's question went to this name, over a route or without one. The resolver doesn't know the routes, so this is all it
+		 * knows about which names it may ask without one.
 		 */
 		asked(name, routed) {
 			const entry = closest(name);
 			if (entry?.kind !== "unchecked") return;
-			const way = ways.get(entry.name) ?? { plain: false, sample: null, routed: false };
+			const way = ways.get(entry.name) ?? { names: new Set(), routed: false };
 			ways.set(entry.name, way);
-			if (routed) way.routed = true;
-			else {
-				way.plain = true;
-				const sample = samples.get(entry.name);
-				if (sample !== null && wire().domain.equal(name, sample)) way.sample = sample;
+			if (routed) {
+				way.routed = true;
+				return;
 			}
+			const { names } = way;
+			const asked = fold(name);
+			// The newest is the last one. The one that was asked longest ago makes room.
+			names.delete(asked);
+			names.add(asked);
+			if (names.size > limits.trust.names) names.delete(names.values().next().value);
 		},
 		/**
-		 * May the names of the entry at `name` be asked without a route? Only when clients asked below it without one and never over one,
-		 * and `sample`, where it has one, was among them.
+		 * May the repair check ask for `name` (folded; null: for none but the entry's own) on account of the entry at `at`? Only what
+		 * clients asked below that entry without a route, never when one was asked over a route, and the entry's own name with them.
 		 */
-		direct(name, sample) {
-			const way = ways.get(name);
-			return way !== undefined && way.plain && !way.routed && (sample === null || sample === way.sample);
+		direct(at, name) {
+			const way = ways.get(at);
+			if (way === undefined || way.routed) return false;
+			return name === null || name === at || way.names.has(name);
 		},
-		/** Takes over the samples of entries that are otherwise the same. */
-		renew(next) {
-			for (const [name, sample] of next) if (samples.has(name)) samples.set(name, sample);
-		},
-		samples,
 		/** The entries as `status` shows them, those that can't be read too. */
 		listed,
 		/** The text of each entry in force, by its name. */

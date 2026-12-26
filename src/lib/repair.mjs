@@ -23,20 +23,39 @@ import { wire } from "./codec.mjs";
 import { readEntry } from "./exceptions.mjs";
 import { limits } from "./limits.mjs";
 
-/** How a round asks: strictly and anew, from inside, without a route. */
+/** How a round asks: strictly, from inside, without a route, and from nothing: what was learnt before counts for nothing. */
 const OPTIONS = Object.freeze({
 	lan: true,
 	route: null,
 	isolated: true,
+	blank: true,
 	strict: true,
-	fresh: true,
 	address: () => null,
 	dnssec: Object.freeze({ wanted: true, unchecked: false })
 });
 
 /**
- * @param {object} options `resolver` (`resolve`, `direct`); `time` `{ wall, now }`: Digby's time in seconds and monotonic
- *   milliseconds; `remove(row)` takes a stored entry away, rejecting when it has been saved again since it was read; `warn(line)`
+ * One round: is the domain of this entry repaired? All of its names have to come back with nothing that failed. An answer that isn't
+ * signed is good: the owner took the signing back. An alias is followed only to a name that a client's question went to as well, so
+ * nothing is asked here that wasn't asked before. Where it isn't followed, its own signature is what counts.
+ * @param {{ name: string, sample: string|null }} entry
+ * @param {{ resolve: Function, direct: (at: string, name: string) => boolean }} set of one set of parts, for all of the round
+ * @returns {Promise<true>} rejects when one of them can't be answered
+ */
+export async function repaired({ name, sample }, { resolve, direct }) {
+	const { type, class: classes } = wire().constants;
+	const types = type();
+	const asks = [[name, types.SOA], [name, types.A]];
+	if (sample !== null) asks.push([sample, types.A], [sample, types.AAAA]);
+	const options = { ...OPTIONS, stop: (target) => !direct(name, target) };
+	for (const [asked, wanted] of asks) await resolve({ name: asked, type: wanted, class: classes().IN }, options);
+	return true;
+}
+
+/**
+ * @param {object} options `resolver` (`repaired`, `direct`); `time` `{ wall, passed, now }`: Digby's time and a time that has
+ *   certainly passed, both in seconds, and monotonic milliseconds; `remove(row)` takes a stored entry away,
+ *   rejecting when it has been saved again since it was read; `warn(line)`
  * @returns {Readonly<object>}
  */
 export function createRepair({ resolver, time, remove, warn = () => {} }) {
@@ -52,24 +71,8 @@ export function createRepair({ resolver, time, remove, warn = () => {} }) {
 		return state;
 	}
 
-	/** Do all of its names come back with nothing that failed? An answer that isn't signed is good: the owner took the signing back. */
-	async function good({ name, sample }) {
-		const { type, class: classes } = wire().constants;
-		const types = type();
-		const asks = [[name, types.SOA], [name, types.A]];
-		if (sample !== null) asks.push([sample, types.A], [sample, types.AAAA]);
-		// A chain that leaves the domain isn't followed: the entry says nothing about the target, and its name may be a private one.
-		const options = { ...OPTIONS, stop: (target) => !wire().domain.within(target, name) };
-		try {
-			for (const [asked, wanted] of asks) await resolver.resolve({ name: asked, type: wanted, class: classes().IN }, options);
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
 	async function round(row, entry, state) {
-		state.good = (await good(entry)) ? state.good + 1 : 0;
+		state.good = (await resolver.repaired(entry).catch(() => false)) ? state.good + 1 : 0;
 		state.last = time.now();
 		if (state.good < limits.trust.good) return;
 		state.good = 0;
@@ -86,12 +89,14 @@ export function createRepair({ resolver, time, remove, warn = () => {} }) {
 		const ids = new Set(rows.map((row) => row?.id));
 		for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
 		const wall = time.wall();
+		const passed = time.passed();
 		const now = time.now();
 		for (const row of rows) {
 			const { entry } = readEntry(row, wall);
 			if (entry?.kind !== "unchecked") continue;
 			const state = stateOf(row);
-			if (wall >= entry.until) {
+			// Not by Digby's time, which a machine's clock may put too far ahead for a while: a deleted entry doesn't come back.
+			if (passed >= entry.until) {
 				if (now - state.tried < limits.trust.again * 1000) continue;
 				state.tried = now;
 				// Failed: it counts for nothing all the same, and is tried again.

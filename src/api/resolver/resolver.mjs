@@ -181,13 +181,14 @@ function begin(context) {
 		apart(() =>
 			run("resolver.repair", async () => {
 				const out = await recordsApply({ recordType: "resolver-trust", op: "delete", id: row.id, ifRevision: row.rowVersion });
-				// The store deletes what was saved again too, and says so with a review: the throw takes both back with the action.
+				// The store deletes what was saved again too, and says so with a review: the throw takes both back with the action, which
+				// needs `actions.transactions` in the app, as Digby has it.
 				if (out?.review !== undefined) throw new Error("the entry was saved again meanwhile");
 			})
 		);
 	const repair = createRepair({
 		resolver,
-		time: { wall: () => resolver.now(), now: () => performance.now() },
+		time: { wall: () => resolver.now(), passed: () => resolver.passed(), now: () => performance.now() },
 		remove,
 		warn: (line) => console.warn(line)
 	});

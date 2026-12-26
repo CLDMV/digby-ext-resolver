@@ -31,6 +31,7 @@ import { createRoot } from "./hints.mjs";
 import { createWalk } from "./iterate.mjs";
 import { createProofs, split } from "./proof.mjs";
 import { createRanges } from "./ranges.mjs";
+import { repaired } from "./repair.mjs";
 import { createServers, globalAt } from "./servers.mjs";
 import { createStore } from "./store.mjs";
 import { createTrust } from "./trust.mjs";
@@ -162,8 +163,8 @@ export function createGraph({
 	const forwarders = createForwardStatus({ forward, servers, watch, back, anchors });
 
 	/**
-	 * Does the zone at `name` hold with the keys of `entries` alone (exceptions.mjs, made of that one)? It has a check of its own with an empty
-	 * memory, and the walk is isolated: nothing that was learnt counts, and nothing is kept.
+	 * Does the zone at `name` hold with the keys of `entries` alone (exceptions.mjs, made of that one)? It has a check of its own, and
+	 * the call has no memory (`blank`): nothing that was learnt counts, and nothing is kept.
 	 */
 	async function tried(entries, name, { route, address = () => null }) {
 		const own = createTrust({
@@ -171,15 +172,16 @@ export function createGraph({
 			verify,
 			keys,
 			denial,
-			store: createStore({ clock, size: sizes.store }),
+			store,
 			clock: time,
 			anchors,
 			hidden: where.hidden,
 			exceptions: entries
 		});
-		const options = { address, signal: life.signal, lan: true, isolated: true, minimise: policy.minimise, unchecked: false, checking: true };
+		const options = { address, signal: life.signal, lan: true, isolated: true, blank: true, unchecked: false, checking: true };
+		const { minimise, timeout, ipv6 } = policy;
 		try {
-			const state = await walk.run({ ...options, timeout: policy.timeout, ipv6: policy.ipv6 }, async (call) => {
+			const state = await walk.run({ ...options, minimise, timeout, ipv6 }, async (call) => {
 				const begin = where.start(name, { route, address: walk.question(call), lan: true, isolated: true });
 				const work = own.begin(call, { strict: true });
 				try {
@@ -257,6 +259,12 @@ export function createGraph({
 
 		/** The test of own keys, see `tried`. */
 		check: (entries, name, way) => counted(() => tried(entries, name, way)),
+
+		/** Is the domain of this entry repaired? All of it on this set alone, so nothing changes under it: when it is stopped, it fails. */
+		repaired(entry) {
+			const alone = (question, options) => resolve(question, { ...options, signal: life.signal });
+			return counted(() => repaired(entry, { resolve: alone, direct: exceptions.direct }));
+		},
 
 		/** How many calls run, a test of forwarders among them. */
 		running: () => running,

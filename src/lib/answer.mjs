@@ -373,14 +373,18 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		// A strict call is checked in full: what fails isn't handed out, whatever the setting says.
 		const held = options.strict === true && mode === "permissive" ? "on" : mode;
 
+		/** Which names of an entry may be asked without a route is learnt from where the clients' questions went, and how. */
+		const went = (name, how) => {
+			if (!options.isolated) exceptions?.asked(name, how.start !== null);
+		};
+
 		/** The `from` of the reply that named the next target; left out for the question's own name. */
 		let from;
 		/** The reply for one name and what `read` makes of it: `at` is the walk's result, `how` what `trust` is told about the way. */
 		async function fetch(name, again) {
 			const begin = start(name, reach, from);
 			const how = { start: begin.start, apart: begin.apart };
-			// Which names of an entry may be asked without a route is learnt from what the clients asked.
-			if (!options.isolated) exceptions?.asked(name, begin.start !== null);
+			went(name, how);
 			/** Of the reply the walk took: the last one it put to `accept`. */
 			let reading = null;
 			/** The verdict `denied` ended the walk with: it is not asked for again. */
@@ -630,12 +634,14 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 				if (!followed(type)) return done();
 				from = got.at.from;
 				const { target } = part.cname.data;
-				const went = follow(target, way);
-				if (went.stopped) {
-					parts.next = went.name;
+				const link = follow(target, way);
+				if (link.stopped) {
+					parts.next = link.name;
 					return done();
 				}
 				name = target;
+				// Where the same reply answers for it too, nothing is fetched for it.
+				went(name, got.how);
 				place++;
 				continue;
 			}

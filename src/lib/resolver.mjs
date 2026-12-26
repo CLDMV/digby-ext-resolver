@@ -172,10 +172,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		const rules = entries === null || wanted.policy?.validation === "off" ? null : entries.text;
 		if (rules !== null) announce(entries.each, calls);
 		const made = missing() === null ? madeOf(wanted, rules) : null;
-		if (made !== null && !anew && current?.made === made) {
-			current.entries?.renew(entries.samples);
-			return;
-		}
+		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
 		current = null;
 		if (made === null) return;
@@ -308,6 +305,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		/** May the repair check ask the names of the entry at `name` without a route? See exceptions.mjs. */
 		direct: (name, sample) => current?.entries?.direct(name, sample) === true,
 
+		/** One round of the repair check, see repair.mjs: true, or it rejects. */
+		repaired: (entry) => on((graph) => graph.repaired(entry)),
+
 		/** `fn({ names })` at each change of the entries in force. @returns {() => void} ends it */
 		follow(fn) {
 			followers.add(fn);
@@ -316,6 +316,9 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 		/** Digby's time, seconds. */
 		now: () => time.wall(),
+
+		/** A time that has certainly passed, seconds: a day behind Digby's at most while the root answers. */
+		passed: () => time.passed(),
 
 		/** A new set: the memory is empty, the time and what is stored stay. A call that runs stores into the old one. */
 		flush() {

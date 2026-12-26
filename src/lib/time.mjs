@@ -287,6 +287,9 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		 */
 		moved: (from, to) => Math.max(floor, to.free) - Math.max(floor, from.free + (to.at - from.at)),
 
+		/** What the root's signatures prove, whole seconds: see above. No clock that is ahead moves it. */
+		passed,
+
 		/** Whole seconds: see above. */
 		wall,
 

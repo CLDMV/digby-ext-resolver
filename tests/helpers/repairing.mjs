@@ -20,6 +20,7 @@
 
 import { createRepair } from "../../src/lib/repair.mjs";
 import { settle } from "./asking.mjs";
+import { another } from "./excepting.mjs";
 import { createWorld, INTERFACES, policy, tree } from "./resolving.mjs";
 import { delegate, REAL, SIGN, signs, type, wrong } from "./trusting.mjs";
 
@@ -47,10 +48,10 @@ export const entry = (more = {}) => ({
 
 /**
  * @param {object} [options] `rows` the entries; `more` goes to createWorld; `remove` stands in for the delete
- * @returns {Promise<object>} `world`, `state` (`broken`: true, or the one name whose A set is, `signed`, `silent`), `rows`, `removed`, `warned` and the helpers below
+ * @returns {Promise<object>} `world`, `state` (`broken`: true, or the one name whose A set is, `signed`, `silent`, `foreign`: the zone above has the DS of another key), `rows`, `removed`, `warned` and the helpers below
  */
 export async function repairing({ rows = [entry()], how = {}, remove, ...more } = {}) {
-	const state = { broken: true, signed: true, silent: false };
+	const state = { broken: true, signed: true, silent: false, foreign: false };
 	const texts = tree({
 		"com.": {
 			at: "198.51.100.2",
@@ -59,13 +60,14 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 		},
 		"lost.com.": {
 			at: LOST,
-			zone: "www A 203.0.113.141\nhost A 203.0.113.142\nalias CNAME www.example.com.",
+			zone: "www A 203.0.113.141\nhost A 203.0.113.142\nalias CNAME www.example.com.\ninner CNAME host.lost.com.\nvpn CNAME nas.lan.lost.com.\nlan NS ns.lan.lost.com.\nns.lan A 203.0.113.31",
 			sign: {
 				algorithm: 13,
-				ds: (signer) => (state.signed ? [signer.ds(2)] : []),
+				ds: (signer) => (state.signed ? [state.foreign ? another("lost.com.") : signer.ds(2)] : []),
 				after: (records) => (state.broken === true ? spoiled(records) : state.broken ? one(records, state.broken) : records)
 			}
-		}
+		},
+		"lan.lost.com.": { at: "203.0.113.31", zone: "nas A 203.0.113.143" }
 	});
 	const world = await createWorld({
 		...more,
@@ -81,7 +83,7 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 	await site.entries(rows);
 	site.repair = createRepair({
 		resolver: world.resolver,
-		time: { wall: () => world.resolver.now(), now: () => world.clock.now() },
+		time: { wall: () => world.resolver.now(), passed: () => world.resolver.passed(), now: () => world.clock.now() },
 		remove:
 			remove ??
 			(async (row) => {
@@ -99,6 +101,8 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 		await settle(world, Promise.resolve(site.repair.run(site.rows)));
 		return world.sent(since);
 	};
+	/** One round by itself: was it good? */
+	site.good = async () => (await settle(world, world.resolver.repaired(site.rows[0]))).value === true;
 	site.hour = () => world.clock.run(HOUR);
 	/** The owner changes his zone; what was learnt is gone, and a client asks again. */
 	site.owner = async (change) => {
@@ -107,6 +111,12 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 		world.resolver.flush();
 		await world.clock.run(0);
 		await site.used();
+	};
+	/** The zone above changes the DS record, and what was learnt is still there. */
+	site.parent = (change) => {
+		Object.assign(state, change);
+		// Signs all zones again and gives none a new key.
+		world.roll("none.");
 	};
 	return site;
 }

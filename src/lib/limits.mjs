@@ -159,8 +159,8 @@ export const limits = freeze({
 	hidden: { list: 20 },
 	// An administrator's entries for one domain. `longest`: seconds its check may be off; `lines` of keys in one entry; `list`
 	// entries in all; `every` seconds between two rounds of the repair check, and so many `good` ones in a row end an entry; `again`:
-	// seconds between two tries to take away one whose time is over.
-	trust: { longest: 604_800, lines: 8, list: 64, every: 3_600, good: 2, again: 60 },
+	// seconds between two tries to take away one whose time is over; `names` below an entry that clients asked for are remembered.
+	trust: { longest: 604_800, lines: 8, list: 64, every: 3_600, good: 2, again: 60, names: 100 },
 	// A forwarder's test counts this long when its list is saved. Milliseconds.
 	forward: { tested: 600_000 },
 	// The check of a configured server. Milliseconds; `silent` counts checks in a row and `together` checks at once; `forget` is in

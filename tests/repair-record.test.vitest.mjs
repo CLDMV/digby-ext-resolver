@@ -33,10 +33,7 @@ describe("the composed package", () => {
 		t = await compose();
 		await t.started();
 	}, 300_000);
-	afterAll(() => {
-		vi.useRealTimers();
-		return t?.close();
-	});
+	afterAll(() => t?.close());
 
 	const save = (fields) => t.as(ADMIN).invoke("records.apply", { recordType: "resolver-trust", op: "create", id: UUID.TB().toString(), fields });
 	const change = (id, fields) => t.as(ADMIN).invoke("records.apply", { recordType: "resolver-trust", op: "update", id, fields });
@@ -55,16 +52,15 @@ describe("the composed package", () => {
 
 	it("D4d: takes an entry away whose time is over", async () => {
 		await save(off());
+		// Before the date of the built-in root file, so it has certainly passed, whatever the machine's clock says.
+		const over = 1_790_000_000;
+		t.storage.raw
+			.prepare("UPDATE store__records SET data = json_set(data, '$.from', ?, '$.until', ?) WHERE record_type = 'resolver-trust'")
+			.run(over, over + 100);
+		expect(rows()).toMatchObject([{ from: over, until: over + 100 }]);
+		await t.live(({ running }) => running().mark("exceptions"));
 		await t.tick();
-		expect(rows()).toHaveLength(1);
-		vi.useFakeTimers({ toFake: ["Date"] });
-		vi.setSystemTime(Date.now() + 200_000);
-		try {
-			await t.tick();
-			await vi.waitFor(() => expect(rows()).toEqual([]), { timeout: 10_000 });
-		} finally {
-			vi.useRealTimers();
-		}
+		await vi.waitFor(() => expect(rows()).toEqual([]), { timeout: 10_000 });
 		await t.tick();
 	});
 
