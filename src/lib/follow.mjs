@@ -114,6 +114,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 	let writing = Promise.resolve();
 	let loading = null;
 
+	/** Is a key in this state trusted? */
+	const stands = (entry) => entry?.state === "valid" || entry?.state === "missing";
 	/** The newest start among signatures, read near now. */
 	const startOf = (signatures) => Math.max(...signatures.map((signature) => near(signature.inception, time.wall())));
 	/** A set that began before the newest one seen changes nothing but revocations. */
@@ -171,8 +173,11 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		/** The DS records of every key that is trusted now. */
 		trusted: () =>
 			[...held.values()]
-				.filter(({ state }) => state === "valid" || state === "missing")
+				.filter(stands)
 				.map(({ tag, algorithm, digest }) => delegation({ tag, algorithm, digestType: 2, digest })),
+
+		/** Is the key of this fingerprint digest one of those `trusted` gives? */
+		trusts: (digest) => stands(held.get(digest)),
 
 		/** Has the key of this DNSKEY record, of a supported algorithm, revoked itself? */
 		revoked: (record) => held.get(keys.fingerprint(record).digest)?.state === "revoked",

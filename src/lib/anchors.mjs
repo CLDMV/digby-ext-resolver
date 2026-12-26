@@ -126,8 +126,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	 * when none is, `reason` says why.
 	 */
 	function counting(signatures) {
-		const trusted = new Set(follow.trusted().map(({ data }) => Buffer.from(data.digest).toString("hex")));
-		const vouched = signatures.filter((signature) => trusted.has(signature.by));
+		const vouched = signatures.filter((signature) => follow.trusts(signature.by));
 		if (vouched.length === 0) return { now: time.wall(), vouched, good: [], reason: "revoked" };
 		return { vouched, ...dateCheck(vouched) };
 	}

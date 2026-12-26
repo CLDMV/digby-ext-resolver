@@ -446,6 +446,7 @@ describe("limits", () => {
 		follow.seen({ records, signatures: [{ inception: REAL - 3600, originalTtl: 3600 }], by });
 		const states = follow.status().keys.map((each) => each.state);
 		expect([states.length, states.filter((state) => state === "pending").length], "K40: held").toEqual([16, 15]);
+		expect(follow.status().keys[0].state, "K40: a still trusted").toBe("valid");
 		world.stop();
 	});
 
