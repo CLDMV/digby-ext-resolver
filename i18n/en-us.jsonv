@@ -1,0 +1,21 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: i18n/en-us.jsonv
+ *	@Date: 2026-12-25T23:03:14-08:00 (1798268594)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T23:03:14-08:00 (1798268594)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+{
+	resolver: {
+		displayName: "Name lookup",
+		description: "Looks up names on the internet for your devices."
+	}
+}

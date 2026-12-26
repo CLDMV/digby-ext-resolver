@@ -51,6 +51,7 @@
 	},
 	"files": [
 		"src/",
+		"i18n/",
 		"sql/",
 		"docs/",
 		"rummage.manifest.mjs",
