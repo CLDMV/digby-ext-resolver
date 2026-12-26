@@ -14,7 +14,7 @@ Some servers answer these partial questions wrongly. If one says the name doesn'
 
 ## Which addresses a name server has
 
-For each name server of a zone, in this order: what the resolver's own entries say about the name, the addresses that came with the referral, the remembered addresses, and last a lookup of the name. Lookups are made only when no server with a known address gives a usable reply. While one is waited for, a server that has been asked once and has not replied is asked a second time beside it, so that one lost packet doesn't wait for a lookup that hangs. Whichever brings a reply first is used.
+For each name server of a zone, in this order: what the resolver's own entries say about the name, the addresses that came with the referral, the remembered addresses, and last a lookup of the name. Lookups are made only when no server with a known address gives a usable reply. While one is waited for, a server that has been asked once and has not replied is asked a second time beside it, so that one lost packet doesn't wait for a lookup that hangs. Whichever brings a reply first is used. A shortened name is asked once, so one lost packet of it still waits for the lookup.
 
 An address that came from the public DNS is never followed into a private network, and is never treated as if one of our own servers had said it.
 

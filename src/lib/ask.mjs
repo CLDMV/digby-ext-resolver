@@ -734,8 +734,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		let finished = false;
 		/** What is still out for it then counts no more, and sends nothing more. */
 		const closed = () => finished || won !== null;
-		/** The second question that went beside a lookup, while it may still be out. */
+		/** The second question that went beside a lookup, while it may still be out, and the server it went to. */
 		let beside = null;
+		let asking = null;
 		let seconded = false;
 
 		async function put(server, lower) {
@@ -783,7 +784,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			const due = pool.filter((server) => tries.get(server) === 1 && !servers.down(server));
 			if (due.length === 0) return;
 			seconded = true;
-			beside = put(chosen(due), false);
+			asking = chosen(due);
+			beside = put(asking, false);
 			// It may fail when nobody looks any more. Who waits for it sees the failure all the same.
 			beside.catch(() => {});
 		}
@@ -842,8 +844,10 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					} else for (const server of found) join(server);
 					continue;
 				}
+				// A server isn't asked twice at the same moment, nor is its address under another name.
+				const free = beside === null ? pool : pool.filter((server) => idOf(server) !== idOf(asking));
 				// Nothing else is left to do before the second question is through.
-				if (beside !== null && pool.every(done)) {
+				if (beside !== null && free.every(done)) {
 					await beside;
 					beside = null;
 					if (won !== null) return won;
@@ -862,8 +866,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					pool.push(shelved);
 				}
 				if (pool.length === 0) break;
-				// Never the one whose second question is out: it had more tries than any that is still due.
-				const server = chosen(pool);
+				const server = chosen(free);
 				if (watch !== undefined) {
 					for (const other of pool) if (servers.down(other)) watch.passed(call, other, { name, type });
 				}

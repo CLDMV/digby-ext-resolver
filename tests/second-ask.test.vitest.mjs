@@ -16,16 +16,16 @@ const CODES = ["timeout", "unreachable", "address", "failed", "busy", "limit"];
 
 /**
  * example.net. has ns1 with glue, one server that is known, and `hosts` in slow.net. whose address has to be looked up. slow.net. says
- * `ns` is OTHER, and nothing else. `lose` packets of the name to KNOWN are lost; `change` sees what else is sent.
+ * `ns` is `found`, and nothing else. `lose` packets of the name to KNOWN are lost; `change` sees what else is sent.
  */
-function setup({ hosts = ["ns"], lose = 0, two = false, silent = [], delay = {}, change, seed = 1 } = {}) {
+function setup({ hosts = ["ns"], lose = 0, two = false, silent = [], delay = {}, change, found = OTHER, seed = 1 } = {}) {
 	const slow = SLOW.map((address, i) => `slow.net. NS n${i + 1}.slow.net.\nn${i + 1}.slow.net. A ${address}`).join("\n");
 	const names = hosts.map((host) => `example.net. NS ${host}.slow.net.`).join("\n");
 	const second = two ? "example.net. NS ns2.example.net.\nns2.example.net. A 203.0.113.6\n" : "";
 	const zones = {
 		...basic({ net: `${second}${names}\n${slow}` }),
 		"example.net.": { at: [KNOWN, "203.0.113.6", OTHER], zone: "www A 203.0.113.80" },
-		"slow.net.": { at: SLOW, zone: `ns A ${OTHER}` }
+		"slow.net.": { at: SLOW, zone: `ns A ${found}` }
 	};
 	let left = lose;
 	const world = createWorld(zones, {
@@ -49,6 +49,22 @@ const sent = (world, address) => world.exchange.calls.filter((call) => call.to.a
 const over = (call) => call.at + call.timeout;
 /** What is noted against the silent servers of example.net. */
 const marks = (world) => kept(world, "failed").filter((line) => line.startsWith(`${wire.domain.key("example.net.")} `));
+
+/** Counts the questions that leave while the same one is still out to the same address. */
+function doubled(world) {
+	const flying = new Set();
+	const count = { twice: 0 };
+	for (const transport of ["udp", "tcp"]) {
+		const real = world.exchange[transport];
+		world.exchange[transport] = Object.assign((options) => {
+			const key = `${transport} ${options.to.address} ${qname(options.data)}`;
+			if (flying.has(key)) count.twice++;
+			flying.add(key);
+			return real(options).finally(() => flying.delete(key));
+		}, real);
+	}
+	return count;
+}
 
 /** One call that goes on for a while after its reply: what was still out for it has time to show. */
 async function lingering(world, { accept } = {}) {
@@ -150,6 +166,14 @@ describe("one lost packet", () => {
 		expect(out.error?.code).toBe("timeout");
 		expect(sent(world, KNOWN).length + sent(world, "203.0.113.6").length).toBe(3);
 	});
+
+	it("S12: doesn't ask the address again that the lookup names while its second question is out", async () => {
+		const world = setup({ silent: [KNOWN], found: KNOWN });
+		const count = doubled(world);
+		const out = await look(world, NAME, { isolated: true });
+		expect([out.error?.code, count.twice]).toEqual(["timeout", 0]);
+		expect(sent(world, KNOWN).length).toBeGreaterThan(2);
+	});
 });
 
 describe("lost packets and lookups at random", () => {
@@ -166,32 +190,25 @@ describe("lost packets and lookups at random", () => {
 			const delay = { [KNOWN]: random.int(400), [OTHER]: random.int(400) };
 			for (const address of SLOW) delay[address] = random.int(300);
 			const two = pick([true, false, false]);
-			const world = setup({ hosts, lose, silent, delay, two, seed });
-			const flying = new Set();
-			let twice = 0;
-			for (const transport of ["udp", "tcp"]) {
-				const real = world.exchange[transport];
-				world.exchange[transport] = Object.assign((options) => {
-					const key = `${transport} ${options.to.address} ${qname(options.data)}`;
-					if (flying.has(key)) twice++;
-					flying.add(key);
-					return real(options).finally(() => flying.delete(key));
-				}, real);
-			}
-			const out = await look(world, NAME);
+			const found = pick([OTHER, OTHER, KNOWN]);
+			const isolated = pick([true, false]);
+			const world = setup({ hosts, lose, silent, delay, two, found, seed });
+			const count = doubled(world);
+			const out = await look(world, NAME, { isolated });
 			const label = `seed ${seed}`;
 			expect(out, label).not.toBeNull();
-			expect(twice, label).toBe(0);
+			expect(count.twice, label).toBe(0);
 			expect(world.exchange.calls.length, label).toBeLessThanOrEqual(80);
 			expect(world.clock.pending(), label).toBe(0);
 			if (lose <= 1) expect(answered(out), label).toEqual(["203.0.113.80"]);
 			if (out.error !== undefined) expect(CODES, `${label}: ${out.error.stack}`).toContain(out.error.code);
-			cases.add(JSON.stringify([hosts, lose, silent, two, delay]));
+			cases.add(JSON.stringify([hosts, lose, silent, two, found, isolated, delay]));
+			if (found === KNOWN && hosts.includes("ns")) note("a lookup that names the known address");
 			note(out.error?.code ?? "answer");
 			note(`lost ${lose}`);
 			if (silent.includes(SLOW[0]) && hosts.length > 0) note("a lookup that hangs");
 		}
 		console.log(`second-ask random, seeds 1 to 200: ${JSON.stringify(seen)}; different cases: ${cases.size}`);
-		for (const what of ["answer", "timeout", "lost 1", "a lookup that hangs"]) expect(seen[what] ?? 0, what).toBeGreaterThan(0);
+		for (const what of ["answer", "timeout", "lost 1", "a lookup that hangs", "a lookup that names the known address"]) expect(seen[what] ?? 0, what).toBeGreaterThan(0);
 	});
 });
