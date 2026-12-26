@@ -48,3 +48,5 @@ When Digby's time jumps by more than five minutes against the machine's steady c
 ## Status
 
 `resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up.
+
+`clock` holds `state` and `root` (the start of the newest root signature), and what a time server measured: `offset` in seconds, positive when the machine is ahead, `servers`, `since`, `ask` (an administrator has to decide) and `by` (`digby` or `person`, when the difference is in use). See [the clock](clock.md).

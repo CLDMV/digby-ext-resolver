@@ -171,8 +171,12 @@ function begin(context) {
 
 	const recordsQuery = host.records.query;
 	const settingsGet = storage.settings.get;
+	// Never `time.now()`: it follows any two servers, and here the difference is judged first.
+	const timeRead = host.time?.read;
+	const timeServers = host.time?.servers;
 	const turn = createTurn({
 		resolver,
+		clock: timeRead && timeServers ? () => ({ reading: timeRead(), servers: timeServers() }) : undefined,
 		record: () => recordsQuery("resolver-policy"),
 		ranges: () => settingsGet("privateRanges"),
 		interfaces

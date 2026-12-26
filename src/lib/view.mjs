@@ -32,7 +32,16 @@ export function view(full = {}, { problem, stale }, who) {
 		redirected: root?.redirected ?? [],
 		anchors: anchors?.anchors ?? [],
 		root: anchors === undefined ? null : { state: anchors.state, since: anchors.since, reason: anchors.reason },
-		clock: { state: full.validation === "off" ? "unused" : (clock?.state ?? null), root: clock?.root ?? null }
+		clock: {
+			state: full.validation === "off" ? "unused" : (clock?.state ?? null),
+			root: clock?.root ?? null,
+			// What a time server measured, and whether it is for an administrator to say.
+			offset: clock?.offset ?? null,
+			servers: clock?.servers ?? null,
+			since: clock?.since ?? null,
+			ask: clock?.ask === true,
+			by: clock?.by ?? null
+		}
 	};
 	if (who === "everybody") return out;
 	Object.assign(out, {

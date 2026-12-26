@@ -11,10 +11,11 @@ const RETRY = { first: 5_000, most: 60_000 };
 
 /**
  * @param {object} options `resolver`; `record()` the rows of the record type; `ranges()` the setting; `interfaces()` the machine's
- *   addresses; `now` monotonic milliseconds
+ *   addresses; `now` monotonic milliseconds; `clock()` what rummage's time service says, `{ reading, servers }`, left out where the
+ *   host has none
  * @returns {Readonly<object>}
  */
-export function createTurn({ resolver, record, ranges, interfaces, now = () => performance.now() }) {
+export function createTurn({ resolver, record, ranges, interfaces, clock, now = () => performance.now() }) {
 	/** What has to be read at the next turn. */
 	const due = new Set(["policy", "ranges", "interfaces"]);
 	const wanted = { policy: null, ranges: undefined, interfaces: null };
@@ -78,6 +79,16 @@ export function createTurn({ resolver, record, ranges, interfaces, now = () => p
 			changed = true;
 		}
 		if (stopped) return;
+		// Read at every turn: rummage's event is silent when a new check finds the same difference.
+		if (clock !== undefined) {
+			let got = { reading: null, servers: [] };
+			try {
+				got = clock();
+			} catch {
+				// Nothing is measured then.
+			}
+			resolver.measured(got);
+		}
 		if (changed) resolver.apply({ ...wanted });
 		resolver.look();
 	}
