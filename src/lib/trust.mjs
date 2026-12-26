@@ -300,14 +300,17 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		return state;
 	}
 
+	/** For a quiet reply what is kept of the route's zone, and above it, stays: working it out again would ask outside. */
+	const sealed = (how, zone) => how.quiet === true && within(how.start.zone, zone);
+
 	/**
 	 * A zone's state again without the memory, because something didn't hold against it. Once for each zone in a call.
 	 * @param {Promise<object>} old the state that was used
 	 * @returns {Promise<object> | null} a newer state, null when there is nothing to try again
 	 */
 	function renew(work, how, zone, old, state) {
-		// An unsigned reply for a private zone gives no leave to ask outside, so what is kept of it and above it stays as it is.
-		if (same(zone, ".") || (how.quiet && within(how.start.zone, zone))) return null;
+		// An unsigned reply for a private zone gives no leave to ask outside.
+		if (same(zone, ".") || sealed(how, zone)) return null;
 		const id = idOf(zone, how);
 		const now = work.zones.get(id);
 		if (now !== old) return now;
@@ -417,7 +420,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		/** Would the zone rest for this? Only then does the cut a walk started at go: so at most once in each rest. */
 		const blamed = () => isOwn(state, name) && FAULTS[state.fault].bad;
 		// Also after `renew`, which has done without the memory but not without the cuts above. Once each time this is worked out.
-		if (isOwn(state, name) && ((state.rest && !work.renewed.has(id)) || (blamed() && startedKept(work, how, name)))) {
+		const again = (state.rest && !work.renewed.has(id)) || (blamed() && startedKept(work, how, name));
+		if (isOwn(state, name) && again && !sealed(how, name)) {
 			if (blamed()) dropStarts(work, how, name);
 			forget(work, how, name);
 			state = await chain(work, how, name);
@@ -445,7 +449,9 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		// What a private zone's verdict depended on: what is kept for the route depends on it too.
 		const rested = aside === null ? [] : [...(said.filing?.said ?? []), ...work.rests];
 		const none = said.v === "nocut" || said.v === "nxdomain";
-		if (verdict !== null && !said.kept && said.v !== "bogus" && (none || aside !== null)) {
+		// A private zone's DS that was read from what is kept in public is kept for the route too: there it shows that the zone signs.
+		const borrowed = aside !== null && said.v === "ds" && said.origin !== verdict;
+		if (verdict !== null && said.v !== "bogus" && (said.kept ? borrowed : none || aside !== null)) {
 			const state = said.v === "ds" ? "secure" : "insecure";
 			const value = { state, records: said.records, at: clock.now() };
 			const filed = aside === null ? { said: said.filing?.said, under: said.filing?.under } : { said: rested };
@@ -857,9 +863,20 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		return hidden(above, { lan: work.call.lan, address: walk.question(work.call), isolated: work.call.isolated });
 	}
 
-	/** Do we know the zone of a route to be signed? Its keys are kept, or it rests as bad and the pause still runs. */
+	/**
+	 * The DS of the zone of a route as it is kept for the route, or null. What is kept of it in public counts for nothing here: an
+	 * unsigned copy of a signed public name must not fail because somebody asked for that name before.
+	 */
+	function routeDs(work, how) {
+		const at = way(how, how.start.zone);
+		return usable(handle(work, at.how), "ds", how.start.zone, { address: walk.question(work.call), origins: at.own.from });
+	}
+
+	/** Do we know the zone of a route to be signed? Its keys are kept, or it rests and the pause runs, or its DS is kept for the route. */
 	const knownSigned = (work, how) =>
-		read(work, how, "keys", how.start.zone) !== null || resting(read(work, how, "bad", how.start.zone));
+		read(work, how, "keys", how.start.zone) !== null ||
+		resting(read(work, how, "bad", how.start.zone)) ||
+		routeDs(work, how)?.value.state === "secure";
 
 	/**
 	 * Is a reply to be checked, and how? null: it is taken as unsigned, and nothing is asked. For a private zone only a reply it
