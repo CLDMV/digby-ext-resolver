@@ -181,8 +181,25 @@ export function watched(promise) {
 	return out;
 }
 
-/** `[addresses, authenticated]`, or the code of the rejection. */
+/**
+ * A forwarder at `address` that asks us back about what it doesn't know: a made-up name below `invalid.`, which Digby sends to find
+ * that out, comes back to us from it. For `createWorld`'s `exchange`.
+ */
+export const asksBack = (address) => (stand, world) => {
+	const through = (send) => (options) => {
+		const { name } = wire.decode(options.data).questions[0];
+		if (options.to.address === address && name.toLowerCase().endsWith(".invalid.")) {
+			queueMicrotask(() => world.resolver.own(options.data, { address }));
+		}
+		return send.call(stand, options);
+	};
+	return { udp: through(stand.udp), tcp: through(stand.tcp) };
+};
+
+/** `[addresses, authenticated]`, or the code of the rejection; "pending" for a call that has no outcome. */
 export const came = (out) =>
-	out.error !== undefined
+	out === null
+		? ["pending"]
+		: out.error !== undefined
 		? [out.error.code]
 		: [out.value.answers.filter((record) => record.data.address).map((record) => record.data.address), out.value.authenticated];

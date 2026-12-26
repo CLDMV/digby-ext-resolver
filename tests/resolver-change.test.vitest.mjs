@@ -78,7 +78,7 @@ describe("a change of the policy", () => {
 		await world.clock.run(9_000);
 		expect(slow.done).toBe(null);
 		await world.clock.run(200);
-		expect(slow.done === null ? null : came(slow.done)).toEqual(["unready"]);
+		expect(came(slow.done)).toEqual(["unready"]);
 	});
 
 	it("W4b: a second old set would be one too many: the older one is stopped at once", async () => {
@@ -92,7 +92,7 @@ describe("a change of the policy", () => {
 		expect([first.done, second.done]).toEqual([null, null]);
 		world.apply(policy());
 		await world.clock.run(0);
-		expect([first.done === null ? null : came(first.done), second.done]).toEqual([["unready"], null]);
+		expect([came(first.done), second.done]).toEqual([["unready"], null]);
 	});
 
 	it("waits for a running test of the forwarders as for a call", async () => {
@@ -206,6 +206,19 @@ describe("flush and stop", () => {
 		expect([world.sent(mark), world.clock.pending()]).toEqual([[], 0]);
 	});
 
+	it("stop ends the checks of a forwarder that is down", async () => {
+		const world = await forwarding({ tree: { drop: [FWD] } }).start(forwardTo(FWD, SECOND));
+		for (let i = 0; i < 8; i++) {
+			await world.question(`n${i}.example.com.`);
+			await world.clock.run(3_000);
+		}
+		expect(world.resolver.status().forward.servers[0].down).toBe(true);
+		world.resolver.stop();
+		const mark = world.mark();
+		await world.clock.run(86_400_000);
+		expect([world.sent(mark), world.clock.pending()]).toEqual([[], 0]);
+	});
+
 	it("stop ends a running test of the forwarders too", async () => {
 		const world = await forwarding({ tree: { drop: [FWD] } }).start(forwardTo(FWD));
 		const test = watched(world.resolver.test({ to: [{ address: FWD }] }));
@@ -213,7 +226,7 @@ describe("flush and stop", () => {
 		world.resolver.stop();
 		const mark = world.mark();
 		await world.clock.run(86_400_000);
-		expect([test.done === null ? null : came(test.done), world.sent(mark), world.clock.pending()]).toEqual([["unready"], [], 0]);
+		expect([came(test.done), world.sent(mark), world.clock.pending()]).toEqual([["unready"], [], 0]);
 	});
 });
 

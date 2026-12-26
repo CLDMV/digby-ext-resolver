@@ -20,6 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+	asksBack,
 	behind,
 	came,
 	createWorld,
@@ -131,14 +132,7 @@ describe("what connects the parts", () => {
 	});
 
 	it("a forwarder that asks us back is marked, passed over and shown so", async () => {
-		const back = (stand, world) => {
-			const through = (send) => (options) => {
-				if (options.to.address === FWD) queueMicrotask(() => world.resolver.own(options.data, { address: FWD }));
-				return send.call(stand, options);
-			};
-			return { udp: through(stand.udp), tcp: through(stand.tcp) };
-		};
-		const world = await forwarding([FWD, SECOND], { exchange: back }).start(forwardTo(FWD, SECOND));
+		const world = await forwarding([FWD, SECOND], { exchange: asksBack(FWD) }).start(forwardTo(FWD, SECOND));
 		await world.clock.run(10_000);
 		const mark = world.mark();
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
@@ -175,27 +169,16 @@ describe("what connects the parts", () => {
 	});
 
 	it("leaves the one a question came from out of it, when that one asks us back", async () => {
-		const back = (stand, world) => {
-			const through = (send) => (options) => {
-				if (options.to.address === FWD) queueMicrotask(() => world.resolver.own(options.data, { address: FWD }));
-				return send.call(stand, options);
-			};
-			return { udp: through(stand.udp), tcp: through(stand.tcp) };
-		};
-		const world = await forwarding([FWD], { exchange: back }).start(forwardTo(FWD));
+		const world = await forwarding([FWD], { exchange: asksBack(FWD) }).start(forwardTo(FWD));
 		await world.clock.run(10_000);
+		const mark = world.mark();
 		expect(came(await world.question("www.example.com.", { asker: FWD }))).toEqual(["loop"]);
+		expect(world.sent(mark).filter((each) => each.startsWith(`${FWD} `))).toEqual([]);
 	});
 
 	it("knows a second forwarder that asks us back before anything is asked, with checking off", async () => {
-		const back = (stand, world) => {
-			const through = (send) => (options) => {
-				if (options.to.address === SECOND) queueMicrotask(() => world.resolver.own(options.data, { address: SECOND }));
-				return send.call(stand, options);
-			};
-			return { udp: through(stand.udp), tcp: through(stand.tcp) };
-		};
-		const world = await forwarding([FWD, SECOND], { exchange: back }).start({ ...forwardTo(FWD, SECOND), validation: "off" });
+		const policy = { ...forwardTo(FWD, SECOND), validation: "off" };
+		const world = await forwarding([FWD, SECOND], { exchange: asksBack(SECOND) }).start(policy);
 		expect(world.resolver.status().forward.servers.map((each) => each.back)).toEqual([false, true]);
 	});
 
