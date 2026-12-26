@@ -392,8 +392,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		const time = own !== null ? full : Math.min(full, left);
 
 		let admitted = false;
-		/** Did this call take the trial of a server that has rested? */
-		let claimed = false;
+		/** Gives back the trial of a server that has rested, if this call took it. */
+		let unclaim;
 		/**
 		 * Does this call wait as long as the server is due? Else, if nothing comes, that says nothing about the server: no trial is taken
 		 * and no silence is noted.
@@ -421,7 +421,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			admitted = true;
 			patient = whole && time >= full;
 			// The trial of a server that has rested goes to a call whose silence would end it, whether it sends the question or joins it.
-			if (transport === "udp" && patient && how.counted) claimed = servers.claim(call, server, time);
+			if (transport === "udp" && patient && how.counted) unclaim = servers.claim(call, server, time);
 			return { release };
 		};
 		const entry = onInternet(server) ? "recursion" : server.port === 53 ? "forward" : "forward.any";
@@ -471,7 +471,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					call.exchanges--;
 					if (own === null) call.repeats.set(repeat, call.repeats.get(repeat) - 1);
 					how.sent = sentBefore;
-					if (claimed) servers.unclaim(call, server);
+					unclaim?.();
 					return { why: "held", mismatched: 0, caseSeen };
 				case "unreachable":
 				case "limit":

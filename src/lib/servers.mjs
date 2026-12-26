@@ -371,14 +371,15 @@ export function createServers({ clock, random, store, probe, marked, total: ceil
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);
-			if (!enough(held.names) || isDown(held)) return false;
-			change(call, server, (value) => ({ ...value, trial: true, until: clock.now() + time }));
-			return true;
-		},
-
-		/** The question that took the trial was never written: the server's rest is over, and the trial is there to take. */
-		unclaim(call, server) {
-			change(call, server, (value) => ({ ...value, trial: false, until: clock.now() }));
+			if (!enough(held.names) || isDown(held)) return undefined;
+			const until = clock.now() + time;
+			change(call, server, (value) => ({ ...value, trial: true, until }));
+			// For a question that was never written: the rest is over again. Only while the entry still shows the trial taken here; a
+			// silence or a reply noted meanwhile stands.
+			return () =>
+				change(call, server, (value) =>
+					value.trial === true && value.until === until ? { ...value, trial: false, until: clock.now() } : value
+				);
 		},
 
 		/** A reply came: its time (RFC 6298 2), and the silences are over. Nothing is kept about a forwarder. */

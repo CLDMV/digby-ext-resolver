@@ -255,6 +255,26 @@ describe("a connection that is still being set up", () => {
 		expect([out.value, noted?.names.length, noted?.trial]).toEqual([SHUT, 3, false]);
 	});
 
+	it("L15: leaves the rest that another question's silence started meanwhile", async () => {
+		const delay = {};
+		const world = setup({ delay });
+		serveAll(world, [SERVER.address], () => null);
+		const before = world.call();
+		for (const name of ["a.example.net.", "b.example.net.", "c.example.net."]) world.servers.silent(before, SERVER, name);
+		await world.clock.run(59_900);
+		// Written while the server still rests, so it takes no trial.
+		ask(world, SERVER, { transport: "udp" });
+		await world.clock.run(200);
+		delay[`udp ${SERVER.address}`] = 700;
+		const out = watch(world.ask.one(world.call(), { name: "d.example.net.", type: types.A, server: SERVER, cut: "." }));
+		await world.clock.run(650);
+		await redirect(world);
+		await world.clock.run(1000);
+		const noted = held(world, SERVER);
+		expect([out.value, noted?.trial]).toEqual([SHUT, false]);
+		expect(noted.until - world.clock.now()).toBeGreaterThan(100_000);
+	});
+
 	it("L13: the resolver itself hands the signal to every question to a server of the internet, but the root's own", async () => {
 		let line = null;
 		const world = createWorld({
