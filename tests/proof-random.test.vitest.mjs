@@ -230,12 +230,13 @@ async function run(seed, remember, tally) {
 		if (proof === null) wrong.push(`${where}: rcode ${out.value.rcode} is not proven by what goes with it`);
 		else tally.kinds[proof] = (tally.kinds[proof] ?? 0) + 1;
 		tally.answers++;
+		tally.names.add(name);
 		tally.different.add(`${name} ${asked} ${proof} ${side}`);
 	}
 	return wrong;
 }
 
-const fresh = () => ({ answers: 0, hidden: 0, kinds: {}, different: new Set() });
+const fresh = () => ({ answers: 0, hidden: 0, kinds: {}, names: new Set(), different: new Set() });
 
 /**
  * A memory with a fault built in: it keeps both of two records that contradict each other, by keeping every proof apart and asking
@@ -266,7 +267,7 @@ describe("answers from kept proofs, at random", () => {
 		const wrong = [];
 		for (let seed = 1; seed <= 300 && wrong.length === 0; seed++) wrong.push(...(await run(seed, proofs, tally)));
 		console.log(
-			`proof random: ${tally.answers} answers from proofs, ${tally.different.size} different cases, ${tally.hidden} hidden names, ${JSON.stringify(tally.kinds)}`
+			`proof random: ${tally.answers} answers from proofs, ${tally.names.size} different names, ${tally.different.size} different cases, ${tally.hidden} hidden names, ${JSON.stringify(tally.kinds)}`
 		);
 		expect(wrong).toEqual([]);
 		expect(tally.different.size).toBeGreaterThan(50);
