@@ -24,6 +24,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { came, createOwned, EXAMPLE, COM, ORG, ROOT, STUB, SIGN, signedTree, RECORDS } from "./helpers/owned.mjs";
 import { spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { createRandom } from "./helpers/random.mjs";
+import { showsSigned } from "./helpers/shape.mjs";
 import { RUNS, takeDown } from "./helpers/walls.mjs";
 import { types } from "./helpers/zones.mjs";
 import { type } from "./helpers/trusting.mjs";
@@ -206,16 +207,14 @@ describe.each(RUNS)("%s", (_, wall) => {
 		it.each([
 			["at once", 0],
 			["when the keys are no longer young", 11_000]
-		])("an unsigned reply of its own is bogus and nothing goes outside, %s; with the keys run out it is insecure", async (_, later) => {
+		])("an unsigned reply of its own is bogus and nothing goes outside, %s; with the DS run out it is insecure", async (_, later) => {
 			const stripped = { on: false };
 			const site = await warm({ stripped });
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
 			stripped.on = true;
 			site.clock.advance(later);
 			const mark = site.mark();
-			// No keys were kept for the route: as cold.
-			const then = wall === "origin" ? [["10.0.30.8"], false] : ["bogus", "missing"];
-			expect(came(await site.question(`www2.${ZONE}`))).toEqual(then);
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual(["bogus", "missing"]);
 			expect(site.outside(mark)).toEqual([]);
 			site.clock.advance(4_000_000);
 			const last = site.mark();
@@ -223,48 +222,152 @@ describe.each(RUNS)("%s", (_, wall) => {
 			expect(site.outside(last)).toEqual([]);
 		});
 
-		/** The keys, no longer young, meet a forged reply and keys that don't hold either: the zone rests. Then its A replies go unsigned. */
+		/**
+		 * The keys, no longer young, meet a forged reply and keys that don't hold either: the zone rests. Then its A replies go unsigned.
+		 * `forged.keys` goes on spoiling the keys for as long as a row leaves it.
+		 */
 		const shaken = async () => {
 			const stripped = { on: false };
-			const forged = { on: false };
-			const wrong = { [type.A]: `www2.${ZONE}`, [type.DNSKEY]: ZONE };
-			const change = (message, about) =>
-				forged.on && about.address === STUB && wrong[about.type] !== undefined
-					? { ...message, answers: spoilt(message.answers, about.type, wrong[about.type]) }
-					: message;
+			const forged = { a: false, keys: false };
+			const change = (message, about) => {
+				if (about.address !== STUB) return message;
+				if (forged.a && about.type === type.A) return { ...message, answers: spoilt(message.answers, type.A, `www2.${ZONE}`) };
+				if (forged.keys && about.type === type.DNSKEY) return { ...message, answers: spoilt(message.answers, type.DNSKEY, ZONE) };
+				return message;
+			};
 			const site = await warm({ stripped, servers: { change } });
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
 			site.clock.advance(11_000);
-			forged.on = true;
+			forged.a = forged.keys = true;
 			expect(came(await site.question(`www2.${ZONE}`))).toEqual(["bogus", "signature"]);
-			forged.on = false;
+			forged.a = false;
 			stripped.on = true;
-			return site;
+			return { site, forged, stripped };
 		};
-		// With the origin rule off no rest is kept for the route: as cold.
+		// With the origin rule off no rest is kept for the route, and what is kept of the DS shows that the zone signs.
 		const resting = (cold) => (wall === "origin" ? cold : ["bogus", "signature"]);
 
 		it("has an unsigned reply bogus while it rests, and asks nothing outside", async () => {
-			const site = await shaken();
+			const { site, forged } = await shaken();
+			forged.keys = false;
 			const mark = site.mark();
-			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(resting([["10.0.30.9"], false]));
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(resting(["bogus", "missing"]));
 			expect(site.outside(mark)).toEqual([]);
 		});
 
-		it("is as cold again when the rest has ended with nothing known", async () => {
-			const site = await shaken();
+		it("still has it bogus when the rest has ended and the keys are still forged, and asks nothing outside", async () => {
+			const { site } = await shaken();
+			// Past the rest, and past the time the DS counts as young.
+			site.clock.advance(11_000);
+			const mark = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "signature"]);
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("has it bogus while the DS runs, and is as cold again when that has run out", async () => {
+			const { site, forged } = await shaken();
+			forged.keys = false;
 			site.clock.advance(6_000);
 			const mark = site.mark();
-			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], false]);
+			expect(came(await site.question(DEEP))).toEqual(["bogus", "missing"]);
 			expect(site.outside(mark)).toEqual([]);
+			site.clock.advance(4_000_000);
+			const last = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual([["10.0.30.9"], false]);
+			expect(site.outside(last)).toEqual([]);
 		});
 
 		it("holds the unsigned zone below it no longer than the rest itself", async () => {
-			const site = await shaken();
+			const { site, forged } = await shaken();
+			forged.keys = false;
 			const mark = site.mark();
 			expect(came(await site.question(NAME))).toEqual(resting([["10.0.30.7"], false]));
 			site.clock.advance(6_000);
 			expect(came(await site.question(`www2.${CHILD}`))).toEqual([["10.0.30.8"], false]);
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("rests without a DS when the DS doesn't hold: bogus while it rests, then as cold", async () => {
+			const stripped = { on: false };
+			const own = strip(() => stripped.on);
+			const change = (message, about) =>
+				about.address === EXAMPLE && about.type === type.DS
+					? { ...message, answers: spoilt(message.answers, type.DS, ZONE) }
+					: own.change(message, about);
+			const site = await createOwned({ zones: stub("signed"), tree: signedTree({ parent: "ds" }), servers: { change } });
+			expect(came(await site.question(WWW))).toEqual(["bogus", "signature"]);
+			stripped.on = true;
+			const mark = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "signature"]);
+			expect(site.outside(mark)).toEqual([]);
+			site.clock.advance(6_000);
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], false]);
+			expect(site.outside(mark)).toEqual([]);
+		});
+
+		it("takes nothing from a DS kept in public until the zone's own server signs, and then keeps it for the route", async () => {
+			const stripped = { on: true };
+			// The public DNS has a signed zone of this name too. Its keys run out long before its DS.
+			const others = { [ZONE]: { at: ["203.0.113.77", STUB], zone: RECORDS, sign: { ...SIGN, ds: [2] } } };
+			const tree = signedTree({ parent: "ds", others });
+			tree[ZONE].sign.after = (records) => records.map((each) => (each.type === type.DNSKEY ? { ...each, ttl: 60 } : each));
+			const site = await createOwned({ zones: stub("signed"), tree, servers: strip(() => stripped.on) });
+			expect(came(await site.question(`www2.${ZONE}`, { route: null }))).toEqual([["10.0.30.8"], true]);
+			expect(site.zonesKept()).toContain(`ds ${ZONE} public`);
+			const mark = site.mark();
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], false]);
+			expect(site.outside(mark)).toEqual([]);
+			stripped.on = false;
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], true]);
+			stripped.on = true;
+			site.clock.advance(120_000);
+			const last = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "missing"]);
+			expect(site.outside(last)).toEqual([]);
+		});
+
+		it("lets signed replies through again at once when an unsigned one failed against what may be old", async () => {
+			const { site, forged, stripped } = await shaken();
+			// Past the rest, and past the time the DS counts as young.
+			site.clock.advance(11_000);
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "signature"]);
+			forged.keys = false;
+			stripped.on = false;
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], true]);
+		});
+
+		it("is as cold when the DS for the route has run out, though one fetched later is kept in public", async () => {
+			const stripped = { on: false };
+			// The public DNS has a signed zone of this name too. Its keys run out long before its DS.
+			const others = { [ZONE]: { at: ["203.0.113.77", STUB], zone: RECORDS, sign: { ...SIGN, ds: [2] } } };
+			const tree = signedTree({ parent: "ds", others });
+			tree[ZONE].sign.after = (records) => records.map((each) => (each.type === type.DNSKEY ? { ...each, ttl: 60 } : each));
+			const site = await createOwned({ zones: stub("signed"), tree, servers: strip(() => stripped.on) });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			site.clock.advance(3_000_000);
+			expect(came(await site.question(`www2.${ZONE}`, { route: null }))).toEqual([["10.0.30.8"], true]);
+			stripped.on = true;
+			site.clock.advance(100_000);
+			const mark = site.mark();
+			expect(came(await site.question(`a.b.${ZONE}`))).toEqual(["bogus", "missing"]);
+			site.clock.advance(1_000_000);
+			expect(came(await site.question(DEEP))).toEqual([["10.0.30.10"], false]);
+			expect(site.outside(mark)).toEqual([]);
+			expect(site.zonesKept()).toContain(`ds ${ZONE} public`);
+		});
+
+		it("is still known to sign by its keys when the memory has pushed its DS out", async () => {
+			const stripped = { on: false };
+			const site = await warm({ stripped });
+			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
+			const { origin } = site.store.entries().find((entry) => entry.kind === "ds" && entry.key === ZONE);
+			site.store.for(true).drop("ds", ZONE, { origin });
+			expect(site.zonesKept()).not.toContain(`ds ${ZONE} route`);
+			stripped.on = true;
+			const mark = site.mark();
+			// With the origin rule off no keys are kept for the route: as cold.
+			const then = wall === "origin" ? [["10.0.30.8"], false] : ["bogus", "missing"];
+			expect(came(await site.question(`www2.${ZONE}`))).toEqual(then);
 			expect(site.outside(mark)).toEqual([]);
 		});
 
@@ -277,7 +380,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const mark = site.mark();
 			expect(came(await site.question(NAME))).toEqual([["10.0.30.7"], false]);
 			expect(site.outside(mark)).toEqual([]);
-			if (wall !== "origin") expect(site.all(mark)).toContain(`${STUB} ${CHILD} DS`);
+			expect(site.all(mark)).toContain(`${STUB} ${CHILD} DS`);
 		});
 
 		it("has it bogus without the proof that it is unsigned", async () => {
@@ -289,7 +392,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const site = await warm({ servers: { change } });
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
 			const mark = site.mark();
-			expect((await site.question(NAME)).error?.code).toBe(wall === "origin" ? undefined : "bogus");
+			expect((await site.question(NAME)).error?.code).toBe("bogus");
 			expect(site.outside(mark)).toEqual([]);
 		});
 
@@ -297,7 +400,7 @@ describe.each(RUNS)("%s", (_, wall) => {
 			const site = await warm({ servers: { drop: [{ at: STUB, type: "DS" }] } });
 			expect(came(await site.question(WWW))).toEqual([["10.0.30.7"], true]);
 			const mark = site.mark();
-			expect((await site.question(NAME)).error?.code).toBe(wall === "origin" ? undefined : "timeout");
+			expect((await site.question(NAME)).error?.code).toBe("timeout");
 			expect(site.outside(mark)).toEqual([]);
 		});
 
@@ -316,6 +419,26 @@ describe.each(RUNS)("%s", (_, wall) => {
 			expect(site.outside(mark)).toEqual([]);
 			if (wall !== "origin") expect(hosts()).toContain("ns1.example.com.");
 		});
+	});
+
+	it.each([
+		["a private zone that signs", stub("signed"), ZONE, true],
+		[
+			"a public zone behind a forwarder that leaves the signatures out",
+			[{ name: "example.org.", kind: "forward", to: [STUB], above: "public" }],
+			"example.org.",
+			false
+		]
+	])("hands on what %s says of its own DS, unchecked and never bogus", async (_, zones, name, signs) => {
+		const change = (message, about) =>
+			about.address === STUB && !signs ? { ...message, authorities: unsigned(message.authorities) } : message;
+		const site = await createOwned({ zones, tree: signedTree({ parent: "ds" }), servers: { change } });
+		const mark = site.mark();
+		const out = await site.question(name, { type: "DS" });
+		expect(came(out)).toEqual([[], false]);
+		// The engine looks for the zone's own signature here, and then asks above by itself.
+		expect(showsSigned(out.value, name)).toBe(signs);
+		expect(site.all(mark)).toEqual([`${STUB} ${name} DS`]);
 	});
 
 	describe("a client outside", () => {
@@ -440,6 +563,116 @@ describe("at random", () => {
 			for (let seed = 1; seed <= 40; seed++) found += (await check(seed, "public")).wrong.length > 0 ? 1 : 0;
 			console.log(`trust-routes random: the built-in fault showed in ${found} of 40`);
 			expect(found).toBeGreaterThan(0);
+		},
+		600_000
+	);
+});
+
+describe("several questions in a row", () => {
+	const CHILD = `sub.${ZONE}`;
+	/** One name for each question, so that no answer is there from before. */
+	const LABELS = ["www", "www2", "a.b", "a.b.c.d.e"];
+	const ADDRESS = ["10.0.30.7", "10.0.30.8", "10.0.30.9", "10.0.30.10"];
+	/** What somebody between does to the replies of one question. "forged-ds" sits in front of the public DNS instead. */
+	const MODES = ["genuine", "genuine", "genuine", "stripped", "stripped", "stripped", "stripped-keys", "forged"];
+	const MORE = ["forged-keys", "forged-keys", "forged-ds", "forged-ds"];
+	const PAUSES = [0, 0, 1_000, 6_000, 11_000, 50_000, 4_000_000];
+
+	const draw = (seed) => {
+		const random = createRandom({ seed });
+		const pick = (list) => list[random.int(list.length)];
+		const below = random.int(3) === 0;
+		const steps = Array.from({ length: 2 + random.int(3) }, () => ({
+			mode: pick([...MODES, ...MORE]),
+			after: pick(PAUSES),
+			below: below && random.int(2) === 0
+		}));
+		return steps;
+	};
+
+	/**
+	 * What a question may give, from what has happened before and nothing else. `sure` times: Digby certainly still holds it. `may`
+	 * times: it can hold it no longer. Between the two either outcome is right. A DS is learnt from a signed reply of the zone and
+	 * lasts 300 seconds at the least here, an hour at the most. A rest lasts 5 seconds at the least, 40 at the most in four questions.
+	 */
+	function model() {
+		const held = { sureDs: 0, mayDs: 0, sureRest: 0, mayRest: 0 };
+		return (now, { mode, below }) => {
+			const quiet = below || mode === "stripped" || mode === "stripped-keys";
+			// Nothing but the public DNS has been asked for a DS that was never learnt.
+			const made = mode === "forged-ds" && now < held.mayDs ? "genuine" : mode;
+			let want;
+			if (below) want = (made === "genuine" || made === "stripped") && now >= held.mayRest ? "unsigned" : "either";
+			else if (quiet) {
+				if (now < held.sureDs || now < held.sureRest) want = "bogus";
+				else want = now >= held.mayDs && now >= held.mayRest ? "unsigned" : "either";
+			} else if (made === "genuine") want = now >= held.mayRest ? "signed" : "either";
+			else want = "bogus";
+
+			if (!quiet && made === "forged-ds") {
+				if (now >= held.mayRest) held.sureRest = now + 5_000;
+			} else if (!quiet) {
+				if (now >= held.mayRest && now >= held.mayDs) held.sureDs = now + 200_000;
+				held.mayDs = Math.max(held.mayDs, now + 3_700_000);
+			}
+			if (made !== "genuine" && made !== "stripped") held.mayRest = now + 41_000;
+			return { want, made, quiet };
+		};
+	}
+
+	async function check(seed) {
+		const steps = draw(seed);
+		let mode = "genuine";
+		const change = (message, about) => {
+			const name = about.name.toLowerCase();
+			if (about.address === EXAMPLE && about.type === type.DS && name === ZONE && mode === "forged-ds") {
+				return { ...message, answers: spoilt(message.answers, type.DS, ZONE) };
+			}
+			if (about.address !== STUB) return message;
+			if (about.type === type.DNSKEY && (mode === "stripped-keys" || mode === "forged-keys")) {
+				return { ...message, answers: spoilt(message.answers, type.DNSKEY, ZONE) };
+			}
+			if (about.type !== type.A) return message;
+			if (mode === "stripped" || mode === "stripped-keys") return { ...message, answers: unsigned(message.answers) };
+			return mode === "forged" || mode === "forged-keys" ? { ...message, answers: spoilt(message.answers, type.A, name) } : message;
+		};
+		const tree = signedTree({ parent: "ds", more: "sub NS ns1.sub\nns1.sub A 10.0.10.53", others: { [CHILD]: { at: STUB, zone: RECORDS } } });
+		const site = await createOwned({ zones: stub("signed"), tree, servers: { change }, seed });
+		const expected = model();
+		let now = 0;
+		const seen = [];
+		const wrong = [];
+		for (const [i, step] of steps.entries()) {
+			site.clock.advance(step.after);
+			now += step.after;
+			const { want, made, quiet } = expected(now, step);
+			mode = made;
+			const mark = site.mark();
+			const got = came(await site.question(`${LABELS[i]}.${step.below ? CHILD : ZONE}`));
+			const is = got[0] === "bogus" ? "bogus" : got[0][0] === ADDRESS[i] ? (got[1] ? "signed" : "unsigned") : JSON.stringify(got);
+			seen.push(`${step.below ? "below " : ""}${made} ${want}`);
+			const what = `question ${i + 1} (${made} after ${step.after}${step.below ? ", below" : ""})`;
+			if (want === "either" ? is !== "bogus" && is !== (quiet ? "unsigned" : "signed") : is !== want) {
+				wrong.push(`${what}: ${JSON.stringify(got)}, not ${want}`);
+			}
+			if (quiet && site.outside(mark).length > 0) wrong.push(`${what}: asked ${site.outside(mark)}`);
+		}
+		return { seen, wrong };
+	}
+
+	it(
+		"lets an unsigned reply pass only where nothing shows that the zone signs, and asks nothing outside for one",
+		async () => {
+			takeDown(null);
+			const counts = {};
+			const wrong = [];
+			for (let seed = 1; seed <= 300; seed++) {
+				const one = await check(seed);
+				for (const kind of one.seen) counts[kind] = (counts[kind] ?? 0) + 1;
+				if (one.wrong.length > 0) wrong.push(`${seed}: ${one.wrong.join("; ")}`);
+			}
+			console.log(`trust-routes random: in a row ${JSON.stringify(Object.fromEntries(Object.entries(counts).sort()))}`);
+			expect(wrong).toEqual([]);
 		},
 		600_000
 	);

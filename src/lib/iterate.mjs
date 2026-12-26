@@ -519,7 +519,9 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		if (start !== null && type === types.DS && domain.equal(full, start.zone)) {
 			const visit = open(state, half, begun, start, apart, depth, self);
 			const { reply, server } = await put(visit, { name: full, type, cut: start.zone, accept });
-			return { reply, server, zone: start.zone, origin: originOf(visit), entry: undefined, from: server.from, said: visit.said, cuts: [] };
+			const { said } = visit;
+			const { from } = server;
+			return { reply, server, zone: start.zone, origin: originOf(visit), entry: undefined, from, said, cuts: [], itself: true };
 		}
 
 		let cut;
@@ -683,7 +685,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		 *   ends with that reply, which `accept` has not seen
 		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
-		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept
+		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept. `itself: true` beside them: a route's zone
+		 *   was asked about its own DS
 		 */
 		async find(call, request) {
 			const found = await walk(states.get(call), request, 0, node());
