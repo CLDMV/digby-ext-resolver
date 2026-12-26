@@ -552,12 +552,13 @@ export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv
 		cut: handed,
 
 		/**
-		 * Does the family reach the root? Asks one address of it and, if no genuine reply comes, a second one.
+		 * Does the family reach the root? Asks one address of it and, if no genuine reply comes, a second one. A family that the setting
+		 * leaves out is asked nothing.
 		 * @param {4|6} family
 		 * @returns {Promise<boolean>}
 		 */
 		async probe(family) {
-			if (stopped) return false;
+			if (stopped || !families.has(family)) return false;
 			const list = shuffled(targets().filter((address) => familyOf(address) === family), random).slice(0, prime.probes);
 			if (list.length === 0) return false;
 			const call = ask.begin({ lan: true, checking: true, ipv6: "on", through: true, signal: life.signal });

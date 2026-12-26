@@ -52,6 +52,11 @@ describe("who gets which view", () => {
 		expect(text("admin")).toContain("hidden.example.com.");
 	});
 
+	it("says IPv6 is off where the setting says so", () => {
+		expect(view({ ...FULL, ipv6: "off" }, beside, "admin").families).toEqual({ 4: "up", 6: "off" });
+		expect(view({ ...FULL, ipv6: "auto" }, beside, "admin").families).toEqual(FULL.families);
+	});
+
 	it("says the clock is unused with checking off, and that the policy couldn't be read", () => {
 		expect(view({ ...FULL, validation: "off" }, beside, "everybody").clock.state).toBe("unused");
 		expect(view(FULL, { problem: null, stale: true }, "everybody").reason).toBe("store");

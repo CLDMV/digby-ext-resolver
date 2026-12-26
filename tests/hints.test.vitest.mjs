@@ -419,9 +419,10 @@ describe("probing a family", () => {
 		expect([probe.value, world.exchange.calls.length]).toEqual([false, 2]);
 	});
 
-	it("rule 11: probes IPv6 with ipv6 off too", async () => {
+	it("rule 11: with ipv6 off it says no for IPv6 and sends nothing", async () => {
 		const world = primable({ ipv6: "off" });
-		expect(await world.root.probe(6), "rule 11: the probe has ipv6 on").toBe(true);
+		expect([await world.root.probe(6), world.exchange.calls.length]).toEqual([false, 0]);
+		expect(await world.root.probe(4)).toBe(true);
 	});
 
 	it("rule 11: sends nothing for a family without an address", async () => {

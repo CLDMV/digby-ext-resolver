@@ -73,6 +73,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		});
 	const time = createTime({ clock, memory: read === undefined ? memory.clock : { ...memory.clock, read: bounded } });
 	const keys = createKeys({ run });
+	/** What the tests of forwarders found: a result counts for its ten minutes, whatever made a new set meanwhile. */
+	const tested = new Map();
 
 	/** The way to send, or null: `use` changes it. */
 	let sending = exchange;
@@ -135,7 +137,22 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		current = null;
 		if (made === null) return;
 		const { policy, ranges, interfaces, listeners } = wanted;
-		const graph = createGraph({ exchange: sending, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run });
+		const graph = createGraph({
+			exchange: sending,
+			clock,
+			random,
+			time,
+			keys,
+			policy,
+			ranges,
+			interfaces,
+			listeners,
+			later,
+			tested,
+			ds,
+			hints,
+			run
+		});
 		current = { graph, made, ahead: ahead(), ended: false, timer: null };
 		graph.start();
 	}
@@ -229,6 +246,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		stop() {
 			stopped = true;
 			wanted = nothing;
+			tested.clear();
 			for (const set of [old, current]) if (set !== null) end(set);
 			current = null;
 		},
@@ -264,6 +282,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 				reason: reason ?? (parts?.forward.mode === "unusable" ? "forward" : null),
 				clock: time.status(),
 				validation: policy?.validation ?? null,
+				ipv6: policy?.ipv6 ?? null,
 				algorithms: { unsupported: keys.unsupported() },
 				running: (current?.graph.running() ?? 0) + (old?.graph.running() ?? 0),
 				fault: faults

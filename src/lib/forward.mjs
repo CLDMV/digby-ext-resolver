@@ -88,10 +88,10 @@ const keyOf = (address, port) => `${addressKey(address)} ${port}`;
  * `com.`, which it has to look up, and what does it give of the root's keys? Only the answer to that name shows
  * that it is of use: many a router refuses the question for the keys, and a server that has them may refuse everything else. Nothing is
  * noted of it. What was found is kept in memory, for `passes`.
- * @param {object} options `clock` with `now`, `back` from back.mjs, `own` from where.mjs, `anchors` from anchors.mjs
+ * @param {object} options `clock` with `now`, `back` from back.mjs, `own` from where.mjs, `anchors` from anchors.mjs. `tested`: where
+ *   the results are kept, for whoever makes a new trial and wants them to go on counting
  */
-export function createTrial({ clock, back, own, anchors }) {
-	const tested = new Map();
+export function createTrial({ clock, back, own, anchors, tested = new Map() }) {
 	const NOTHING = { reached: false, tcp: false, dnssec: false, elapsed: null };
 
 	/** Older than `forward.tested` counts for nothing. */

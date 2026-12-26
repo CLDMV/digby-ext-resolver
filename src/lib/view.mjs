@@ -37,7 +37,8 @@ export function view(full = {}, { problem, stale }, who) {
 	if (who === "everybody") return out;
 	Object.assign(out, {
 		algorithms: full.algorithms ?? { unsupported: [] },
-		families: full.families ?? null,
+		// With the setting off nothing goes over IPv6: that it "rests" would be the wrong word.
+		families: full.families && full.ipv6 === "off" ? { ...full.families, 6: "off" } : (full.families ?? null),
 		fault: full.fault ?? 0,
 		forward: full.forward ?? null,
 		memory: full.memory ?? null,
