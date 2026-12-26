@@ -50,6 +50,18 @@ Only an administrator can press these. The word holds for this one difference, o
 
 When the machine's clock is set, or the machine sleeps, the difference measured before is dropped at once. rummage measures again shortly after; until then the machine's clock counts, or the root's signature.
 
+## The time servers' own names
+
+A clock that is a week out makes the signatures of the time servers' names fail as well, and then nothing would ever put the time right. So for the names in the list of time servers, and for those alone, Digby is less strict about dates. When the usual check of such a name fails, it looks once more and takes a signature that was in date at some moment between the start of the newest root signature and Digby's time. Where the root's signature shows the clock to be behind, that moment may be up to 14 hours after its start.
+
+- Everything else is checked as usual: a wrong signature still fails, and so does one that ended before the root signature began.
+- Such an answer is never shown as checked (`authenticated` is false) and is good for a minute at most.
+- Nothing learnt on the way is remembered, so no other question is less strict for it.
+- A name that a listed name points to (a CNAME) is covered in that one answer, not when it is asked by itself.
+- It applies only with checking on, and only once the root's record has been seen since Digby started.
+
+An administrator sees the last five names answered this way in `clock.rescued`.
+
 ## The first correction
 
 Where Digby is the machine's own DNS server, the time servers' names can't be looked up through it until it has started, so the first correction can take some minutes. A time server listed by address avoids that.
