@@ -265,6 +265,18 @@ describe("K33: a key that waits its 30 days, and a Digby that didn't sleep", () 
 		// The other one is new to it, and waits like any.
 		expect(s.held(s.signers.third)).not.toBe("valid");
 	});
+
+	it("takes it too when the stored value that names it is damaged, and no other", async () => {
+		const s = setup();
+		waiting(s);
+		s.kept.value.version = 2;
+		s.file(entry(s.signers.fresh), entry(s.signers.third));
+		await s.begin();
+		await s.run(2_000);
+		expect([s.web.calls.length, s.reason(), s.state(), s.held(s.signers.fresh)]).toEqual([1, null, "known", "valid"]);
+		expect(s.status().anchors.taken?.tag).toBe(keyTag(s.signers.fresh.key.data));
+		expect(s.held(s.signers.third)).not.toBe("valid");
+	});
 });
 
 describe("the button while Digby knows the root's keys", () => {

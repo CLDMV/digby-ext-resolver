@@ -86,6 +86,9 @@ const isSpan = (value) => Number.isFinite(value) && value >= 0;
  * stands. Of a damaged value only two things count: the keys it names as revoked, which only ever take trust away, and when the root
  * was last seen.
  *
+ * `names`: the other keys that can still be read in it and that don't count, by fingerprint. None of them is trusted, and none waits
+ * its 30 days any more. But Digby had them from sets of the root that were good, so IANA may be asked for just these (`waiting`).
+ *
  * A time that can't be true is unknown: a start that lies ahead of Digby's time, and an uptime of this boot that the machine hasn't
  * reached (a snapshot). Unknown is never "just now". The keys that waited since a start to come start over: nothing says whether a
  * set was missed. A start from before the first release stays, since a set may well begin before it: `slept` counts from the release.
@@ -115,6 +118,7 @@ function unpack(value, here) {
 		whole,
 		seen: { start: Number.isFinite(start) && !toCome ? start : null, boot: counts ? boot : null, uptime: counts ? uptime : null },
 		keys: taken,
+		names: entries.filter((entry) => entry !== null && entry.state !== "revoked" && !taken.includes(entry)).map(({ digest }) => digest),
 		note: whole ? noteOf(note) : null
 	};
 }
@@ -142,6 +146,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 	/** The keys by fingerprint: the built-in ones first, in their order. An entry is replaced, never changed. */
 	let held = byDigest(builtin());
 	const named = new Set(held.keys());
+	/** The keys that the stored value only names, see `unpack`: until the next good set, which says itself which keys wait. */
+	let names = new Set();
 	/** The newest valid set of the root: its start, and the machine's boot and uptime then. */
 	let newest = { start: null, boot: null, uptime: null };
 	/** The machine's uptime at the last good set of this run, or null; and how many there were. */
@@ -204,11 +210,14 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 		return true;
 	}
 
-	/** The state held of the key of a record, or undefined: a DNSKEY record, or a DS record with a SHA-256 digest. */
-	function stateOf(record) {
-		const { data } = record;
-		const digest = data.publicKey === undefined ? Buffer.from(data.digest).toString("hex") : keys.fingerprint(record).digest;
-		return held.get(digest)?.state;
+	/** The fingerprint of the key of a record: a DNSKEY record, or a DS record with a SHA-256 digest. */
+	const digestOf = (record) =>
+		record.data.publicKey === undefined ? Buffer.from(record.data.digest).toString("hex") : keys.fingerprint(record).digest;
+
+	/** Does the key of this fingerprint wait for its 30 days, or is it one that isn't held and that the stored value names? */
+	function waits(digest) {
+		const entry = held.get(digest);
+		return entry === undefined ? names.has(digest) : entry.state === "pending";
 	}
 
 	/**
@@ -236,8 +245,8 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 			stored = "unreadable";
 			return;
 		}
-		// Digby's time is never behind the root's line once that is loaded: a machine clock that is behind doesn't make a true start
-		// look like one to come.
+		// Digby's time is never behind the root's line once that is loaded, so a machine clock that is behind makes a true start look like
+		// one to come only when no line is stored, or for the day at most that the stored one is older than the start.
 		await time.load?.();
 		unread = false;
 		if (value === null) {
@@ -251,6 +260,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 		const ahead = newest.start !== null && (start === null || newest.start > start);
 		// A damaged value says nothing about which keys wait.
 		held = joined(byDigest(taken.keys), ahead || !taken.whole);
+		names = new Set(ahead ? [] : taken.names);
 		if (!ahead) newest = taken.seen;
 		if (taken.whole || !ahead) written = start;
 		if (!taken.whole && !ahead) mend = true;
@@ -285,11 +295,13 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 		 * Has this key revoked itself? Of a DNSKEY record of a supported algorithm, or a DS record with a SHA-256 digest; another DS
 		 * record tells nothing without its key.
 		 */
-		revoked: (record) => stateOf(record) === "revoked",
+		revoked: (record) => held.get(digestOf(record))?.state === "revoked",
 
-		/** Does the key of this record wait for its 30 days? Left out: does any? */
-		waiting: (record) =>
-			record === undefined ? [...held.values()].some(({ state }) => state === "pending") : stateOf(record) === "pending",
+		/**
+		 * Does the key of this record wait for its 30 days, or did it stand in a stored value of which it doesn't count? Left out: does any?
+		 * Digby has seen such a key in a good set of the root, so IANA's file may be asked for it at any time.
+		 */
+		waiting: (record) => (record === undefined ? [...held.keys(), ...names].some(waits) : waits(digestOf(record))),
 
 		/** How many good sets of the root have been seen in this run. */
 		sights: () => good,
@@ -386,6 +398,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 				mend = false;
 			}
 			if (older(start)) return;
+			names = new Set();
 			// A key may have been withdrawn in a set in between, which nobody here saw.
 			const missed = newest.start !== null && start - newest.start > rules.gap;
 			// The boot and the uptime are those of the last look: after a restart of the machine they are renewed for the same set too.

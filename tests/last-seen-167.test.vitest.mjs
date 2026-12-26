@@ -1,4 +1,19 @@
 /**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/last-seen-167.test.vitest.mjs
+ *	@Date: 2026-12-25T22:00:00-08:00 (1798264800)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T22:00:00-08:00 (1798264800)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
  * @fileoverview What is kept of when the root was last seen (CLDMV/digby#167): the stored value is read field by field, a damaged one
  * too, and a time that can't be true is unknown, never "just now".
  */
@@ -32,11 +47,21 @@ function waiting(at = NOW - 40 * DAY) {
 	return { tag, algorithm, digest, state: "pending", since: at, first: { at, start: at, ttl: 3600, by: [hex(old)] } };
 }
 
-/** A follower that has read `value`. */
-async function read(value, { wall = NOW, boot = "boot-2", uptime = 1_000_000, time } = {}) {
+/** A key that takes no time to wait: `state` is any but pending. */
+function standing(signer, state) {
+	const { tag, algorithm, digest } = keys.fingerprint(signer.key);
+	return { tag, algorithm, digest, state, since: NOW - 40 * DAY, first: null };
+}
+
+/** A follower that has read `value`, or that failed at the first try when it `fails`. */
+async function read(value, { wall = NOW, boot = "boot-2", uptime = 1_000_000, time, fails = false } = {}) {
+	let failing = fails;
 	const writes = [];
 	const memory = {
-		read: async () => structuredClone(value),
+		read: async () => {
+			if (failing) throw new Error("locked");
+			return structuredClone(value);
+		},
 		write: async (next) => void writes.push(next),
 		uptime: () => uptime,
 		boot: () => boot
@@ -49,7 +74,12 @@ async function read(value, { wall = NOW, boot = "boot-2", uptime = 1_000_000, ti
 		follow.seen({ records, signatures: [{ inception: start, originalTtl: 3600 }], by: [hex(old)] });
 	const held = () => follow.status().keys.find(({ digest }) => digest === hex(fresh))?.state;
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
-	return { follow, writes, see, held, settle };
+	/** The read works from now on, and is tried again. */
+	const again = () => {
+		failing = false;
+		return follow.load();
+	};
+	return { follow, writes, see, held, settle, again };
 }
 
 describe("a damaged value", () => {
@@ -171,5 +201,48 @@ describe("a time that can't be true", () => {
 		follow.keep();
 		await settle();
 		expect([writes[0]?.seen.boot, writes[0]?.seen.uptime]).toEqual([null, null]);
+	});
+});
+
+describe("a key that a stored value names and that doesn't count", () => {
+	const broken = { state: "gone" };
+	const recent = { start: NOW - DAY };
+
+	it.each([
+		["L22: one that waited, in a damaged value", () => whole(recent, waiting(), broken)],
+		["L23: one that was trusted, in a damaged value", () => whole(recent, standing(fresh, "valid"), broken)],
+		["L24: one that waited since a start to come", () => whole({ start: NOW + 400 * DAY }, waiting())]
+	])("%s: it isn't held, but IANA may be asked for it", async (_name, value) => {
+		const { follow, held } = await read(value());
+		expect([held(), follow.trusts(hex(fresh)), follow.waiting(fresh.ds(2)), follow.waiting()]).toEqual([undefined, false, true, true]);
+	});
+
+	it.each([
+		["L25: a revoked one", () => standing(fresh, "revoked")],
+		["L26: a built-in one", () => standing(old, "valid")]
+	])("%s is none", async (_name, one) => {
+		const { follow } = await read(whole(recent, one(), broken));
+		expect([follow.waiting(fresh.ds(2)), follow.waiting(old.ds(2)), follow.waiting()]).toEqual([false, false, false]);
+	});
+
+	it("L27: when no key can be read, the 60 days hold", async () => {
+		const { follow } = await read(damaged(recent));
+		expect([follow.waiting(), follow.slept()]).toEqual([false, false]);
+	});
+
+	it("L28: the next good set says which keys wait", async () => {
+		const { follow, see } = await read(whole(recent, waiting(), broken));
+		expect(follow.waiting()).toBe(true);
+		see(NOW - 3600, [old.key]);
+		expect(follow.waiting()).toBe(false);
+	});
+
+	it("L29: a good set seen before a late read counts, not the damaged value, and is written", async () => {
+		const { follow, see, again, writes, settle } = await read(whole(recent, waiting(), broken), { fails: true });
+		see(NOW - 3600, [old.key]);
+		await again();
+		follow.keep();
+		await settle();
+		expect([follow.waiting(), writes.length, writes[0]?.seen.start]).toEqual([false, 1, NOW - 3600]);
 	});
 });
