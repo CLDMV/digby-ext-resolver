@@ -548,6 +548,19 @@ describe("who asks", () => {
 });
 
 describe("what is learnt, and what runs", () => {
+	/** A world in which the check of example.com. is off, and a client has asked the forwarders for a name below it. */
+	async function excepted() {
+		const world = await signed();
+		const now = world.clock.wall();
+		const exceptions = [{ name: "example.com.", kind: "unchecked", from: now, until: now + 86_400, sample: "secret.example.com." }];
+		world.resolver.apply({ policy: BOTH(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
+		await world.clock.run(0);
+		await world.question("secret.example.com.");
+		// Without this an entry that isn't in force would make every "no" below look right.
+		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(true);
+		return world;
+	}
+
 	it("F38: a proof learnt on one way isn't used on the other", async () => {
 		const world = await signed();
 		await world.question("p1.example.com.");
@@ -566,31 +579,21 @@ describe("what is learnt, and what runs", () => {
 	});
 
 	it("F38b: the own set has entries of its own: a name only the forwarders were asked for isn't for the repair check", async () => {
-		const world = await signed();
-		const now = Math.floor(world.clock.wall() / 1000);
-		const exceptions = [{ name: "example.com.", kind: "unchecked", from: now, until: now + 86_400, sample: "secret.example.com." }];
-		world.resolver.apply({ policy: BOTH(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
-		await world.clock.run(0);
-		await world.question("secret.example.com.");
-		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(true);
+		const world = await excepted();
 		world.down.add(FWD).add(SECOND);
 		await until(world);
 		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
 	});
 
 	it("F38c: the repair check is told of the set that its round will run on, also just after the root was found", async () => {
-		const world = await signed();
-		const now = Math.floor(world.clock.wall() / 1000);
-		const exceptions = [{ name: "example.com.", kind: "unchecked", from: now, until: now + 86_400, sample: "secret.example.com." }];
-		world.resolver.apply({ policy: BOTH(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
-		await world.clock.run(0);
-		await world.question("secret.example.com.");
+		const world = await excepted();
 		world.down.add(FWD).add(SECOND).add(ROOT);
 		await until(world, "waiting");
 		world.down.delete(ROOT);
 		// Nothing looks meanwhile.
 		await world.clock.run(120_000);
 		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
+		expect(stateOf(world)).toBe("on");
 	});
 
 	it("F39: calls that are on their way when it starts end the old way, with an answer or without", async () => {
