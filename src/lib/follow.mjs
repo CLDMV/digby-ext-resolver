@@ -77,7 +77,7 @@ function noteOf(value) {
 	return isDigest(digest) && Number.isFinite(at) && HANDS.includes(by) ? { digest, at, by } : null;
 }
 
-/** The stored value as a whole, or null when any of it doesn't fit: then none of it is used. */
+/** The stored value as a whole, or null when any of it doesn't fit: then only its {@link revocations} are used. */
 function unpack(value) {
 	if (value === null || typeof value !== "object" || value.version !== VERSION) return null;
 	const { seen, keys } = value;
@@ -89,6 +89,14 @@ function unpack(value) {
 	if (new Set(entries.map((entry) => entry.digest)).size !== entries.length) return null;
 	return { seen: { start, boot, uptime }, keys: entries, note: noteOf(value.note) };
 }
+
+/** The keys that a damaged value still names as revoked. They only ever take trust away, so they count without the rest of it. */
+function revocations(value) {
+	return Array.isArray(value?.keys) ? value.keys.map(fit).filter((entry) => entry?.state === "revoked") : [];
+}
+
+/** Keys by fingerprint. */
+const byDigest = (entries) => new Map(entries.map((entry) => [entry.digest, entry]));
 
 /**
  * @param {object} options `keys` and `verify` are R7's, `time` `createTime`'s. `memory` is where the one value is kept:
@@ -107,7 +115,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			first: null
 		}));
 	/** The keys by fingerprint: the built-in ones first, in their order. An entry is replaced, never changed. */
-	let held = new Map(builtin().map((entry) => [entry.digest, entry]));
+	let held = byDigest(builtin());
 	const named = new Set(held.keys());
 	/** The newest valid set of the root: its start, and the machine's boot and uptime then. */
 	let newest = { start: null, boot: null, uptime: null };
@@ -147,6 +155,10 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		held.delete(entry.digest);
 		changed = true;
 	}
+
+	/** The fingerprints of these DNSKEY records. */
+	const digestsOf = (records) =>
+		new Set(records.filter((each) => keys.supports(each.data.algorithm)).map((each) => keys.fingerprint(each).digest));
 
 	/**
 	 * Is there room for one more key? When it is full, the key that was revoked longest ago goes that is neither built in nor in the
@@ -195,13 +207,14 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		const taken = unpack(value);
 		if (taken === null) {
 			stored = "unreadable";
+			held = joined(byDigest(revocations(value)), true);
 			return;
 		}
 		stored = null;
 		// Sets may have been seen since a first read failed.
 		const { start } = taken.seen;
 		const ahead = newest.start !== null && (start === null || newest.start > start);
-		held = joined(new Map(taken.keys.map((entry) => [entry.digest, entry])), ahead);
+		held = joined(byDigest(taken.keys), ahead);
 		if (!ahead) newest = taken.seen;
 		written = start;
 		if (taken.note !== null && (note === null || taken.note.at > note.at)) note = taken.note;
@@ -253,8 +266,7 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			const { tag, algorithm, digest } = keys.fingerprint(record);
 			const known = held.get(digest);
 			if (known?.state === "revoked") return "revoked";
-			const kept = new Set(present.filter((each) => keys.supports(each.data.algorithm)).map((each) => keys.fingerprint(each).digest));
-			if (known === undefined && !room(kept)) return "full";
+			if (known === undefined && !room(digestsOf(present))) return "full";
 			if (!stands(known)) put({ tag, algorithm, digest }, "valid");
 			note = { digest, at: time.wall(), by };
 			changed = true;
@@ -278,24 +290,27 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		},
 
 		/**
-		 * Look for keys that revoke themselves in a set as it came: whatever its date, and whoever else signed it.
+		 * Look for keys that revoke themselves in a set as it came: whatever its dates and Digby's time, and whoever else signed it.
 		 * @param {object} call the lookup's, for the checks
 		 * @param {{ records: object[], signatures: object[] }} set the DNSKEY records and the RRSIG records over them
+		 * @param {object[]} [offered] those of the records whose keys are looked at though they aren't held: somebody offers them. When
+		 *   there is no room for one, it isn't kept, and `take` has no room for it either
 		 */
-		async revoke(call, { records, signatures }) {
+		async revoke(call, { records, signatures }, offered = []) {
 			for (const record of records) {
 				const { flags, algorithm } = record.data;
 				if (!(flags & flag.sep) || !(flags & flag.revoke) || !keys.supports(algorithm)) continue;
-				const { digest } = keys.fingerprint(record);
-				const known = held.get(digest);
-				if (known === undefined || known.state === "revoked") continue;
-				const tag = wire().key.tag(record.data);
-				const own = signatures.filter((signature) => signature.data.keyTag === tag && signature.data.algorithm === algorithm);
+				const key = keys.fingerprint(record);
+				const known = held.get(key.digest);
+				if (known === undefined ? !offered.includes(record) : known.state === "revoked") continue;
+				const marked = wire().key.tag(record.data);
+				const own = signatures.filter((signature) => signature.data.keyTag === marked && signature.data.algorithm === algorithm);
 				for (const signature of own.slice(0, check.tag)) {
 					const { ok } = await verify.own(call, { zone: ".", records, signature, record });
 					if (!ok) continue;
-					const entry = held.get(digest);
+					const entry = held.get(key.digest);
 					if (entry !== undefined) put(entry, "revoked");
+					else if (offered.includes(record) && room(digestsOf(records))) put(key, "revoked");
 					break;
 				}
 			}

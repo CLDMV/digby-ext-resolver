@@ -325,9 +325,7 @@ describe("a pending key starts over", () => {
 describe("what is stored", () => {
 	it.each([
 		["K7a: nothing there", () => null, "none"],
-		["K7b: not an object", () => "keys", "unreadable"],
-		["K7c: an unknown version", ({ a }) => ({ ...value(entry(a, "revoked")), version: 2 }), "unreadable"],
-		["K7d: one entry with an unknown state", ({ a, b }) => value(entry(a, "revoked"), entry(b, "gone")), "unreadable"]
+		["K7b: not an object", () => "keys", "unreadable"]
 	])("%s: the built-in keys are used", async (name, stored, said) => {
 		const { world, kept, visit, a } = setup();
 		kept.value = stored(world.signers);
@@ -335,6 +333,19 @@ describe("what is stored", () => {
 		await visit(0);
 		expect([status(world).stored, status(world).anchors.map((each) => each.state)], name).toEqual([said, ["valid"]]);
 		expect(of(world, a), name).toBe("valid");
+		world.stop();
+	});
+
+	it.each([
+		["K7c: an unknown version", ({ a, b }) => ({ ...value(entry(a, "revoked"), entry(b, "valid")), version: 2 })],
+		["K7d: one entry with an unknown state", ({ a, b, c }) => value(entry(a, "revoked"), entry(b, "valid"), entry(c, "gone"))]
+	])("%s: what it has as revoked stays revoked, and nothing else in it counts", async (name, stored) => {
+		const { world, kept, visit, a, c } = setup({ ds: ({ a: first, c: third }) => [first.ds(2), third.ds(2)] });
+		kept.value = stored(world.signers);
+		world.zone.answer = silent;
+		await visit(0);
+		expect([status(world).stored, status(world).anchors.length], name).toEqual(["unreadable", 2]);
+		expect([of(world, a), of(world, c)], name).toEqual(["revoked", "valid"]);
 		world.stop();
 	});
 

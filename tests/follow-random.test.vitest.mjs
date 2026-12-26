@@ -182,13 +182,13 @@ async function run(seed, honest) {
 				if (forged) signature.data.signature = Uint8Array.from(signature.data.signature, (octet, at) => (at === 0 ? octet ^ 1 : octet));
 				signatures.push(signature);
 				const before = states().get(hex(signers[i]));
-				if (!forged && inDate && before !== undefined) signedRevocations.add(hex(signers[i]));
-				if (!forged && inDate && model.keys.has(i)) model.keys.set(i, { state: "revoked" });
+				if (!forged && before !== undefined) signedRevocations.add(hex(signers[i]));
+				if (!forged && model.keys.has(i)) model.keys.set(i, { state: "revoked" });
 			}
 			await follow.revoke({}, { records, signatures });
 			for (const each of delivered.keys) {
 				const digest = hex(signers[each[0]]);
-				if (signedRevocations.has(digest) && each[1] && !forged && inDate) {
+				if (signedRevocations.has(digest) && each[1] && !forged) {
 					expect(trusted().has(digest), `seed ${seed}: a key that revoked itself is trusted`).toBe(false);
 				}
 			}
