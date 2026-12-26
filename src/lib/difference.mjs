@@ -36,8 +36,11 @@ export const big = (offset) => Math.abs(offset) > limits.check.tolerance * 1000;
 /** Does a time that has certainly passed prove that the machine's clock is behind? Both in Unix seconds. */
 export const behind = (passed, machine) => passed > machine + limits.check.tolerance;
 
+/** The latest time that still counts as shortly after the root line. */
+export const latest = (line) => line + limits.time.near;
+
 /** Is `T` the root line or shortly after it? The right time is there once a new root signature was seen. */
-const soonAfter = (T, line) => line <= T && T <= line + limits.time.near;
+const soonAfter = (T, line) => line <= T && T <= latest(line);
 
 /** Is `T` where one server is enough: there, with an SOA from the root's own servers? */
 const nearLine = (T, { line, direct }) => direct === true && soonAfter(T, line);

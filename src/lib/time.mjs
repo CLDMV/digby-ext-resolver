@@ -26,7 +26,7 @@
  * advance, so their dates prove nothing about now.
  */
 
-import { asks, behind, big, candidate, judge, TEXTS, unconfirmed } from "./difference.mjs";
+import { asks, behind, big, candidate, judge, latest, TEXTS, unconfirmed } from "./difference.mjs";
 import { limits } from "./limits.mjs";
 import { near } from "./verify.mjs";
 
@@ -74,6 +74,8 @@ export const due = (stored, start) => stored === null || start - stored >= limit
 export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }) {
 	/** The newest root signature ever seen, or null. */
 	let newest = null;
+	/** An SOA of the root was accepted in this run. */
+	let heard = false;
 	/** Where the line runs from: it stood at `start` when the uptime was `at`. */
 	let anchor = null;
 	/** What the newest root signature showed about the machine's clock. */
@@ -291,6 +293,17 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		wall,
 
 		/**
+		 * Between which times a signature's dates may lie for a time server's name (rescue.mjs), or null while no SOA was accepted in this
+		 * run: from the root line to Digby's time, and where that is far behind the line, to shortly after the line.
+		 * @returns {{ from: number, to: number }|null} Unix seconds
+		 */
+		span() {
+			if (!heard) return null;
+			const from = passed();
+			return { from, to: state() === "root" ? latest(from) : wall() };
+		},
+
+		/**
 		 * A signature of the root's SOA was found good. One that began before the newest ever seen is dropped. Its dates have 32 bits and
 		 * are read as near the time that has certainly passed: near a machine's clock that is 68 years ahead they would lie in the next
 		 * century, and the line would never come back from there.
@@ -302,6 +315,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 			const start = near(inception, passed());
 			const end = near(expiration, start);
 			if (newest !== null && start < newest.start) return;
+			heard = true;
 			const ended = end < clock.wall() - limits.check.tolerance;
 			// Judged against the machine's clock alone, and it stays until the next one: a signature that doesn't come says nothing.
 			shown = behind(start, clock.wall()) ? "root" : ended ? "wrong" : "right";

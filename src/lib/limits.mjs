@@ -153,8 +153,9 @@ export const limits = freeze({
 	// written when it began that much later than the one stored. A time server's difference (difference.mjs): a `jump` of the machine's
 	// clock ends it; a correction forward of more than `free` needs a root signature within `confirm`; `near` is how far after the root
 	// line one server is enough, half a day between publications and two hours, and takes the place of `free` in forward mode; what an
-	// administrator said covers `drift` more for each day.
-	time: { root: 3_600, store: 86_400, jump: 1, free: 10_800, near: 50_400, confirm: 86_400, drift: 17 },
+	// administrator said covers `drift` more for each day. A time server's name answered while the clock is wrong (rescue.mjs) has no
+	// TTL above `ttl`, and the last `rescued` of those names are listed.
+	time: { root: 3_600, store: 86_400, jump: 1, free: 10_800, near: 50_400, confirm: 86_400, drift: 17, ttl: 60, rescued: 5 },
 	// Names that `hidden` stopped, listed in the status. A count.
 	hidden: { list: 20 },
 	// An administrator's entries for one domain. `longest`: seconds its check may be off; `lines` of keys in one entry; `list`
