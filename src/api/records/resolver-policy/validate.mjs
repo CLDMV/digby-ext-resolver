@@ -3,6 +3,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
+import { editor } from "../../../lib/edit.mjs";
 import { peek } from "../../../lib/live.mjs";
 import { read, TEXTS } from "../../../lib/policy.mjs";
 
@@ -16,7 +17,7 @@ function retest(current, next) {
 }
 
 export async function validate(mutation, current) {
-	await self.host.permissions.require("digby.resolver.edit", "resolver-policy");
+	await editor(self.host, "resolver-policy");
 	if (mutation.op === "delete") return;
 	const next = read({ ...current, ...mutation.fields });
 	if (next.policy === undefined) throw refuse(next.reason, next.field);

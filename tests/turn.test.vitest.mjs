@@ -11,7 +11,7 @@ const DEFAULT = read(null).policy;
 
 /** A turn over things the test sets, with what the resolver was told. */
 function world() {
-	const state = { rows: [], fails: false, reads: 0, ranges: ["10.0.0.0/8"], interfaces: HOME, now: 0, told: [], looks: 0 };
+	const state = { rows: [], fails: false, blind: false, reads: 0, ranges: ["10.0.0.0/8"], interfaces: HOME, now: 0, told: [], looks: 0 };
 	const turn = createTurn({
 		resolver: { apply: (wanted) => state.told.push(wanted), look: () => state.looks++ },
 		record: async () => {
@@ -19,7 +19,10 @@ function world() {
 			if (state.fails) throw new Error("read stand-in");
 			return state.rows;
 		},
-		ranges: async () => state.ranges,
+		ranges: async () => {
+			if (state.blind) throw new Error("setting stand-in");
+			return state.ranges;
+		},
 		interfaces: () => state.interfaces,
 		now: () => state.now
 	});
@@ -61,7 +64,7 @@ describe("the job", () => {
 		state.fails = true;
 		turn.mark("policy");
 		await turn.run();
-		expect([turn.stale(), policy().timeout]).toEqual([true, 400]);
+		expect([turn.stale(), policy()?.timeout]).toEqual([true, 400]);
 		for (const pause of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
 			const before = state.reads;
 			state.now += pause - 1;
@@ -76,6 +79,24 @@ describe("the job", () => {
 		state.now += 60_000;
 		await turn.run();
 		expect([turn.stale(), policy().timeout]).toEqual([false, 500]);
+	});
+
+	it("keeps the private ranges when the setting can't be read, and reads it again, the record not", async () => {
+		const { state, turn } = world();
+		const ranges = () => state.told.at(-1).ranges;
+		await turn.run();
+		state.blind = true;
+		state.ranges = ["203.0.113.0/24"];
+		turn.mark("ranges");
+		await turn.run();
+		expect([turn.stale(), ranges()]).toEqual([true, ["10.0.0.0/8"]]);
+		state.blind = false;
+		state.now += 4_999;
+		await turn.run();
+		expect(ranges()).toEqual(["10.0.0.0/8"]);
+		state.now += 1;
+		await turn.run();
+		expect([turn.stale(), ranges(), state.reads]).toEqual([false, ["203.0.113.0/24"], 1]);
 	});
 
 	it("has no policy when the record was never read", async () => {
