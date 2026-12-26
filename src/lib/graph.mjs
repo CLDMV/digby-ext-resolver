@@ -206,6 +206,7 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 			forward: { mode: forward.current().mode, ...forwarders() },
 			ranges: limited.status(),
 			where: where.status(),
+			families: servers.families.state(),
 			servers: servers.status(),
 			memory: { store: store.status(), proofs: proofs.status() },
 			bogus: { inside: resolve.bogus(), outside: resolve.bogus({ lan: false }) }

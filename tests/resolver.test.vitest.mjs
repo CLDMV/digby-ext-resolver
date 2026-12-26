@@ -109,11 +109,11 @@ describe("the whole set", () => {
 
 	it("keeps the last addresses when none can be read", async () => {
 		const world = await createWorld().start();
-		const mark = world.mark();
+		await world.question("www.plain.com.");
 		world.apply(policy(), { interfaces: [] });
 		world.apply(policy(), { interfaces: null });
 		await world.clock.run(0);
-		expect([world.resolver.status().reason, world.primes(mark)]).toEqual([null, 0]);
+		expect([world.resolver.status().reason, await world.forgotten()]).toEqual([null, false]);
 	});
 });
 

@@ -2,7 +2,7 @@
 
 The DNS engine is meant to hand the resolver a question it has no answer of its own for, and to get back one finished answer. This page says what is in that answer, how a chain of aliases is followed and where it ends, and what each failure means.
 
-So far this is the answering itself (`src/lib/answer.mjs`). The engine doesn't call it yet, no setting reaches it, and nothing is checked with DNSSEC, so no answer is marked as checked.
+This is the answering itself (`src/lib/answer.mjs`). With checking on, an answer that the signatures prove is marked as checked. How the parts are started and what a changed setting does is in [running](running.md). The engine doesn't call the resolver yet, and nothing is sent in the running service.
 
 ## What an answer holds
 
@@ -36,7 +36,7 @@ A question for the `CNAME` itself, or for all records of a name (`ANY`), is answ
 |---|---|
 | `timeout` | No answer came in the time there was, or the question was given up. The servers of the name may be down, or the connection to them slow. |
 | `unreachable` | The servers couldn't be reached. Look at the network connection and at any firewall on the way out. |
-| `bogus` | The DNSSEC check failed: the answer may have been tampered with, or the zone is set up wrongly. The check isn't built yet. |
+| `bogus` | The DNSSEC check failed: the answer may have been tampered with, or the zone is set up wrongly. |
 | `read-only` | This installation may not send anything out at the moment. |
 | `limit` | The question needed more work than one question gets: a chain that is too long or goes in a circle, too many steps or too many exchanges. |
 | `busy` | Too many questions are being worked on at once. It is worth trying again. |

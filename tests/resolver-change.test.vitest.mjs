@@ -63,12 +63,15 @@ describe("a change of the policy", () => {
 	});
 
 	it("W4b: an old set is stopped after 10 s, and there are never two of them", async () => {
-		const world = await createWorld({ tree: { drop: [PLAIN] } }).start(policy({ timeout: 4000 }));
-		// A question with no deadline of its own gets 4 s, so a longer one is given.
-		const slow = watched(world.resolve("www.plain.com.", { deadline: world.clock.now() + 30_000 }));
+		const world = await createWorld().start();
+		world.hold = true;
+		// With a deadline of its own, far off: only the set's end stops it.
+		const slow = watched(world.resolve("www.example.com.", { deadline: world.clock.now() + 60_000 }));
 		await world.clock.run(0);
+		expect(slow.done).toBe(null);
+		world.hold = false;
 		for (const minimise of [false, true, false]) {
-			world.apply(policy({ minimise, timeout: 4000 }));
+			world.apply(policy({ minimise }));
 			await world.clock.run(300);
 		}
 		expect(slow.done).toBe(null);
@@ -98,17 +101,23 @@ describe("a change of the policy", () => {
 	});
 
 	it("W6: an address in the same network is ours at once, a new network makes a new set, the same list nothing", async () => {
-		const world = await createWorld().start(policy(), { interfaces: [{ address: "203.0.113.100", prefix: 28 }] });
+		const all = [{ address: "0.0.0.0", port: 53 }];
+		const at = (...addresses) => ({ interfaces: addresses.map((address) => ({ address, prefix: 28 })) });
+		const world = createWorld();
+		world.listen(all);
+		world.apply(policy(), at("203.0.113.100"));
+		await world.clock.run(0);
 		await world.question("www.plain.com.");
-		const first = world.mark();
-		world.apply(policy(), { interfaces: [{ address: "203.0.113.101", prefix: 28 }] });
-		world.apply(policy(), { interfaces: [{ address: "203.0.113.101", prefix: 28 }] });
+		const ours = () => world.resolver.refusal({ to: [{ address: "203.0.113.101" }], tested: false, validation: "on" });
+		expect(ours()).toBe(null);
+		world.apply(policy(), at("203.0.113.101"));
+		expect(ours()).toEqual({ reason: "own" });
+		world.apply(policy(), at("203.0.113.101"));
 		await world.clock.run(0);
-		expect(world.primes(first)).toBe(0);
-		const second = world.mark();
-		world.apply(policy(), { interfaces: [{ address: "203.0.113.101", prefix: 28 }, { address: "203.0.113.10", prefix: 28 }] });
+		expect(await world.forgotten()).toBe(false);
+		world.apply(policy(), at("203.0.113.101", "203.0.113.10"));
 		await world.clock.run(0);
-		expect(world.primes(second)).toBe(1);
+		expect(await world.forgotten()).toBe(true);
 		// The server of plain.com. is now in one of the machine's networks, which a client outside is not sent to.
 		const mark = world.mark();
 		await world.question("mail.plain.com.", { client: "outside" });
@@ -117,10 +126,10 @@ describe("a change of the policy", () => {
 
 	it("a change that changes nothing keeps the set, however the lists are ordered", async () => {
 		const world = await createWorld().start(policy(), { ranges: ["10.0.0.0/8", "203.0.113.200/32"] });
-		const mark = world.mark();
+		await world.question("www.plain.com.");
 		world.apply({ ...policy(), limit: { memory: 33554432, total: 1500 } }, { ranges: ["203.0.113.200/32", "10.0.0.0/8"] });
 		await world.clock.run(0);
-		expect(world.primes(mark)).toBe(0);
+		expect(await world.forgotten()).toBe(false);
 	});
 });
 

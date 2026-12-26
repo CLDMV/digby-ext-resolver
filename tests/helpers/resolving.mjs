@@ -151,8 +151,16 @@ export function createWorld({ texts = tree(), zones = [], tree: treeOptions = {}
 			const { name, type } = wire.decode(call.data).questions[0];
 			return `${call.to.address} ${name.toLowerCase()} ${wire.type.mnemonic(type)}`;
 		});
-	/** How often a set asked the root for its servers: once for each new set that resolves by itself. */
-	world.primes = (since = 0) => world.sent(since).filter((each) => each.endsWith(" . NS")).length;
+	let asks = 0;
+	/**
+	 * Has the set in use forgotten what was learnt, that is, is it a new one? A new name below plain.com. is asked: a set that kept
+	 * its cuts asks plain.com.'s server alone, a new one com.'s too. Once a question below plain.com. has been asked.
+	 */
+	world.forgotten = async () => {
+		const since = exchange.calls.length;
+		await world.question(`n${asks++}.plain.com.`);
+		return world.sent(since).some((each) => each.startsWith("198.51.100.2 "));
+	};
 	/** Let the held checks answer, and those that follow. */
 	world.release = async () => {
 		world.hold = false;
