@@ -1,0 +1,112 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/repair-record.test.vitest.mjs
+ *	@Date: 2026-12-25T21:00:00-08:00 (1798261200)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T21:00:00-08:00 (1798261200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The composed leaves and the job about single domains (CLDMV/digby#16): the package's own delete, the test of keys,
+ * the following and the status.
+ */
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { self } from "@cldmv/rummage/runtime";
+import { UUID } from "@cldmv/rummage/uuid";
+import { ADMIN, compose, PERSON } from "./helpers/composed.mjs";
+import { view } from "../src/lib/view.mjs";
+
+const now = () => Math.floor(Date.now() / 1000);
+const LINE = `12345 13 2 ${"ab".repeat(32)}`;
+
+describe("the composed package", () => {
+	let t;
+	beforeAll(async () => {
+		t = await compose();
+		await t.started();
+	}, 300_000);
+	afterAll(() => {
+		vi.useRealTimers();
+		return t?.close();
+	});
+
+	const save = (fields) => t.as(ADMIN).invoke("records.apply", { recordType: "resolver-trust", op: "create", id: UUID.TB().toString(), fields });
+	const change = (id, fields) => t.as(ADMIN).invoke("records.apply", { recordType: "resolver-trust", op: "update", id, fields });
+	const rows = () =>
+		t.storage.raw
+			.prepare("SELECT id, data FROM store__records WHERE record_type = 'resolver-trust' AND deleted_at IS NULL")
+			.all()
+			.map((row) => ({ id: row.id, ...JSON.parse(row.data) }));
+	/** The rows as the package reads them. */
+	const read = () => t.live(() => self.host.records.query("resolver-trust"));
+	const off = (more = {}) => ({ name: "broken.example.", kind: "unchecked", until: now() + 100, ...more });
+
+	it("D4d: takes an entry away whose time is over", async () => {
+		await save(off());
+		await t.tick();
+		expect(rows()).toHaveLength(1);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 200_000);
+		try {
+			await t.tick();
+			await vi.waitFor(() => expect(rows()).toEqual([]), { timeout: 10_000 });
+		} finally {
+			vi.useRealTimers();
+		}
+		await t.tick();
+	});
+
+	it("D4b: leaves one that was saved again since it was read", async () => {
+		await save(off());
+		const [before] = await read();
+		await change(before.id, { note: "renewed" });
+		await expect(t.live(({ peek }) => peek().remove(before))).rejects.toThrow();
+		expect(rows()).toHaveLength(1);
+		const [after] = await read();
+		await t.live(({ peek }) => peek().remove(after));
+		expect(rows()).toEqual([]);
+		await t.tick();
+	});
+
+	it("D11: tries keys for a person with the permission only", async () => {
+		const tried = (args, who) => t.actions.act("resolver.trust.test", [args], who);
+		const args = { name: "example.com.", keys: [LINE] };
+		for (const who of [PERSON, null]) await expect(tried(args, who)).rejects.toThrow();
+		await expect(tried(args, { ...ADMIN, readOnly: true })).rejects.toMatchObject({ code: "read-only" });
+		await expect(tried({ ...args, keys: ["nonsense"] }, ADMIN)).rejects.toMatchObject({ code: "line", field: "keys.0" });
+		expect(await tried(args, ADMIN)).toEqual({ ok: false, reason: "key" });
+		await expect(t.run(() => self.resolver.trust.test(args))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+	});
+
+	it("D12: tells the server, which alone may follow", async () => {
+		await expect(t.run(() => self.resolver.trust.follow(() => {}))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+		const told = [];
+		const end = await t.api.resolver.trust.follow(({ names }) => told.push(...names));
+		await save(off());
+		await t.tick();
+		await vi.waitFor(() => expect(told).toEqual(["broken.example."]));
+		end();
+		const [row] = rows();
+		await t.as(ADMIN).invoke("records.apply", { recordType: "resolver-trust", op: "delete", id: row.id });
+		await t.tick();
+		expect(told).toEqual(["broken.example."]);
+	});
+
+	it("D13: lists the entries for the health extension and who may change them, not for everybody", async () => {
+		await save(off());
+		await t.tick();
+		expect((await t.status(ADMIN)).trust).toMatchObject([{ name: "broken.example.", kind: "unchecked", damaged: null }]);
+		expect((await t.status(PERSON)).trust).toBeUndefined();
+		const full = { trust: [{ name: "a.example.", kind: "keys", until: null, damaged: null }] };
+		const beside = { problem: null, stale: false };
+		expect(["everybody", "health", "admin"].map((who) => view(full, beside, who).trust)).toEqual([undefined, full.trust, full.trust]);
+	});
+});
