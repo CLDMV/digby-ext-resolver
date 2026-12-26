@@ -19,7 +19,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { asks, candidate, fits, judge, TEXTS, unconfirmed } from "../src/lib/difference.mjs";
+import { asks, behind, big, candidate, fits, judge, TEXTS, unconfirmed } from "../src/lib/difference.mjs";
 import { limits } from "../src/lib/limits.mjs";
 
 const HOUR = 3_600;
@@ -39,7 +39,6 @@ const facts = (seconds, over) => ({
 	direct: false,
 	forwarded: false,
 	said: null,
-	confirmed: false,
 	expired: false,
 	known: true,
 	...over
@@ -131,21 +130,32 @@ describe("whether it may be used", () => {
 	});
 
 	it.each([
-		["as far as needs none", -limits.time.free, {}, null],
-		["a second further", -limits.time.free - 1, {}, "unconfirmed"],
-		["further, confirmed", -5 * DAY, { confirmed: true }, null],
-		["further, while there is time for it", -5 * DAY, { expired: false }, null],
-		["forwarded, as far as needs none", -limits.time.near, { forwarded: true }, null],
-		["forwarded, a second further", -limits.time.near - 1, { forwarded: true }, "unconfirmed"]
-	])("behind: %s", (_name, seconds, over, expected) => {
-		const found = judge(ahead(seconds), facts(seconds, { expired: true, ...over }));
+		["as far as needs none", -limits.time.free, 0, {}, null],
+		["a second further", -limits.time.free - 1, 0, {}, "unconfirmed"],
+		["further, and the line proves it", -5 * DAY, -5 * DAY, {}, null],
+		["further, as far after the line as the proof reaches", -5 * DAY - limits.time.near + HOUR, -5 * DAY, {}, null],
+		["further, a second more than that", -5 * DAY - limits.time.near + HOUR - 1, -5 * DAY, {}, "unconfirmed"],
+		["further, and the line is as far ahead as the tolerance", -4 * HOUR, -HOUR - limits.check.tolerance, {}, "unconfirmed"],
+		["further, while there is time for it", -5 * DAY, 0, { expired: false }, null],
+		["forwarded, as far as needs none", -limits.time.near, 0, { forwarded: true }, null],
+		["forwarded, a second further", -limits.time.near - 1, 0, { forwarded: true }, "unconfirmed"]
+	])("behind: %s", (_name, seconds, machine, over, expected) => {
+		const found = judge(ahead(seconds), facts(machine, { expired: true, ...over }));
 		expect(found).toEqual(expected === null ? { use: true, by: "digby", why: null } : { use: false, by: null, why: expected });
 	});
 
 	it("says of a correction forward whether it needs a confirmation", () => {
-		expect([unconfirmed(-limits.time.free * 1000, false), unconfirmed(-limits.time.free * 1000 - 1, false)]).toEqual([false, true]);
-		expect([unconfirmed(-limits.time.near * 1000, true), unconfirmed(-limits.time.near * 1000 - 1, true)]).toEqual([false, true]);
-		expect(unconfirmed(20 * DAY * 1000, false), "one backwards").toBe(false);
+		const needs = (offset, forwarded) => unconfirmed(offset, facts(0, { forwarded }));
+		expect([needs(-limits.time.free * 1000, false), needs(-limits.time.free * 1000 - 1, false)]).toEqual([false, true]);
+		expect([needs(-limits.time.near * 1000, true), needs(-limits.time.near * 1000 - 1, true)]).toEqual([false, true]);
+		expect(needs(20 * DAY * 1000, false), "one backwards").toBe(false);
+	});
+
+	it("says what is big and what proves a clock behind", () => {
+		const { tolerance } = limits.check;
+		const limit = tolerance * 1000;
+		expect([limit, -limit, limit + 1, -limit - 1].map(big)).toEqual([false, false, true, true]);
+		expect([behind(LINE, LINE - tolerance), behind(LINE, LINE - tolerance - 1)]).toEqual([false, true]);
 	});
 
 	it("ahead: used when the start is known, else not", () => {

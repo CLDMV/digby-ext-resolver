@@ -26,7 +26,7 @@
  * advance, so their dates prove nothing about now.
  */
 
-import { asks, candidate, judge, TEXTS, unconfirmed } from "./difference.mjs";
+import { asks, behind, big, candidate, judge, TEXTS, unconfirmed } from "./difference.mjs";
 import { limits } from "./limits.mjs";
 import { near } from "./verify.mjs";
 
@@ -49,9 +49,6 @@ const word = (value) =>
 	(value.kind === "accept" || value.kind === "refuse") &&
 	Number.isFinite(value.offset) &&
 	Number.isFinite(value.at);
-
-/** Is a difference, in milliseconds, more than the checks allow anyway? */
-const big = (offset) => Math.abs(offset) > limits.check.tolerance * 1000;
 
 /** A difference in words for the log: whole days from two days on, else minutes. */
 function spoken(offset) {
@@ -96,9 +93,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 	/** An SOA came from the root's own servers in this run; the newest one came from a forwarder. */
 	let direct = false;
 	let forwarded = false;
-	/** The machine's base when a root signature last proved its clock behind, or null. */
-	let confirmed = null;
-	/** Since when a correction forward is used that nothing has confirmed: `{ at, base }`, or null. */
+	/** When a correction forward that nothing confirms was first used since the machine's clock last jumped: `{ at, base }`, or null. */
 	let unsure = null;
 	/** The start is known: stored as proven, or a root signature of this run hadn't ended. */
 	let known = false;
@@ -115,8 +110,6 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 	const line = () => (anchor === null ? null : anchor.start + (up() - anchor.at));
 	/** A time that has certainly passed, in whole seconds: the line, but never before the floor. */
 	const passed = () => Math.floor(Math.max(floor, line() ?? floor));
-	/** Does a root signature that begins then prove that the machine's clock is behind? */
-	const behind = (start) => start > clock.wall() + limits.check.tolerance;
 	/** Take another anchor only if it puts the line later: the line never goes back. */
 	function raise(start, at) {
 		const now = line();
@@ -173,8 +166,10 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		return other !== null && Number.isFinite(other.offset) && big(other.offset) && !jumped(other.base);
 	};
 
-	/** Whole seconds: the later of the machine's clock, less the difference in use, and the root line. */
-	const wall = () => Math.max(Math.floor(clock.wall() - used() / 1000), passed());
+	/** The later of the machine's clock, less the difference in use, and the root line; without the floor. */
+	const free = () => Math.max(clock.wall() - used() / 1000, line() ?? -Infinity);
+	/** Whole seconds: that, and never before the floor. */
+	const wall = () => Math.floor(Math.max(floor, free()));
 
 	/** The state, the first that fits. */
 	function state() {
@@ -207,7 +202,6 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 	/** Judges the difference anew: at each reading and each root signature, and when the administrator has spoken. */
 	function settle(note) {
 		const gone = judged !== null && big(judged.found.offset) && jumped(judged.found.base) ? judged.found : undefined;
-		if (confirmed !== null && jumped(confirmed)) confirmed = null;
 		if (unsure !== null && jumped(unsure.base)) unsure = null;
 		const machine = clock.wall();
 		let found = candidate(reading, { machine, line: passed(), direct });
@@ -217,22 +211,21 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 			last = found;
 			if (noted === null || noted.since !== found.since) noted = { since: found.since, at: clock.now() };
 			const expired = unsure !== null && clock.now() - unsure.at > limits.time.confirm * 1000;
-			const verdict = judge(found, {
+			const facts = {
 				machine,
 				line: passed(),
 				end: newest?.end ?? null,
 				direct,
 				forwarded,
 				said,
-				confirmed: confirmed !== null,
 				expired,
 				known
-			});
+			};
+			const verdict = judge(found, facts);
 			judged = { found, ...verdict };
-			// One deadline for every correction that nothing has confirmed, whatever its size.
-			// A reading that was refused isn't one that needs none.
-			if (verdict.use && !unconfirmed(found.offset, forwarded)) unsure = null;
-			else if (verdict.by === "digby" && confirmed === null) unsure ??= { at: clock.now(), base: offsetOfClocks() };
+			// One deadline for every correction that nothing confirms, whatever its size and whatever was said in between. Only a jump
+			// starts a new one: without one a clock falls behind only while its machine is paused, and the next root signature proves that.
+			if (verdict.by === "digby" && unconfirmed(found.offset, facts)) unsure ??= { at: clock.now(), base: offsetOfClocks() };
 			// The clock is right: what was said about a wrong one is over.
 			if (said !== null && verdict.use && !big(found.offset) && !waits()) {
 				said = null;
@@ -269,7 +262,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 			if (newest !== null && value.start <= newest.start) return;
 			newest = { start: value.start, end: value.end };
 			// Its end says nothing: how old it is depends on how long Digby was off.
-			if (behind(value.start)) shown = "root";
+			if (behind(value.start, clock.wall())) shown = "root";
 		} catch {
 			// Unreadable counts as none.
 		}
@@ -286,7 +279,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 		timers: clock.timers,
 
 		/** Where the time is: the steady clock and, both in seconds, the time without the floor. For `moved`. */
-		mark: () => ({ at: clock.now() / 1000, free: Math.max(clock.wall() - used() / 1000, line() ?? -Infinity) }),
+		mark: () => ({ at: clock.now() / 1000, free: free() }),
 
 		/**
 		 * How many seconds the time jumped between two marks: what the steady clock doesn't explain. That it stands still at the floor is
@@ -311,11 +304,7 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 			if (newest !== null && start < newest.start) return;
 			const ended = end < clock.wall() - limits.check.tolerance;
 			// Judged against the machine's clock alone, and it stays until the next one: a signature that doesn't come says nothing.
-			shown = behind(start) ? "root" : ended ? "wrong" : "right";
-			if (behind(start)) {
-				confirmed = offsetOfClocks();
-				unsure = null;
-			}
+			shown = behind(start, clock.wall()) ? "root" : ended ? "wrong" : "right";
 			if (!ended) known = true;
 			forwarded = relayed;
 			if (!relayed) direct = true;
@@ -370,6 +359,8 @@ export function createTime({ clock, floor = FLOOR, memory = {}, say = () => {} }
 
 		/** Takes back what was said. A write that fails costs nothing but that it is asked for again after a restart. */
 		async clear({ who }) {
+			// What is stored has to be known, or it would come back when it is read.
+			await (loading ??= read());
 			const done = write({ said: null });
 			await done.catch(() => {
 				said = null;

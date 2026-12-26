@@ -18,10 +18,12 @@ A difference is used only when the time it gives lies between the start of the n
 |---|---|
 | off by up to 5 minutes | yes |
 | behind by up to 3 hours | yes |
-| behind by more | yes, and dropped again after a day unless a root signature confirms it. Where the root's records come from a forwarder, up to 14 hours need no confirmation |
+| behind by more | yes, and dropped again after a day unless the root's signature confirms it. It does when it shows that the clock is behind, and only up to 14 hours after its start. Where the root's records come from a forwarder, up to 14 hours need no confirmation |
 | ahead | yes, when Digby has seen a root signature before, or one that hasn't ended yet by the machine's clock |
 
 A difference of more than 5 minutes needs two time servers that agree. One is enough when its time lies no more than 14 hours after the start of the root signature, and the root's records came from the root's own servers.
+
+The day for a confirmation starts with the first such correction. What the time servers say in between starts no new one, only a jump of the machine's clock does.
 
 ## What isn't, and the button
 

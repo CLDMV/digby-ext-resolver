@@ -363,6 +363,34 @@ describe("a correction forward that needs a confirmation", () => {
 		expect(used).toEqual(Array.from({ length: 31 }, (_, hour) => hour <= 24));
 	});
 
+	it("K15c: a clock proven 10 minutes behind isn't one that is 12 days behind", () => {
+		const made = machine({ off: -600 });
+		const both = () => {
+			made.sign({ at: made.real() });
+			made.says(-600);
+			const honest = made.stands()[0];
+			made.says(-600 - 12 * DAY);
+			return [honest, ...made.stands()];
+		};
+		expect(both()).toEqual(["digby", "digby", null, false, "corrected"]);
+		made.clock.advance((limits.time.confirm + 1) * 1000);
+		expect(both()).toEqual(["digby", null, "unconfirmed", true, "root"]);
+		expect(made.time.wall()).toBe(made.real());
+	});
+
+	it("K15d: a reading in between that says the clock is right starts no new day", () => {
+		const made = machine();
+		made.sign();
+		const used = [];
+		for (let hour = 0; hour <= 30; hour++) {
+			made.says(0, { servers: 1 });
+			made.says(-5 * DAY);
+			used.push(made.stands()[0] === "digby");
+			made.clock.advance(HOUR * 1000);
+		}
+		expect(used).toEqual(Array.from({ length: 31 }, (_, hour) => hour <= 24));
+	});
+
 	it.each([
 		["2 hours behind", 2 * HOUR, false],
 		["10 hours behind with a forwarded SOA", 10 * HOUR, true]
@@ -458,6 +486,16 @@ describe("the button", () => {
 		made.clock.shift(FAR);
 		made.says(FAR, { servers: 1 });
 		expect(made.stands()).toEqual([null, "alone", true, "wrong"]);
+	});
+
+	it("K20b: clear takes back a stored word that wasn't read yet", async () => {
+		const made = machine({ off: FAR, value: yesterday({ said: { kind: "refuse", offset: FAR, at: T } }) });
+		await made.time.clear({ who: "the owner" });
+		await made.time.load();
+		made.sign({ forwarded: true });
+		made.says(FAR, { servers: 1 });
+		expect(made.stands()).toEqual([null, "alone", true, "wrong"]);
+		expect(made.memory.value.said).toBe(undefined);
 	});
 
 	it("K26: the daily write keeps what was said", async () => {
@@ -577,6 +615,8 @@ async function run(seed, seen, { blind = false } = {}) {
 	await made.time.load();
 	let boots = 1;
 	let held = null;
+	/** Since when, by the steady clock, a time is in use that no root signature can confirm, and the machine's base then. */
+	let far = null;
 	const wrong = [];
 	const count = (what) => (seen[what] = (seen[what] ?? 0) + 1);
 	const turn = () => {
@@ -593,6 +633,15 @@ async function run(seed, seen, { blind = false } = {}) {
 		// Every signature of the model lasts 13 days, the stored ones included.
 		if (root !== null && by !== null && wall > made.clock.wall() + limits.check.tolerance && wall > root + 13 * DAY + limits.check.tolerance)
 			wrong.push(`${seed}/${at}: a reading put the time after the end of the root signature`);
+		if (far !== null && Math.abs(far.base - made.base()) > 1000) far = null;
+		const machineSays = made.clock.wall();
+		const beyond = Math.max(made.real(), machineSays) + limits.time.near + 1;
+		if (by === "digby" && machineSays - offset > beyond) {
+			count("forged far ahead");
+			far ??= { at: made.clock.now(), base: made.base() };
+			const late = made.clock.now() - far.at > limits.time.confirm * 1000;
+			if (late) wrong.push(`${seed}/${at}: a time nothing confirms is in use for over a day`);
+		}
 		return { wall, offset, ask };
 	};
 
@@ -605,7 +654,7 @@ async function run(seed, seen, { blind = false } = {}) {
 		if (event === "old") made.sign({ at: made.real() - DAY * (1 + random.int(40)), forwarded: random.int(3) === 0 });
 		if (event === "honest") held = made.reading(-(made.real() - made.clock.wall()), { servers: 1 + random.int(2) });
 		if (event === "forged")
-			held = made.reading(pick([off + 3 * DAY, off - 5 * HOUR, random.int(2 * YEAR) - YEAR]), {
+			held = made.reading(pick([off + 3 * DAY, off - 5 * HOUR, off - DAY * (1 + random.int(11)), random.int(2 * YEAR) - YEAR]), {
 				servers: 1 + random.int(2),
 				waiting: pick([null, random.int(40 * DAY) - 20 * DAY])
 			});
@@ -626,6 +675,7 @@ async function run(seed, seen, { blind = false } = {}) {
 		if (event === "restart" || event === "reboot") {
 			if (event === "reboot") made.memory.reboot(`boot-${++boots}`);
 			await made.start();
+			far = null;
 		}
 		if (event === "press" && made.time.difference().ask) {
 			const shown = made.time.difference().offset;
@@ -655,7 +705,8 @@ describe("seeded runs against a model that knows the true time", () => {
 			const wrong = [];
 			for (let seed = block * 50 + 1; seed <= block * 50 + 50; seed++) wrong.push(...(await run(seed, seen)));
 			process.stdout.write(`time-measured: seeds ${block * 50 + 1} to ${block * 50 + 50}: ${JSON.stringify(seen)}\n`);
-			for (const what of [...EVENTS, "state corrected", "state doubt", "why alone", "why line", "right at the end", "asked at the end"])
+			const verdicts = ["state corrected", "state doubt", "why alone", "why line"];
+			for (const what of [...EVENTS, ...verdicts, "forged far ahead", "right at the end", "asked at the end"])
 				expect(seen[what] ?? 0, what).toBeGreaterThan(0);
 			expect(wrong.slice(0, 5)).toEqual([]);
 		},

@@ -20,7 +20,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN, compose, PERSON } from "./helpers/composed.mjs";
+import { ADMIN, compose, DEFAULTS, PERSON } from "./helpers/composed.mjs";
 
 const KINDS = ["accept", "refuse", "clear"];
 const READER = Object.freeze({ ...ADMIN, readOnly: true });
@@ -32,8 +32,18 @@ describe("the clock's leaves", () => {
 	const reached = [];
 	let refusal = null;
 	let real;
+	/** How often rummage's time service looked at the machine's clock. Its timers never fire, so only a caller makes it look. */
+	let looks = 0;
+	const clock = {
+		timers: { setTimeout: () => ({ unref() {} }), clearTimeout() {} },
+		known: [...DEFAULTS],
+		wall: () => {
+			looks++;
+			return Date.now();
+		}
+	};
 	beforeAll(async () => {
-		t = await compose();
+		t = await compose({ clock });
 		await t.started();
 		await t.live(({ hold, peek }) => {
 			real = peek();
@@ -50,6 +60,12 @@ describe("the clock's leaves", () => {
 	});
 
 	const act = (kind, who) => t.actions.act(`resolver.clock.${kind}`, kind === "clear" ? [] : [{ offset: 3600 }], who);
+
+	it("K18: the job reads rummage's time service at a turn", async () => {
+		const before = looks;
+		await t.tick();
+		expect(looks).toBeGreaterThan(before);
+	});
 
 	it("K20c: takes an administrator's word, with who it was", async () => {
 		for (const kind of KINDS) await act(kind, ADMIN);
