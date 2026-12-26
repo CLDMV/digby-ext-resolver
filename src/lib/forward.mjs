@@ -14,8 +14,9 @@
  */
 
 /**
- * @fileoverview The forwarders that take every name that has no route (design 10): the list as the administrator gave it, and
- * whether it can be used. Which of them a client may be sent to is said by where.mjs.
+ * @fileoverview The forwarders that take every name that has no route (design 10): the list as the administrator gave it, whether
+ * it can be used, the test before it is saved and what status says of them. Which of them a client may be sent to is said by
+ * where.mjs.
  */
 
 import { limits } from "./limits.mjs";
@@ -72,4 +73,87 @@ export function createForward({ ranges, own }) {
 		/** `{ mode: "recursive" }`, `{ mode: "forward", servers }` or `{ mode: "unusable" }`, which it is before the first `set`. */
 		current: () => held
 	});
+}
+
+/** One server, whatever way its address is written. */
+const keyOf = (address, port) => `${addressKey(address)} ${port}`;
+
+/**
+ * The test of a list before it is saved (design 11.1). Each server by itself: does it ask us back, and what does it give of the root's
+ * keys? Nothing is noted of it. What was found is kept in memory, for `passes`.
+ * @param {object} options `clock` with `now`, `back` from back.mjs, `own` from where.mjs, `anchors` from anchors.mjs
+ */
+export function createTrial({ clock, back, own, anchors }) {
+	const tested = new Map();
+	const NOTHING = { reached: false, tcp: false, dnssec: false, elapsed: null };
+
+	/** Older than `forward.tested` counts for nothing. */
+	const old = (result) => clock.now() - result.at > limits.forward.tested;
+
+	async function one(each) {
+		const { address, port } = entry(each);
+		let found;
+		if (own.has({ address, port })) found = { ...NOTHING, loop: true };
+		else {
+			const server = Object.freeze({ address, port, origin: "none", route: "forward", from: null });
+			const loop = await back.probe(server);
+			// What would come from a server that asks us is ours.
+			found = loop ? { ...NOTHING, loop } : { ...(await anchors.one(server)), loop };
+		}
+		const { reached, loop, dnssec, tcp, elapsed } = found;
+		tested.set(keyOf(address, port), { at: clock.now(), reached, loop, dnssec });
+		return Object.freeze({ address, port, reached, loop, dnssec, tcp, elapsed });
+	}
+
+	/** Why a server's last test doesn't let it be saved, or null. */
+	function reasonOf(result, validation) {
+		if (result === undefined) return "untested";
+		if (old(result)) return "old";
+		if (result.loop) return "loop";
+		if (!result.reached) return "silent";
+		return result.dnssec || validation === "off" ? null : "unsigned";
+	}
+
+	return Object.freeze({
+		/** @returns {Promise<object[]>} `{ address, port, reached, loop, dnssec, tcp, elapsed }` for each entry of `to` */
+		test({ to }) {
+			for (const [key, result] of tested) if (old(result)) tested.delete(key);
+			return Promise.all(to.map(one));
+		},
+
+		/** @returns {{ address: string, port: number, reason: string } | null} the first of `to` that doesn't pass, or null */
+		passes({ to, validation }) {
+			for (const each of to) {
+				const { address, port } = entry(each);
+				const reason = reasonOf(tested.get(keyOf(address, port)), validation);
+				if (reason !== null) return { address, port, reason };
+			}
+			return null;
+		}
+	});
+}
+
+/**
+ * What `status.forward` says.
+ * @param {object} options `forward` from createForward, `watch` from watch.mjs, `back` from back.mjs, `anchors` from anchors.mjs
+ * @returns {() => { servers: object[], dnssec: boolean | null }} `since` on the clock of watch.mjs and back.mjs: since when it is down,
+ *   away or asking, else null; `back`: it asks Digby. `dnssec` false: the root's keys came without any signature, and nothing can be checked
+ */
+export function createForwardStatus({ forward, watch, back, anchors }) {
+	return () => {
+		const now = forward.current();
+		const seen = new Map(watch.status().map((each) => [keyOf(each.address, each.port), each]));
+		const servers = (now.mode === "forward" ? now.servers : []).map(({ address, port }) => {
+			const each = seen.get(keyOf(address, port));
+			const loop = back.has(address, port);
+			const down = loop || each?.down === true;
+			const away = !down && each?.away === true;
+			const silent = down || each?.mute === true;
+			const reason = loop ? "loop" : !down && !away ? null : silent ? "silent" : "rcode";
+			const since = loop ? back.since({ address, port }) : (each?.since ?? null);
+			return { address, port, down, away, reason, since, back: loop };
+		});
+		const { state, reason } = anchors.status();
+		return { servers, dnssec: state === "known" ? true : reason === "unsigned" ? false : null };
+	};
 }

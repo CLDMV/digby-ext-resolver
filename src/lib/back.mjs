@@ -101,6 +101,27 @@ export function createBack({ clock, random, ask, own }) {
 		}
 	}
 
+	/**
+	 * Send one test name, and remember it for its time. `zone` is what it lies below, `test` what is told when it arrives.
+	 * @returns {Promise<void> | undefined} when its exchange is over; undefined when nothing went
+	 */
+	function dispatch(server, zone, cut, lan, test) {
+		const name = `${madeUp(random)}.${zone}`;
+		const type = wire().constants.type().A;
+		let sent;
+		try {
+			const packet = wire().encode({ id: 0, flags: {}, questions: [{ name, type, class: wire().constants.class().IN }], edns: null });
+			sent = read(packet);
+		} catch {
+			// A zone so long that the name doesn't fit.
+			return undefined;
+		}
+		expire();
+		if (tests.size >= back.names) tests.delete(tests.keys().next().value);
+		tests.set(sent.key, { until: clock.now() + probe.wait + LATE, server, sent, asks: false, ...test });
+		return send(server, name, type, cut, lan);
+	}
+
 	/** Send a test name to a server, at most one in `window` for each server and kind. */
 	function test(server, kind, lan, window) {
 		if (stopped) return;
@@ -117,20 +138,7 @@ export function createBack({ clock, random, ask, own }) {
 
 		// A server of a route is sent nothing but names of its zone.
 		const zone = onInternet(server) ? null : (server.from?.zone ?? null);
-		const name = `${madeUp(random)}.${zone === null || zone === "." ? "invalid." : zone}`;
-		const type = wire().constants.type().A;
-		let sent;
-		try {
-			const packet = wire().encode({ id: 0, flags: {}, questions: [{ name, type, class: wire().constants.class().IN }], edns: null });
-			sent = read(packet);
-		} catch {
-			// A zone so long that the name doesn't fit.
-			return;
-		}
-		expire();
-		if (tests.size >= back.names) tests.delete(tests.keys().next().value);
-		tests.set(sent.key, { until: now + probe.wait + LATE, server, kind, sent, asks: false });
-		send(server, name, type, zone ?? ".", lan);
+		dispatch(server, zone === null || zone === "." ? "invalid." : zone, zone ?? ".", lan, { kind });
 	}
 
 	async function send(server, name, type, cut, lan) {
@@ -158,12 +166,20 @@ export function createBack({ clock, random, ask, own }) {
 		const { server } = test;
 		const sender = addressKey(from?.address);
 		if (sender === null) return;
+		// A probe only says that the name came back: nothing is marked and nothing is taken for ourselves.
+		if (test.kind === "probe") {
+			if (at(server, from.address) || same(test.sent, query)) test.hit();
+			return;
+		}
 		if (at(server, from.address)) {
 			test.asks = true;
 			own.drop(server);
 			if (onInternet(server)) return;
 			for (const [id, mark] of marks) if (!live(mark)) marks.delete(id);
-			marks.set(idOf(server), { address: sender, until: clock.now() + back.keep });
+			const id = idOf(server);
+			// Dated from the first time it was seen to ask, not from the last.
+			const since = marks.get(id)?.since ?? clock.now();
+			marks.set(id, { address: sender, since, until: clock.now() + back.keep });
 		} else if (test.kind === "own" && same(test.sent, query) && !test.asks && !marked(server)) own.add(server);
 	}
 
@@ -229,6 +245,22 @@ export function createBack({ clock, random, ask, own }) {
 		},
 
 		asks,
+
+		/**
+		 * Does this server ask us for what it doesn't know? For the test of a forwarder: two test names, one below `invalid.` and one
+		 * below `com.` for a router that answers the first itself. Nothing is noted of the server.
+		 * @returns {Promise<boolean>} whether one of them arrived, from its address or as the very packet that went to it
+		 */
+		async probe(server) {
+			if (stopped) return false;
+			let came = false;
+			const hit = () => (came = true);
+			await Promise.all(["invalid.", "com."].map((zone) => dispatch(server, zone, ".", true, { kind: "probe", hit })));
+			return came;
+		},
+
+		/** Since when this server is marked, or null. */
+		since: (server) => (marked(server) ? marks.get(idOf(server)).since : null),
 
 		/** Is a server at this address marked? With a port: that server. */
 		has(address, port) {

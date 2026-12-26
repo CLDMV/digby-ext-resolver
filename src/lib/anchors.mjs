@@ -32,7 +32,7 @@ import { doubled } from "./servers.mjs";
 import { sets } from "./sets.mjs";
 import { dated, near } from "./verify.mjs";
 
-const { anchors: rules, check, edns, time: clockRules, wait } = limits;
+const { anchors: rules, check, edns, probe, time: clockRules, wait } = limits;
 
 /** The time of one round: every question at its longest wait, the TCP and UDP tries of the keys and the tries of the SOA. */
 const ROUND = (2 * rules.tries + 2) * wait.most;
@@ -89,9 +89,10 @@ function counts(message, wanted) {
 /**
  * @param {object} options `ask` is `createAsk`'s, `root` `createRoot`'s, `keys` and `verify` R7's (`verify` made with `time` as its
  *   clock), `time` `createTime`'s, `store` the resolver's memory, `ds` the built-in records unless a test passes its own, `ipv6` the
- *   setting. `later(ms, fn)` returns a function that cancels it.
+ *   setting. `later(ms, fn)` returns a function that cancels it. `world()` gives the start of where.mjs when forwarders take every
+ *   name, null when Digby asks the root itself; left out it is always the root.
  */
-export function createAnchors({ ask, root, keys, verify, time, store, random, later, ds = builtIn(), ipv6 = "auto" }) {
+export function createAnchors({ ask, root, keys, verify, time, store, random, later, ds = builtIn(), ipv6 = "auto", world }) {
 	const waiting = createWaiting({ clock: time });
 	/** Aborted by `stop`: what runs hangs on it. `start` makes a new one. */
 	let life = new AbortController();
@@ -113,6 +114,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	let last = { state: "none", reason: null, since: null };
 
 	const kept = () => store.root.get()?.keys ?? null;
+
+	/** Until the algorithms are proven, `keys` supports nothing: every set would look as if no DS fitted. Once, for everybody. */
+	const proved = () => (proven ??= (async () => keys.prove())().catch(() => {}));
 
 	/** Which signatures of a key set are in date now, and when none is, why. The one place that says so. */
 	function dateCheck(signatures) {
@@ -152,7 +156,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 	async function each(round, type, { transport = "udp", size = edns.size, tries = rules.tries }, judge) {
 		let tried = 0;
 		for (let looked = 0; looked < round.order.length && tried < tries; looked++) {
-			const server = rootServer(round.order[round.at++ % round.order.length]);
+			const server = round.order[round.at++ % round.order.length];
 			// Left out before it counts as a try. `one` asks the same again when it sends, since a family can be shut in between.
 			if (ask.barred(round.call, server)) continue;
 			const out = await ask.one(round.call, { name: ".", type, server, cut: ".", transport, size });
@@ -230,6 +234,15 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		};
 	}
 
+	/** The key set of a reply and what it is worth ({@link judged}), or null when the reply is of no use for it. */
+	async function keySet(round, message) {
+		const { DNSKEY } = wire().constants.type();
+		const count = counts(message, DNSKEY);
+		if (count.records > check.keys || count.signatures > check.set) return null;
+		const set = atRoot(message, DNSKEY);
+		return set === null ? null : { set, found: await judged(round, set) };
+	}
+
 	/** `. DNSKEY` and `. SOA`: `{ good }`, `{ lost: true }` or `{ reason }`. */
 	async function fetchKeys(round) {
 		const { DNSKEY } = wire().constants.type();
@@ -241,11 +254,9 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 
 		async function judge(message, server) {
 			heard = true;
-			const count = counts(message, DNSKEY);
-			if (count.records > check.keys || count.signatures > check.set) return null;
-			const set = atRoot(message, DNSKEY);
-			if (set === null) return null;
-			const found = await judged(round, set);
+			const made = await keySet(round, message);
+			if (made === null) return null;
+			const { set, found } = made;
 			if (found === null) {
 				reason = "unmatched";
 				strangers.add(server.address);
@@ -253,7 +264,8 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			}
 			named = true;
 			if (found.signatures.length === 0) {
-				reason = "signature";
+				// With no signature at all the server left them out: a forwarder that doesn't do DNSSEC.
+				reason = set.signatures.length === 0 ? "unsigned" : "signature";
 				return null;
 			}
 			// Asked for each set anew: only an SOA that this set's own keys signed may be held against this set's dates.
@@ -294,15 +306,22 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		return { stale: !prove(kept().signatures, signatures) };
 	}
 
+	/** Whom a round asks: the forwarders that take every name, in their order, or else the root's addresses. The one place for it. */
+	async function whom(signal) {
+		const forwarders = world?.() ?? null;
+		if (forwarders !== null) return () => forwarders.list;
+		const { glue } = await root.ready({ signal });
+		return (call) => inOrder([...new Set(glue.map((each) => each.address))], call, random).map(rootServer);
+	}
+
 	/** One round in a call of its own. */
 	async function ran(mine, whole) {
 		if (keys.sift(ds).length === 0) return { reason: "algorithm" };
-		const { glue } = await root.ready({ signal: mine.signal });
+		const list = await whom(mine.signal);
 		const call = ask.begin({ lan: true, checking: true, ipv6, signal: mine.signal, deadline: time.now() + ROUND });
 		current = call;
 		try {
-			const order = inOrder([...new Set(glue.map((each) => each.address))], call, random);
-			const round = { call, order, at: 0, signal: mine.signal };
+			const round = { call, order: list(call), at: 0, signal: mine.signal };
 			return whole ? await fetchKeys(round) : await fetchTime(round);
 		} finally {
 			verify.leave(call);
@@ -396,11 +415,38 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			const mine = life;
 			keysAt = 0;
 			pause = 0;
-			// Until the algorithms are proven, `keys` supports nothing: every set would look as if no DS fitted.
-			proven ??= (async () => keys.prove())().catch(() => {});
-			Promise.all([proven, time.load()]).then(() => {
+			Promise.all([proved(), time.load()]).then(() => {
 				if (mine === life) round();
 			});
+		},
+
+		/**
+		 * What one server gives of the root's keys: for the test of a forwarder, before it is saved. Nothing is kept of it.
+		 * @param {object} server with origin "none", so that nothing is noted of it either
+		 * @returns {Promise<{ reached: boolean, tcp: boolean, dnssec: boolean, elapsed: number | null }>} `dnssec`: a signature of the key
+		 *   set holds under a built-in key, its dates aside; `tcp`: it answers over TCP too
+		 */
+		async one(server) {
+			await proved();
+			const { DNSKEY } = wire().constants.type();
+			const { signal } = new AbortController();
+			const call = ask.begin({ lan: true, isolated: true, checking: true, ipv6, signal, wait: probe.wait });
+			const out = { reached: false, tcp: false, dnssec: false, elapsed: null };
+			try {
+				for (const transport of ["udp", "tcp"]) {
+					const { reply } = await ask.one(call, { name: ".", type: DNSKEY, server, cut: ".", transport, size: edns.large });
+					if (reply === undefined) continue;
+					out.reached = true;
+					out.tcp ||= transport === "tcp";
+					out.elapsed ??= reply.elapsed;
+					const made = await keySet({ call, signal }, reply.message);
+					out.dnssec ||= made?.found?.signatures.length > 0;
+				}
+			} finally {
+				verify.leave(call);
+				ask.end(call);
+			}
+			return out;
 		},
 
 		/** Ends what runs and cancels what `later` gave. The keys stay. */

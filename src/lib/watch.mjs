@@ -143,6 +143,12 @@ export function createWatch({ ask, clock, servers, own, random }) {
 		}
 	}
 
+	/** One more failed check of a global forwarder; `mute`: it stayed silent. The one that makes it away is dated. */
+	function failedCheck(entry, mute) {
+		Object.assign(entry, { failed: entry.failed + 1, mute });
+		if (entry.failed === probe.silent) entry.lost = clock.now();
+	}
+
 	/**
 	 * A packet came back from a check of a global forwarder. It is good when it answers the name. Anything else is a failed check of a
 	 * server that has answered one well before, and says nothing of one that never has.
@@ -155,7 +161,8 @@ export function createWatch({ ask, clock, servers, own, random }) {
 		if (!entry.well) entry.failing = null;
 		else if (!down) lapse(entry, sent, heard);
 		entry.passed = true;
-		Object.assign(entry, { failed: entry.well ? entry.failed + 1 : 0, mute: false });
+		if (entry.well) failedCheck(entry, false);
+		else Object.assign(entry, { failed: 0, mute: false });
 	}
 
 	/**
@@ -183,7 +190,7 @@ export function createWatch({ ask, clock, servers, own, random }) {
 		}
 		if (!down) lapse(entry, sent, heard);
 		// Also when something else came meanwhile: the names it knows itself say nothing about its internet.
-		if (global && entry.passed) Object.assign(entry, { failed: entry.failed + 1, mute: true });
+		if (global && entry.passed) failedCheck(entry, true);
 		// Something came from the server while this check ran: it shows nothing. A question that stayed silent after that is still in doubt.
 		if (machine.heard !== heard) return;
 		if (!global) entry.doubt = null;
@@ -278,7 +285,9 @@ export function createWatch({ ask, clock, servers, own, random }) {
 		status: () =>
 			[...watched.all()].map((entry) => {
 				const down = watched.down(entry);
-				return { address: entry.address, port: entry.port, down, passed: entry.passed, since: down ? entry.since : null };
+				const away = watched.away(entry);
+				const since = down ? entry.since : away ? entry.lost : null;
+				return { address: entry.address, port: entry.port, down, away, mute: entry.mute, passed: entry.passed, since };
 			})
 	});
 }

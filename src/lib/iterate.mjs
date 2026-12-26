@@ -39,7 +39,7 @@ import { negative } from "./life.mjs";
 import { limits } from "./limits.mjs";
 import * as origins from "./origin.mjs";
 import { sets } from "./sets.mjs";
-import { familyOf, isForwarder, LAST } from "./servers.mjs";
+import { familyOf, isForwarder, isGlobal, LAST } from "./servers.mjs";
 
 /** The failures that say something about the servers asked, not about this call or this host. */
 const NO_ANSWER = ["timeout", "unreachable", "address", "failed", "loop"];
@@ -434,8 +434,11 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			const said = [{ host, from }, ...out.said];
 			// Whatever the last server was: with `address` on the way it holds for this call only.
 			const found = self.ours ? "none" : out.origin;
-			const keep = (addresses, ttl) =>
+			// What the forwarders for every name say of a host is kept nowhere: only what is proven is, and trust.mjs keeps that.
+			const keep = (addresses, ttl) => {
+				if (isGlobal(out.server)) return;
 				cuts.address.keep(half, host, family, { addresses, origin: cut.origin, found, ttl, said, under: cut.entry });
+			};
 			const records = own.filter((record) => record.type === type);
 			if (records.length === 0) {
 				const soa = authorities.find(
@@ -491,8 +494,16 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		const full = domain.canonical(name);
 		const count = domain.count(full);
 
+		/**
+		 * How far a reply of this server is believed: the zone, but for a client inside everything that a zone's forwarder says, since the
+		 * administrator chose who answers. trust.mjs goes by the zone all the same.
+		 */
+		const areaOf = (server, zone) => (call.lan === true && isForwarder(server) && !isGlobal(server) ? "." : zone);
+
 		/** One question to the servers of a visit. What `ask.mjs` learns of a walk apart counts for nobody. */
-		async function put(visit, request) {
+		async function put(visit, asked) {
+			const { accept } = asked;
+			const request = { ...asked, accept: accept && ((reply, server, zone) => accept(reply, server, areaOf(server, zone))) };
 			if (!apart) return ask.cut(call, { ...request, list: [...visit.servers], origin: visit.origin, more: visit.more });
 			const more = async () => {
 				const found = await visit.more();
@@ -521,7 +532,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			const { reply, server } = await put(visit, { name: full, type, cut: start.zone, accept });
 			const { said } = visit;
 			const { from } = server;
-			return { reply, server, zone: start.zone, origin: originOf(visit), entry: undefined, from, said, cuts: [], itself: true };
+			const area = areaOf(server, start.zone);
+			return { reply, server, zone: start.zone, area, origin: originOf(visit), entry: undefined, from, said, cuts: [], itself: true };
 		}
 
 		let cut;
@@ -603,6 +615,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 				reply,
 				server,
 				zone: cut.zone,
+				area: areaOf(server, cut.zone),
 				origin: origins.fact(cut.origin, ...visits.map(originOf)),
 				entry: cut.entry,
 				from: server.from ?? null,
@@ -683,7 +696,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		 *   `apart`: the call has a route and this walk leaves it; its origin is given as `none`. `again`: the reply of this server was
 		 *   of no use (ask.cut). `denied`: a shortened name got NXDOMAIN; true says the whole name is proven not to exist, and the walk
 		 *   ends with that reply, which `accept` has not seen
-		 * @returns {Promise<{ reply: object, server: object, zone: string, origin: string, entry: object | null | undefined,
+		 * @returns {Promise<{ reply: object, server: object, zone: string, area: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
 		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept. `itself: true` beside them: a route's zone
 		 *   was asked about its own DS

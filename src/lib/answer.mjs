@@ -192,13 +192,13 @@ function step(index, name, type) {
  * for the caller, which puts each target to `follow` first.
  * @param {object} message the decoded reply to the whole name
  * @param {{ name: string, type: number }} question
- * @param {string} zone the zone of the server that sent it
+ * @param {string} area how far the server is believed: the zone it was asked for, `area` of the walk's result
  * @returns {{ links: object[], found: object | null } | null} `links` are steps with a `cname`; `found` is the step at the name after
  *   the last of them, null when that name has to be asked by itself: it lies outside the zone, or what is said about it contradicts
  *   itself. null in place of all: the reply is of no use for the name asked, and the next server is asked
  */
-function read(message, { name, type }, zone) {
-	const index = indexOf(message, zone);
+function read(message, { name, type }, area) {
+	const index = indexOf(message, area);
 	if (index === null) return null;
 	const links = [];
 	for (let at = name; ; at = links.at(-1).cname.data.target) {
@@ -208,7 +208,7 @@ function read(message, { name, type }, zone) {
 		links.push(found);
 		// One link more than `follow` lets through is enough, for a chain that goes in a circle too.
 		const over = !followed(type) || links.length > limits.call.links;
-		if (over || !wire().domain.within(found.cname.data.target, zone)) return { links, found: null };
+		if (over || !wire().domain.within(found.cname.data.target, area)) return { links, found: null };
 	}
 }
 
@@ -286,13 +286,13 @@ function shaped(parts, question) {
 
 /**
  * What a reply says in its authority section about a name it denies: the SOA at or above it and within the zone of the server, and the
- * NSEC and NSEC3 records of that zone.
+ * NSEC and NSEC3 records of that zone. `area` as for {@link read}.
  * @returns {{ soa: object | undefined, records: object[] }}
  */
-function denialOf(message, name, zone) {
+function denialOf(message, name, area) {
 	const { domain, constants } = wire();
 	const types = constants.type();
-	const within = spoken(message.authorities, zone);
+	const within = spoken(message.authorities, area);
 	const [soa] = within
 		.filter((record) => record.type === types.SOA && domain.within(name, record.name))
 		.sort((a, b) => domain.count(b.name) - domain.count(a.name));
@@ -351,8 +351,8 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			let reading = null;
 			/** The verdict `denied` ended the walk with: it is not asked for again. */
 			let proof = null;
-			const accept = (each, server, zone) => {
-				reading = read(each.message, { name, type }, zone);
+			const accept = (each, server, area) => {
+				reading = read(each.message, { name, type }, area);
 				return reading !== null;
 			};
 			// A walk that ends this way never put its reply to `accept`: it has no records for the name, only the denial.
@@ -381,15 +381,15 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		function asCame(got, place, name) {
 			const item = itemOf(got, place);
 			if (item.long) throw tooLong();
-			const { reply, zone } = got.at;
+			const { reply, area } = got.at;
 			if (item.cname !== undefined) return { cname: item.cname, signatures: item.signatures, dnames: item.dnames, checks: [UNCHECKED] };
 			if (item.end !== undefined) return { end: item.end, checks: [UNCHECKED] };
-			return { authorities: denialOf(reply.message, name, zone).records, rcode: rcodeOf(null, reply), checks: [UNCHECKED] };
+			return { authorities: denialOf(reply.message, name, area).records, rcode: rcodeOf(null, reply), checks: [UNCHECKED] };
 		}
 
 		/** The reply's proof sets that `trust` says it used, with every signature over them. */
 		function used(got, list) {
-			const sent = sets(spoken(got.at.reply.message.authorities, got.at.zone));
+			const sent = sets(spoken(got.at.reply.message.authorities, got.at.area));
 			return list.flatMap(({ name, type: covered, ttl }) =>
 				sent
 					.filter((set) => set.type === covered && domain.equal(set.name, name))
@@ -445,14 +445,14 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		}
 
 		async function judgedDenial(got, name) {
-			const { reply, zone } = got.at;
-			const denial = denialOf(reply.message, name, zone);
+			const { reply, area } = got.at;
+			const denial = denialOf(reply.message, name, area);
 			const out = got.proof ?? (await trust.denies(work, { name, type, found: got.at, how: got.how }));
 			if (out.state === "bogus") return { bogus: out };
 			let soa = { ttl: 0, proofs: [], checks: [] };
 			let held = [];
 			if (denial.soa !== undefined) {
-				const authority = sets(spoken(reply.message.authorities, zone));
+				const authority = sets(spoken(reply.message.authorities, area));
 				const set = authority.find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
 				soa = await judgedSet(got, set);
 				if (soa.bogus !== undefined) return soa;
@@ -545,9 +545,9 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 					got = null;
 					continue;
 				}
-				const { reply, zone } = got.at;
+				const { reply, area } = got.at;
 				// A target the reply says nothing about is asked for by itself.
-				const said = reply.kind === "negative" || denialOf(reply.message, name, zone).soa !== undefined;
+				const said = reply.kind === "negative" || denialOf(reply.message, name, area).soa !== undefined;
 				if (place > 0 && got.last.end === undefined && !got.last.long && !said) {
 					got = null;
 					continue;
@@ -607,7 +607,9 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			const { address, signal, deadline, lan, isolated, dnssec } = options;
 			// The two switches, made once: is anything checked, and does DO go out.
 			const judging = mode !== "off" && dnssec?.unchecked !== true;
-			const settings = { address, signal, deadline, lan, isolated, minimise, checking: judging || dnssec?.wanted === true };
+			// A client's CD goes on to a forwarder as it came, whether anything is checked here or not.
+			const unchecked = dnssec?.unchecked === true;
+			const settings = { address, signal, deadline, lan, isolated, minimise, unchecked, checking: judging || dnssec?.wanted === true };
 			return await walk.run(settings, async (call) => {
 				const work = judging ? trust.begin(call) : null;
 				try {

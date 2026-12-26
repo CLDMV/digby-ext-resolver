@@ -360,7 +360,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		const repeats = call.repeats.get(repeat) ?? 0;
 		if (own === null && repeats >= limits.call.repeats) return { why: "repeats", mismatched: 0, caseSeen: false };
 
-		const flags = { rd: isForwarder(server), cd: isForwarder(server) && call.checking };
+		// CD to a forwarder: it mustn't keep back what is checked here, nor what a client with CD asks for.
+		const flags = { rd: isForwarder(server), cd: isForwarder(server) && (call.checking || call.unchecked === true) };
 		const edns = how.edns ? { udpSize: how.size, version: 0, dnssecOk: call.checking, options: [] } : null;
 		// Over TCP nobody can slip a reply in, so the case is left as it is.
 		const mix = how.mix && transport === "udp";
@@ -818,15 +819,17 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 
 	return Object.freeze({
 		/**
-		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `timeout` is the setting;
+		 * @param {object} options `lan` only true is inside; `deadline` on clock.now(); `checking` sets DO; `unchecked`: the client set CD; `timeout` is the setting;
 		 *   `through` only true for the root's own question `. NS`.
 		 */
-		begin({ lan, isolated, checking, deadline, signal, timeout, ipv6 = "auto", through, ours, wait } = {}) {
+		begin({ lan, isolated, checking, unchecked, deadline, signal, timeout, ipv6 = "auto", through, ours, wait } = {}) {
 			const alone = Boolean(isolated);
 			return {
 				lan: lan === true,
 				isolated: alone,
 				checking: checking === true,
+				// The client set CD.
+				...(unchecked === true && { unchecked: true }),
 				deadline: deadline ?? lastsUntil(clock),
 				signal: signal ?? null,
 				timeout: timeout ?? limits.wait.most,
