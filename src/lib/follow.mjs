@@ -79,6 +79,7 @@ function noteOf(value) {
 }
 
 const isName = (value) => typeof value === "string";
+const isSpan = (value) => Number.isFinite(value) && value >= 0;
 
 /**
  * The stored value, read field by field: the one place that says what of it counts. `whole`: all of it fits, and it counts as it
@@ -107,8 +108,8 @@ function unpack(value, here) {
 		new Set(entries.map((entry) => entry.digest)).size === entries.length;
 	const toCome = Number.isFinite(start) && behind(start, here.now);
 	// The boot and the uptime say something only together.
-	const counts =
-		isName(boot) && Number.isFinite(uptime) && uptime >= 0 && !(boot === here.boot && here.uptime !== null && uptime > here.uptime);
+	// Null is what a machine without a boot id or an uptime stores, and no fault.
+	const counts = orNull(boot, isName) && orNull(uptime, isSpan) && !(boot === here.boot && here.uptime !== null && uptime > here.uptime);
 	const taken = whole ? entries.filter((entry) => !toCome || entry.state !== "pending") : entries.filter((entry) => entry?.state === "revoked");
 	return {
 		whole,

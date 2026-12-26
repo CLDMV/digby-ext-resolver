@@ -44,9 +44,9 @@ async function read(value, { wall = NOW, boot = "boot-2", uptime = 1_000_000, ti
 	const clock = time ?? { wall: () => wall };
 	const follow = createFollow({ keys, verify: {}, time: clock, memory, ds: [old.ds(2)], wall: () => wall });
 	await follow.load();
-	/** A good set with both keys, begun at `start`. */
-	const see = (start) =>
-		follow.seen({ records: [old.key, fresh.key], signatures: [{ inception: start, originalTtl: 3600 }], by: [hex(old)] });
+	/** A good set with both keys, or these, begun at `start`. */
+	const see = (start, records = [old.key, fresh.key]) =>
+		follow.seen({ records, signatures: [{ inception: start, originalTtl: 3600 }], by: [hex(old)] });
 	const held = () => follow.status().keys.find(({ digest }) => digest === hex(fresh))?.state;
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
 	return { follow, writes, see, held, settle };
@@ -85,7 +85,8 @@ describe("a damaged value", () => {
 		follow.keep();
 		await settle();
 		expect(writes.length).toBe(0);
-		see(NOW - DAY);
+		// Nothing else in it changes anything.
+		see(NOW - DAY, [old.key]);
 		follow.keep();
 		await settle();
 		expect([writes.length, writes[0]?.seen.start]).toEqual([1, NOW - DAY]);

@@ -106,6 +106,12 @@ async function run(seed, honest) {
 	const start = async () => {
 		follow = createFollow({ keys, verify, time, memory, ds });
 		model = kept === null ? initial() : structuredClone(kept);
+		// A start that lies ahead of the clock is unknown, and what waited since it starts over (CLDMV/digby#167).
+		if (model.newest !== null && model.newest - clock() > 300) {
+			model.newest = null;
+			for (const [i, key] of [...model.keys]) if (key.state === "pending") model.keys.delete(i);
+			count("starts to come");
+		}
 		await follow.load();
 	};
 	await start();
@@ -269,6 +275,7 @@ describe("changes of the root's keys at random", () => {
 		expect(counts["recorded or late sets"]).toBeGreaterThan(100);
 		expect(counts.restarts).toBeGreaterThan(100);
 		expect(counts["sets missed"]).toBeGreaterThan(0);
+		expect(counts["starts to come"]).toBeGreaterThan(0);
 	}, 120_000);
 
 	it("trusts a new key of an honest root 74 days after first sight at the latest, in 100 runs", async () => {
