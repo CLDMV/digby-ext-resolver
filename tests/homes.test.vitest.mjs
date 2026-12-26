@@ -198,7 +198,7 @@ function asking({ told }) {
 		ask.end(call);
 		return out.done.value?.reply?.message.answers.map((record) => record.data.address);
 	};
-	return { ask, clock, one };
+	return { ask, clock, exchange, one };
 }
 
 const forwards = globalAt({ address: ROUTER, port: 53 });
@@ -226,11 +226,12 @@ describe("what `ask` hands on", () => {
 
 	it("F35j: tells nothing of a copy", async () => {
 		const told = [];
-		const { ask, clock } = asking({ told: (each) => told.push(each) });
+		const { ask, clock, exchange } = asking({ told: (each) => told.push(each) });
 		const call = ask.begin({ lan: true });
 		const out = watched(ask.copy(call, { name: "tv.home.example.", type: types.A, server: forwards }, new AbortController().signal));
 		await clock.run(0);
 		expect(out.done).not.toBe(null);
+		expect(exchange.calls.map((call) => call.to.address)).toEqual([ROUTER]);
 		expect(told).toEqual([]);
 	});
 
@@ -263,6 +264,10 @@ describe("`where` alone", () => {
 		expect(where.may(asked, internet("203.0.113.5"), call)).toBe("may");
 		expect(where.may({ name: "www.example.com.", type: types.A }, internet("203.0.113.5"), call)).toBe(true);
 		expect(where.may(asked, route("10.0.10.3", { zone: "home.example." }), call)).toBe(true);
+		// A server that the zone's own server referred to has no route of its own, but stands for the zone's.
+		const referred = (zone) => ({ ...internet("10.0.10.4"), from: { kind: "stub", zone, id: "a" } });
+		expect(where.may(asked, referred("home.example."), call)).toBe(true);
+		expect(where.may(asked, referred("corp.example.net."), call)).toBe("may");
 		where.own.call(call);
 		expect(where.may(asked, internet("203.0.113.5"), call)).toBe(true);
 	});
@@ -273,7 +278,7 @@ describe("`where` alone", () => {
 		expect(() => where.start("tv.home.example.", options)).toThrow(expect.objectContaining({ code: "address" }));
 		expect(() => where.start("ns.home.example.", options, "public")).toThrow(expect.objectContaining({ code: "address" }));
 		expect(where.start("www.example.com.", options)).toEqual({ start: null, apart: false });
-		const zone = { id: "a", kind: "forward", zone: "home.example.", to: [{ address: "10.0.10.3" }] };
+		const zone = { id: "a", kind: "forward", zone: "home.example.", to: ["10.0.10.3"] };
 		expect(where.start("tv.home.example.", { ...options, route: zone }).start.zone).toBe("home.example.");
 	});
 });
@@ -283,7 +288,7 @@ const texts = () =>
 	tree({
 		"com.": {
 			...tree()["com."],
-			zone: `${tree()["com."].zone}\ncam.com. NS ns.home.example.\ncam.com. NS ns1.cam.com.\nns1.cam.com. A 203.0.113.96`
+			zone: `${tree()["com."].zone}\ncam.com. NS ns.home.example.\ncam.com. NS ns1.cam.com.\nns1.cam.com. A 203.0.113.96\nden.com. NS ns.home.example.`
 		},
 		"plain.com.": { at: "203.0.113.9", zone: "www A 203.0.113.81\nalias CNAME tv.home.example." },
 		"cam.com.": { at: "203.0.113.96", zone: "www A 203.0.113.97" }
@@ -307,12 +312,14 @@ describe("a set that obeys the names", () => {
 		expect(await world.got("alias.plain.com.")).toEqual(["address"]);
 		expect(await world.got("www.cam.com.")).toEqual([["203.0.113.97"], false]);
 		expect(await world.got("home.example.", { type: "DS" })).toEqual(["address"]);
+		// Its only name server is at home, so that one is looked for: a failure, and no records.
+		expect(await world.got("www.den.com.")).toHaveLength(1);
 		expect(world.sent().some((line) => line.split(" ")[1] === "alias.plain.com.")).toBe(true);
 		expect(world.homely()).toEqual([]);
 	});
 
 	it("F35l: asks a forward zone for such a name, and nobody else", async () => {
-		const world = await itself({ zones: [{ name: "home.example.", kind: "forward", to: [{ address: FWD }] }], more: { validation: "off" } });
+		const world = await itself({ zones: [{ name: "home.example.", kind: "forward", to: [FWD] }], more: { validation: "off" } });
 		forwarder(world, FWD, { records: { "tv.home.example.": [["A", "10.0.20.5"]] } });
 		expect(await world.got("tv.home.example.")).toEqual([["10.0.20.5"], false]);
 		expect(world.homely().length).toBeGreaterThan(0);
@@ -355,6 +362,7 @@ const VALUES = ["10.0.20.1", "10.0.20.2", "10.0.99.1", "198.51.100.1", "203.0.11
  */
 function plainly(limit) {
 	let noted = [];
+	let dropped = 0;
 	const addresses = new Map();
 	const above = (name) => name.slice(name.indexOf(".") + 1) || ".";
 	const labels = (name) => (name === "." ? 0 : name.split(".").length - 1);
@@ -386,6 +394,7 @@ function plainly(limit) {
 				const count = (parent) => noted.filter((each) => above(each.name) === parent).length;
 				const most = Math.max(...noted.map((each) => count(above(each.name))));
 				noted.splice(noted.findIndex((each) => count(above(each.name)) === most), 1);
+				dropped++;
 			}
 			noted.push({ name: key, by: [reason] });
 		},
@@ -396,6 +405,7 @@ function plainly(limit) {
 			}
 			return false;
 		},
+		full: () => dropped > 0,
 		blocked: () => [...addresses.values()].some((of) => of.some((each) => each.parents.length > limit))
 	};
 }
@@ -403,9 +413,11 @@ function plainly(limit) {
 /** What one seed tells, and what it asks about afterwards. */
 function script(seed) {
 	const pick = createRandom({ seed: seed + 1 });
-	const name = () => `${"abcdefgh"[pick.int(8)]}${pick.int(12)}.${DOMAINS[pick.int(DOMAINS.length)]}`;
-	// A few seeds have one domain or two, more names than are kept; the others wander.
-	const count = 5 + pick.int(seed % 5 === 0 ? 300 : 30);
+	// A few seeds have two domains, so that no address is a block page and more names are noted than are kept; the others wander.
+	const crowded = seed % 5 === 0;
+	const domains = crowded ? [DOMAINS[1 + pick.int(4)], DOMAINS[5 + pick.int(4)]] : DOMAINS;
+	const name = () => `${"abcdefgh"[pick.int(8)]}${pick.int(12)}.${domains[pick.int(domains.length)]}`;
+	const count = crowded ? 100 + pick.int(200) : 5 + pick.int(30);
 	const forwarders = pick.int(3) === 0 ? FORWARDERS : [ROUTER];
 	const values = VALUES.slice(0, 1 + pick.int(VALUES.length));
 	const list = Array.from({ length: count }, () => [forwarders[pick.int(forwarders.length)], name(), values[pick.int(values.length)]]);
@@ -415,7 +427,7 @@ function script(seed) {
 
 describe("homes against a second version of its rules", () => {
 	it("agrees on what is held, and the run finds a built-in fault", async () => {
-		const counts = { cases: 0, blocked: 0, held: 0, free: 0, faults: 0 };
+		const counts = { cases: 0, blocked: 0, full: 0, held: 0, free: 0, faults: 0 };
 		const cases = new Set();
 		for (let seed = 0; seed < 300; seed++) {
 			const { tells: list, asked } = script(seed);
@@ -434,12 +446,14 @@ describe("homes against a second version of its rules", () => {
 			counts.held += got.filter(Boolean).length;
 			counts.free += got.filter((each) => !each).length;
 			if (second.blocked()) counts.blocked++;
+			if (second.full()) counts.full++;
 			if (asked.some((name, i) => faulty.holds(name) !== got[i])) counts.faults++;
 		}
 		counts.cases = cases.size;
 		console.log(`homes random ${JSON.stringify(counts)}`);
 		expect(counts.cases).toBe(300);
 		expect(counts.blocked).toBeGreaterThan(20);
+		expect(counts.full).toBeGreaterThan(20);
 		expect(counts.held).toBeGreaterThan(1_000);
 		expect(counts.free).toBeGreaterThan(1_000);
 		expect(counts.faults).toBeGreaterThan(0);

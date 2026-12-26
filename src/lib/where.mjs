@@ -415,8 +415,10 @@ export function createWhere({ ranges, question, asks = () => false, forward, kep
 			if (zone === null || !wire().domain.within(asked.name, zone)) return no("zone");
 			return true;
 		}
-		// A name of the house goes to no server without a route: this catches what `start` never sees.
-		if (!ours && kept(asked.name)) return "may";
+		// A name of the house goes to no server without a route: this catches what `start` never sees. A server that a zone's own
+		// server referred to stands for that zone's route (`from`).
+		const zone = server.from?.zone;
+		if (!ours && kept(asked.name) && !(zone !== undefined && wire().domain.within(asked.name, zone))) return "may";
 		const why = ranges.refused(unzoned(server.address), { lan: call.lan });
 		if (why === "never") return no("never");
 		// `learnt` is the origin of a server that a walk apart hands on as `none`.
