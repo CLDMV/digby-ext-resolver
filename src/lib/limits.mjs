@@ -150,8 +150,11 @@ export const limits = freeze({
 		held: 16
 	},
 	// Digby's time, seconds. `root`: between two looks at the root's SOA. `store`: the newest one is
-	// written when it began that much later than the one stored.
-	time: { root: 3_600, store: 86_400 },
+	// written when it began that much later than the one stored. A time server's difference (difference.mjs): a `jump` of the machine's
+	// clock ends it; a correction forward of more than `free` needs a root signature within `confirm`; `near` is how far after the root
+	// line one server is enough, half a day between publications and two hours, and takes the place of `free` in forward mode; what an
+	// administrator said covers `drift` more for each day.
+	time: { root: 3_600, store: 86_400, jump: 1, free: 10_800, near: 50_400, confirm: 86_400, drift: 17 },
 	// Names that `hidden` stopped, listed in the status. A count.
 	hidden: { list: 20 },
 	// A forwarder's test counts this long when its list is saved. Milliseconds.
