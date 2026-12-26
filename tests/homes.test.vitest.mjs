@@ -150,15 +150,16 @@ describe("what is held", () => {
 	it("F35i: never holds more than 64 names, and a busy domain doesn't push the others out", async () => {
 		const homes = await made();
 		for (let i = 0; i < 100; i++) tells(homes, `a${i}.home.example.`, "10.0.20.1");
-		for (let i = 0; i < 3; i++) tells(homes, `b${i}.lan.example.`, "10.0.20.2");
-		for (let i = 100; i < 130; i++) tells(homes, `a${i}.home.example.`, "10.0.20.1");
+		// Under one label, so that only being noted holds them.
+		for (let i = 0; i < 3; i++) tells(homes, `b${i}.example.`, "10.0.20.2");
+		for (let i = 100; i < 200; i++) tells(homes, `a${i}.home.example.`, "10.0.20.1");
 		const noted = (prefix, domain, count) => Array.from({ length: count }, (_, i) => `${prefix}${i}.${domain}`).filter((name) => homes.holds(name));
-		expect(noted("b", "lan.example.", 3)).toHaveLength(3);
+		expect(noted("b", "example.", 3)).toHaveLength(3);
 		// Each of home.example. is held by its domain, noted or not.
-		expect(noted("a", "home.example.", 130)).toHaveLength(130);
+		expect(noted("a", "home.example.", 200)).toHaveLength(200);
 		// One domain alone shows the count: with one name a domain nothing is held by another.
 		const other = await made();
-		for (let i = 0; i < 100; i++) tells(other, `n.d${i}.example.`, "10.0.20.1", { server: `10.0.11.${i % 2 === 0 ? 1 : 2}` });
+		for (let i = 0; i < 100; i++) tells(other, `n.d${i}.example.`, `10.0.21.${i}`);
 		const names = Array.from({ length: 100 }, (_, i) => `n.d${i}.example.`);
 		expect(held(other, ...names)).toEqual(names.slice(36));
 	});
@@ -347,7 +348,7 @@ describe("a set that obeys the names", () => {
 
 const DOMAINS = ["", "example.", "home.example.", "a.home.example.", "lan.example.", "example.com.", "example.net.", "example.org.", "co.uk."];
 const FORWARDERS = [ROUTER, FILTER, "203.0.113.9"];
-const VALUES = ["10.0.20.1", "10.0.20.2", "10.0.99.1", "192.0.0.1", "203.0.113.20"];
+const VALUES = ["10.0.20.1", "10.0.20.2", "10.0.99.1", "198.51.100.1", "203.0.113.20"];
 
 /**
  * Rules 2 to 5 again, from the text, in the plainest way: lists that are searched. `limit` is how many parents an address may have.
