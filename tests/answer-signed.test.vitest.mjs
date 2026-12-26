@@ -433,15 +433,25 @@ describe("a call that was ended", () => {
 		setFlagsFromString("--expose-gc");
 		const collect = runInNewContext("gc");
 		const where = await world();
-		const stop = new AbortController();
-		let options = optionsFor({ signal: stop.signal, dnssec: { wanted: false, unchecked: false } });
-		const held = new WeakRef(options);
-		const pending = ended(where, where.resolve({ name: WWW, type: type.A, class: 1 }, options));
-		options = null;
-		stop.abort();
-		await pending;
+		const kept = [];
+		/**
+		 * A call that is ended while it runs. Its options and its error, whose stack leads back to the call, are held in here alone,
+		 * unless `keep` says so.
+		 */
+		async function call(keep = false) {
+			const stop = new AbortController();
+			const options = optionsFor({ signal: stop.signal, dnssec: { wanted: false, unchecked: false } });
+			const pending = ended(where, where.resolve({ name: WWW, type: type.A, class: 1 }, options));
+			stop.abort();
+			expect((await pending).error?.cause?.aborted).toBe(true);
+			if (keep) kept.push(options);
+			return new WeakRef(options);
+		}
+		const held = await call();
+		const control = await call(true);
 		await new Promise((resolve) => setImmediate(resolve));
 		collect();
+		expect(control.deref()).toBe(kept[0]);
 		expect(held.deref()).toBeUndefined();
 	});
 });
