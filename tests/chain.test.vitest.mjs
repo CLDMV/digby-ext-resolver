@@ -555,18 +555,20 @@ describe("one reading of a reply", () => {
 	});
 });
 
+/** What `group` has, but for `leaves`. */
+const instead = (leaves, group) => new Proxy({}, { get: (_, key) => leaves[key] ?? group[key] });
+
 /** How often the wire's name functions are called while `run` runs. */
 async function counted(run) {
 	let calls = 0;
 	const domain = {};
-	for (const name of ["canonical", "key", "equal", "within", "last", "count", "rebase"]) {
+	for (const name of ["canonical", "key", "equal", "within", "last", "count", "rebase", "octets", "compare"]) {
 		domain[name] = (...args) => {
 			calls++;
 			return wire.domain[name](...args);
 		};
 	}
-	const { decode, encode, errors, constants, rdata, type, address } = wire;
-	setWire({ decode, encode, errors, constants, rdata, type, address, domain });
+	setWire(instead({ domain: instead(domain, wire.domain) }, wire));
 	try {
 		return { out: await run(), calls };
 	} finally {
