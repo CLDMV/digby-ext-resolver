@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { came, createWorld, REAL, ROOT, WWW } from "./helpers/resolving.mjs";
+import { behind, came, createWorld, forwardTo, FWD, REAL, ROOT, tree, WWW } from "./helpers/resolving.mjs";
 
 /** How often the root's keys have been asked for: once by each set that was made. */
 const sets = (world) => world.sent().filter((each) => each === `${ROOT} . DNSKEY`).length;
@@ -67,6 +67,21 @@ describe("Digby's time moves against the steady clock", () => {
 		world.resolver.look();
 		await world.clock.run(0);
 		expect(sets(world)).toBe(2);
+	});
+
+	it("a time that the floor holds still is no jump", async () => {
+		const world = createWorld({ texts: behind(tree(), FWD) });
+		// Before the floor, and with checking off no signature of the root ever moves the time.
+		world.clock.shift(-5 * 365 * 86_400);
+		await world.start({ ...forwardTo(FWD), validation: "off" });
+		/** A set asks the forwarder for a made-up name once, at its start. */
+		const made = () => world.sent().filter((each) => each.startsWith(`${FWD} `) && each.includes(".invalid.")).length;
+		const first = made();
+		expect(first).toBeGreaterThan(0);
+		await world.clock.run(1_000_000);
+		world.resolver.look();
+		await world.clock.run(0);
+		expect(made()).toBe(first);
 	});
 
 	it("under the tolerance nothing happens", async () => {

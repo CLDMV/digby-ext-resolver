@@ -130,6 +130,9 @@ export function createTime({ clock, floor = FLOOR, memory = {} }) {
 		now: () => clock.now(),
 		timers: clock.timers,
 
+		/** Does `wall` stand still: the machine's clock is before the floor, and no signature of the root has started the line? */
+		floored: () => line() === null && clock.wall() < floor,
+
 		/** Whole seconds: the later of the machine's clock and the root line. */
 		wall: () => Math.max(Math.floor(clock.wall()), passed()),
 

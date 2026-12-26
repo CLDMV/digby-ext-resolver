@@ -85,7 +85,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null };
 	let wanted = nothing;
 	let stopped = false;
-	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, ahead, ended, timer }`. */
+	/** The set that gets the calls, and the one that only finishes its own; `{ graph, made, wall, ahead, ended, timer }`. */
 	let current = null;
 	let old = null;
 	let faults = 0;
@@ -131,7 +131,11 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	 * that adds up over months, or a machine that slept, costs one flush too.
 	 */
 	function look() {
-		if (current !== null && Math.abs(ahead() - current.ahead) > limits.check.tolerance) update(true);
+		if (current === null) return;
+		const far = (moved) => Math.abs(moved) > limits.check.tolerance;
+		// While the floor holds Digby's time it stands beside the running steady clock, which is no jump: only the time itself can move.
+		// A set made then has nothing to compare with once the floor no longer holds, so it is replaced.
+		if (time.floored() ? far(time.wall() - current.wall) : current.ahead === null || far(ahead() - current.ahead)) update(true);
 	}
 
 	function remake(anew) {
@@ -158,7 +162,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			hints,
 			run
 		});
-		current = { graph, made, ahead: ahead(), ended: false, timer: null };
+		current = { graph, made, wall: time.wall(), ahead: time.floored() ? null : ahead(), ended: false, timer: null };
 		graph.start();
 	}
 

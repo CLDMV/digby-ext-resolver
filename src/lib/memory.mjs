@@ -25,8 +25,8 @@ export function within(read, timers) {
 /** The time servers when none are stored (rummage's own defaults). */
 export const DEFAULT_SERVERS = Object.freeze({ servers: Object.freeze(["time.cloudflare.com", "time.google.com", "time.nist.gov"]), interval: "6h" });
 
-/** What rummage has configured before the first `configure`: nothing, since the app leaves its `time` key out. */
-const NONE = Object.freeze({ servers: Object.freeze([]), interval: "6h" });
+/** A call of `configure` that leaves everything out: what rummage had before this package first told it anything. */
+const NONE = Object.freeze({});
 
 /**
  * @param {object} options `get(key)` and `write(key, value)` of the store, `write` in an action of its own; `uptime()` and `boot()` of
@@ -54,30 +54,37 @@ export function createTimeServers({ get, write, configure }) {
 	let told = NONE;
 	/** Why the stored servers aren't in use, or null: `missing`, `unreadable`, `refused`. */
 	let problem = null;
+	/** The start, which a `set` waits for: it would be overwritten by the older stored value. */
+	let starting = Promise.resolve();
+
+	async function begin() {
+		if (typeof configure !== "function") {
+			problem = "missing";
+			return;
+		}
+		let value;
+		try {
+			value = (await get("servers")) ?? DEFAULT_SERVERS;
+		} catch {
+			value = null;
+		}
+		if (!usable(value)) {
+			problem = "unreadable";
+			return;
+		}
+		try {
+			await configure(value);
+			told = value;
+		} catch {
+			problem = "refused";
+		}
+	}
 
 	return Object.freeze({
 		/** Once, at `activate`. Never rejects. */
-		async start() {
-			if (typeof configure !== "function") {
-				problem = "missing";
-				return;
-			}
-			let value;
-			try {
-				value = (await get("servers")) ?? DEFAULT_SERVERS;
-			} catch {
-				value = null;
-			}
-			if (!usable(value)) {
-				problem = "unreadable";
-				return;
-			}
-			try {
-				await configure(value);
-				told = value;
-			} catch {
-				problem = "refused";
-			}
+		start() {
+			starting = begin();
+			return starting;
 		},
 
 		/**
@@ -86,6 +93,7 @@ export function createTimeServers({ get, write, configure }) {
 		 * @param {(value: object) => Promise<void>} ask
 		 */
 		async set(value, ask) {
+			await starting;
 			await ask(value);
 			try {
 				await write("servers", value);

@@ -185,7 +185,7 @@ function begin(context) {
 			if (frame?.type === "resolver-policy") turn.mark("policy");
 		})
 	);
-	const off = self.slothlet.event.on(`settings:changed:${host.settings.owner()}`, ({ key }) => {
+	const { off } = self.slothlet.event.on(`settings:changed:${host.settings.owner()}`, ({ key }) => {
 		if (key === "privateRanges") turn.mark("ranges");
 	});
 	if (typeof off === "function") offs.push(off);

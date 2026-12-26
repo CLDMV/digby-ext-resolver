@@ -70,10 +70,17 @@ describe("the time servers", () => {
 		expect([state.stored, state.told.at(-1)]).toEqual([NEXT, NEXT]);
 	});
 
+	it("lets a set wait for the start, which would overwrite it", async () => {
+		const { state, times, configure } = world({ stored: OWN });
+		const started = times.start();
+		await Promise.all([started, times.set(NEXT, configure)]);
+		expect(state.told).toEqual([OWN, NEXT]);
+	});
+
 	it("puts rummage back when storing fails", async () => {
 		for (const [stored, old] of [
 			[OWN, OWN],
-			["junk", { servers: [], interval: "6h" }]
+			["junk", {}]
 		]) {
 			const { state, times, configure } = world({ stored });
 			await times.start();

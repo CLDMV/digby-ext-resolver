@@ -62,6 +62,6 @@ export async function compose({ grant = true, ...more } = {}) {
 	t.save = (fields, who = ADMIN) => t.as(who).invoke("records.apply", { recordType: "resolver-policy", op: "create", id: UUID.TB().toString(), fields });
 	t.change = (id, fields, who = ADMIN) => t.as(who).invoke("records.apply", { recordType: "resolver-policy", op: "update", id, fields });
 	t.remove = (id, who = ADMIN) => t.as(who).invoke("records.apply", { recordType: "resolver-policy", op: "delete", id });
-	t.rows = () => t.storage.raw.prepare("SELECT id, data FROM store__records WHERE record_type = 'resolver-policy'").all();
+	t.rows = () => t.storage.raw.prepare("SELECT id, data FROM store__records WHERE record_type = 'resolver-policy' AND deleted_at IS NULL").all();
 	return t;
 }
