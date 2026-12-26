@@ -68,7 +68,7 @@ describe("the leaf that asks IANA", () => {
 		expect(asked).toBe(0);
 	});
 
-	const REASONS = ["web", "early", "wait", "unread", "expired", "soon", "unreachable", "file", "none", "absent", "unsigned", "revoked"];
+	const REASONS = ["web", "known", "unclear", "early", "wait", "unread", "expired", "soon", "unreachable", "file", "none", "absent", "unsigned", "revoked"];
 	it.each(REASONS)("says why: %s", async (code) => {
 		reason = code;
 		await expect(fetch(ADMIN)).rejects.toMatchObject({ code });

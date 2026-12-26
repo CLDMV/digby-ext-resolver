@@ -20,6 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 import { read } from "../src/lib/iana.mjs";
+import "./helpers/codec.mjs";
 import { createClock } from "./helpers/clock.mjs";
 import { createSigner } from "./helpers/sign.mjs";
 import { document, entry } from "./helpers/iana.mjs";
@@ -50,6 +51,11 @@ describe("K34: what of the file counts", () => {
 		expect(tags(document(entry(one, more), entry(two)))).toEqual([tag(two)]);
 	});
 
+	it("gives the SHA-256 record of a key that stands there, whatever digest the entry has", () => {
+		expect(read(document(entry(one, { digest: 4, key: true })), AT).map((record) => record.data.digestType)).toEqual([2]);
+		expect(read(document(entry(one, { digest: 4 })), AT).map((record) => record.data.digestType)).toEqual([4]);
+	});
+
 	it("takes nothing of the file of another zone", () => {
 		expect(tags(good.replace("<Zone>.</Zone>", "<Zone>example.com.</Zone>"))).toEqual([]);
 	});
@@ -75,6 +81,10 @@ describe("K34: what of the file counts", () => {
 		["has an entry without a digest", (text) => text.replace(/<Digest>[0-9A-F]+<\/Digest>/, "")],
 		["has no entry", () => document()],
 		["has a date that isn't one", (text) => text.replace(/validFrom="[^"]+"/, 'validFrom="yesterday"')],
+		["has a tag that is no number", (text) => text.replace(/<KeyTag>(\d+)<\/KeyTag>/, "<KeyTag>$1 8</KeyTag>")],
+		["has a digest that isn't hex", (text) => text.replace(/<Digest>[0-9A-F]+<\/Digest>/, "<Digest>xy</Digest>")],
+		["has flags without a key", (text) => text.replace("</KeyDigest>", "<Flags>257</Flags></KeyDigest>")],
+		["has a key without flags", (text) => text.replace("</KeyDigest>", "<PublicKey>AwEA</PublicKey></KeyDigest>")],
 		["has text beside the elements", (text) => text.replace("<Zone>", "more<Zone>")],
 		["has a second document", (text) => text + "<TrustAnchor></TrustAnchor>"]
 	])("refuses a file that %s", (_name, change) => {

@@ -351,14 +351,15 @@ export function createFollow({ keys, verify, time, memory = {}, ds, wall }) {
 		 */
 		seen({ records, signatures, by }) {
 			const start = startOf(signatures);
+			// An older set changes no key, but it is a good one all the same: Digby is in touch.
+			looked = memory.uptime?.() ?? null;
+			good++;
 			if (older(start)) return;
 			// A key may have been withdrawn in a set in between, which nobody here saw.
 			const missed = newest.start !== null && start - newest.start > rules.gap;
 			// The boot and the uptime are those of the last look: after a restart of the machine they are renewed for the same set too.
 			const boot = memory.boot?.() ?? null;
 			const uptime = memory.uptime?.() ?? null;
-			looked = uptime;
-			good++;
 			// The same set for a day renews them too: a restart of Digby alone goes by the stored uptime.
 			const later = uptime !== null && newest.uptime !== null && uptime - newest.uptime > clockRules.store;
 			if (boot !== newest.boot || later) changed = true;

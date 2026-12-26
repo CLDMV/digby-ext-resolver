@@ -61,12 +61,15 @@ async function body(response) {
 
 /**
  * @param {object} options `web(url, { signal, redirect })` answers as `fetch` does; left out, nothing is asked. `follow` is
- *   follow.mjs's, `offer(records, by)` hands keys to the set in use, `clock` is `createTime`'s, `warn(line)` the log
+ *   follow.mjs's, `offer(records, by)` hands keys to the set in use, `state()` is the state of its root keys, `clock` is
+ *   `createTime`'s, `warn(line)` the log
  */
-export function createTakeover({ web, follow, offer, clock, warn = () => {} }) {
+export function createTakeover({ web, follow, offer, state, clock, warn = () => {} }) {
 	/** The request that runs, and what aborts it. */
 	let running = null;
 	let life = null;
+	/** Is the file on its way? Only then is its host answered without a check. */
+	let loading = false;
 	/** When the last request was made, when it ended, and when the next may start by itself: on clock.now() but `at`, Unix seconds. */
 	let at = null;
 	let ended = -Infinity;
@@ -114,11 +117,13 @@ export function createTakeover({ web, follow, offer, clock, warn = () => {} }) {
 			mine.signal.addEventListener("abort", () => reject(failure("unreachable")), { once: true });
 		});
 		let records;
+		loading = true;
 		try {
 			records = await Promise.race([ask(mine.signal), aborted]);
 		} catch (error) {
 			return { taken: null, reason: error.reason ?? DATES[error.cause?.code] ?? "unreachable" };
 		} finally {
+			loading = false;
 			clock.timers.clear(timer);
 		}
 		if (records.length === 0) return { taken: null, reason: "none" };
@@ -160,20 +165,24 @@ export function createTakeover({ web, follow, offer, clock, warn = () => {} }) {
 		},
 
 		/**
-		 * An administrator's "try again": at once, without the pause, but never within a minute of the last request.
+		 * An administrator's "try again": at once, without the pause, but never within a minute of the last request, and only while no
+		 * trusted key fits.
 		 * @returns {Promise<{ taken: { tag: number, digest: string } | null, reason: string|null }>}
 		 */
 		now() {
 			if (running !== null) return running;
 			rested();
-			const no = clock.now() - ended < rules.least ? "wait" : barred();
+			const now = state();
+			// A key that waits its 30 days is no reason to ask while Digby knows the root's keys, or can't say yet.
+			const fits = now === "lost" ? null : now === "known" ? "known" : "unclear";
+			const no = clock.now() - ended < rules.least ? "wait" : web === undefined ? "web" : (fits ?? barred());
 			if (no === null) return start();
 			return Promise.resolve({ taken: null, reason: no });
 		},
 
 		/** Is this the name that is answered without a check: IANA's host, and only while a request runs? */
 		open(name) {
-			if (running === null) return false;
+			if (!loading) return false;
 			try {
 				return wire().domain.equal(name, HOST);
 			} catch {

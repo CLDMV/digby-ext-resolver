@@ -85,7 +85,14 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		wall: () => clock.wall()
 	});
 	/** IANA's file, one for all sets: its pause goes on when a set is replaced. */
-	const fetching = createTakeover({ web, follow, clock: time, warn, offer: (records, by) => on((graph) => graph.offer(records, by)) });
+	const fetching = createTakeover({
+		web,
+		follow,
+		clock: time,
+		warn,
+		offer: (records, by) => on((graph) => graph.offer(records, by)),
+		state: () => current?.graph.status().anchors.state
+	});
 	/** The time servers as rummage named them last, and the names that were answered the late way, the newest first. */
 	let servers = [];
 	const rescued = [];

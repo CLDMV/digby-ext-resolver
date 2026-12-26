@@ -93,14 +93,39 @@ function moment(value) {
 	return at / 1000;
 }
 
-/** Does the key that stands in the entry give its digest? */
-function given(record, flags, key) {
+/** What each field of an entry is written as, once the white space is out. */
+const FORM = Object.freeze({
+	KeyTag: /^\d+$/,
+	Algorithm: /^\d+$/,
+	DigestType: /^\d+$/,
+	Digest: /^[0-9a-f]+$/i,
+	PublicKey: /^[0-9a-z+/]+=*$/i,
+	Flags: /^\d+$/
+});
+
+/** The fields of an entry. The key and its flags come together or not at all. */
+function fields(children) {
+	const out = {};
+	for (const { name, text } of children) {
+		const value = name === "PublicKey" || name === "Digest" ? text.replace(/\s+/g, "") : text.trim();
+		if (!FORM[name].test(value)) throw unknown();
+		out[name] = value;
+	}
+	if ((out.PublicKey === undefined) !== (out.Flags === undefined)) throw unknown();
+	return out;
+}
+
+/**
+ * The record of the key that stands in the entry, when it gives the entry's digest, or null. It is the one with a SHA-256 digest,
+ * whatever digest the entry has: what Digby holds of a key is told by that.
+ */
+function ofKey(record, { Flags: flags, PublicKey: key }) {
 	try {
 		const line = `. DNSKEY ${flags} 3 ${record.data.algorithm} ${key}`;
 		const { data } = wire().record.parse(line, { ttl: 0 });
-		return Buffer.from(digestOf(".", data, record.data.digestType)).equals(Buffer.from(record.data.digest));
+		return Buffer.from(digestOf(".", data, record.data.digestType)).equals(Buffer.from(record.data.digest)) ? dsOf(".", line) : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
@@ -119,15 +144,14 @@ export function read(text, at) {
 	})();
 	if (zone.text.trim() !== ".") return out;
 	for (const { attributes, children } of entries) {
-		const field = Object.fromEntries(children.map((child) => [child.name, child.text.trim()]));
+		const field = fields(children);
 		const from = moment(attributes.get("validFrom"));
 		const until = attributes.has("validUntil") ? moment(attributes.get("validUntil")) : Infinity;
 		if (at < from || at >= until) continue;
 		const record = dsOf(".", `${field.KeyTag} ${field.Algorithm} ${field.DigestType} ${field.Digest}`);
 		if (record === null) continue;
-		const key = field.PublicKey?.replace(/\s+/g, "");
-		if (key !== undefined && !given(record, field.Flags, key)) continue;
-		out.push(record);
+		const whole = field.PublicKey === undefined ? record : ofKey(record, field);
+		if (whole !== null) out.push(whole);
 	}
 	return out;
 }

@@ -44,7 +44,7 @@ const hex = (ds) => Buffer.from(ds.data.digest).toString("hex");
  * The root's set is the tree's own key alone (`genuine`), or that key and a new one, signed by the new one alone: the old key is the
  * only one that is built in. `signers` changes who signs it, `keys` what it holds.
  */
-function setup({ wall = REAL } = {}) {
+function setup({ wall = REAL, roots = [ROOT, "198.51.100.9"] } = {}) {
 	const root = { genuine: false, keys: null, by: null, dates: undefined };
 	const signers = {};
 	const change = (message, about) => {
@@ -52,8 +52,8 @@ function setup({ wall = REAL } = {}) {
 		const records = (root.keys ?? [signers.old, signers.fresh]).map((each) => ({ ...each.key, ttl: 172_800 }));
 		return { ...message, answers: [...records, ...(root.by ?? [signers.fresh]).map((each) => each.sign(records, root.dates))] };
 	};
-	// `lost` takes two addresses.
-	const world = createWorld({ wall, roots: [ROOT, "198.51.100.9"], texts: behind(tree(zones), FWD), tree: { change } });
+	// `lost` takes two addresses, when Digby asks the root itself.
+	const world = createWorld({ wall, roots, texts: behind(tree(zones), FWD), tree: { change } });
 	const signer = (id) => createSigner({ zone: ".", algorithm: 8, clock: world.clock, id });
 	signers.old = signer(".");
 	signers.fresh = signer("second");
@@ -265,6 +265,21 @@ describe("K33: a key that waits its 30 days, and a Digby that didn't sleep", () 
 	});
 });
 
+describe("the button while Digby knows the root's keys", () => {
+	it("asks nothing, although a key is waiting", async () => {
+		const s = setup();
+		const digest = hex(s.signers.fresh.ds(2));
+		const first = { at: REAL - DAY, start: REAL - DAY, ttl: 172_800, by: [hex(s.signers.old.ds(2))] };
+		const fresh = { tag: keyTag(s.signers.fresh.key.data), algorithm: 8, digest, state: "pending", since: REAL - DAY, first };
+		s.kept.value = { version: 1, seen: { start: null, boot: null, uptime: null }, keys: [fresh] };
+		s.root.by = [s.signers.old];
+		await s.begin();
+		expect([s.state(), s.held(s.signers.fresh)]).toEqual(["known", "pending"]);
+		expect(await s.press()).toEqual({ taken: null, reason: "known" });
+		expect(s.web.calls.length).toBe(0);
+	});
+});
+
 describe("K34, K35: a request that brings nothing", () => {
 	const long = () => new Response("x".repeat(65_537), { status: 200 });
 	it.each([
@@ -310,6 +325,19 @@ describe("K34, K35: a request that brings nothing", () => {
 		await s.run(7 * MINUTE);
 		for (let i = 0; i < 3; i++) await s.renew();
 		expect(s.web.calls.length).toBe(2);
+	});
+
+	it("asks again at once when a good set of the root came in between", async () => {
+		const s = setup({ wall: FLOOR + 90 * DAY });
+		s.web.answer = async () => Promise.reject(new Error("no way"));
+		await s.begin();
+		s.root.genuine = true;
+		await s.renew();
+		expect([s.state(), s.web.calls.length]).toEqual(["known", 1]);
+		s.away.seconds += 61 * DAY;
+		s.root.genuine = false;
+		await s.renew();
+		expect([s.state(), s.web.calls.length]).toEqual(["lost", 2]);
 	});
 
 	it("says that there is no way to ask, and sets no request up", async () => {
@@ -379,6 +407,23 @@ describe("K36: the name that needs no check", () => {
 		expect(await get(name)).toEqual(["unready"]);
 	});
 
+	it("K36b: with checking turned off by the client the name is as every other, during a request and after", async () => {
+		const { get, release, s } = await during();
+		const cd = { dnssec: { wanted: true, unchecked: true } };
+		const one = await get("data.iana.org.", cd);
+		release();
+		await s.settle();
+		expect(await get("data.iana.org.", cd)).toEqual(one);
+	});
+
+	it("K36b: with validation off nothing is asked of IANA, and the name is answered", async () => {
+		const s = setup({ wall: FLOOR + 90 * DAY });
+		await s.begin({ settings: { validation: "off" } });
+		const out = s.ask("data.iana.org.");
+		await s.run(2 * MINUTE);
+		expect([s.web.calls.length, came(out.done)]).toEqual([0, [["203.0.113.90"], false]]);
+	});
+
 	it("gives one outside nothing more", async () => {
 		const { get } = await during();
 		expect(await get("data.iana.org.", { client: "outside" })).toEqual(await get("www.iana.org.", { client: "outside" }));
@@ -420,7 +465,8 @@ describe("K39, K44", () => {
 
 describe("K37: with forwarders too", () => {
 	it("gets through the forwarders what it takes from the file", async () => {
-		const s = setup({ wall: FLOOR + 90 * DAY });
+		// One forwarder is enough for `lost`. It serves the tree at its own address, which more than one root address would replace.
+		const s = setup({ wall: FLOOR + 90 * DAY, roots: [ROOT] });
 		await s.begin({ settings: { mode: "forward", forward: { to: [{ address: FWD }], fallback: false } } });
 		await s.run(2 * MINUTE);
 		expect([s.web.calls.length, s.status().anchors.taken?.by]).toEqual([1, "iana"]);
