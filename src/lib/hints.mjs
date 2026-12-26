@@ -28,9 +28,11 @@
  *
  * `servers`, `ask` and the root need one another: `createServers({ probe: (family) => root.probe(family) })` and
  * `createAsk({ notice: (info, call) => root.notice(info, call), gate: { shut: (family) => root.family.shut(family),
- * held: (family) => root.family.held(family), settled: (family, options) => root.family.settled(family, options) } })`.
+ * held: (family) => root.family.held(family), settled: (family, options) => root.family.settled(family, options),
+ * unsent: (family) => root.family.unsent(family) } })`.
  */
 
+import { setMaxListeners } from "node:events";
 import { lastsUntil, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
@@ -166,6 +168,13 @@ export const inOrder = (addresses, call, random) => shuffled(addresses, random).
 /** Is the family in this state asked nothing but `. NS`? */
 const isShut = ({ state }) => state === "foreign" || state === "silent";
 
+/** What is raised when a family is shut. Every exchange of the family may listen, so no count of listeners is a fault. */
+function unsentSignal() {
+	const controller = new AbortController();
+	setMaxListeners(0, controller.signal);
+	return controller;
+}
+
 /**
  * @param {object} options `ask` is `createAsk`'s, `store` the resolver's memory, `cuts` is `createCuts`', `hints` the built-in list
  *   unless a test passes its own, `ipv6` the setting.
@@ -194,6 +203,7 @@ export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv
 			{
 				number,
 				state: "open",
+				unsent: unsentSignal(),
 				accused: false,
 				signs: new Set(),
 				waiting: createWaiting({ clock }),
@@ -364,6 +374,9 @@ export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv
 	function become(family, state) {
 		const before = intercepted();
 		family.state = state;
+		// What isn't written yet isn't to be written now. A family that opens again gets a new signal.
+		if (isShut(family)) family.unsent.abort();
+		else if (family.unsent.signal.aborted) family.unsent = unsentSignal();
 		family.signs.clear();
 		if (state !== "held") family.waiting.give();
 		if (before !== intercepted()) {
@@ -577,6 +590,13 @@ export function createRoot({ ask, clock, random, store, cuts, hints = HINTS, ipv
 		family: Object.freeze({
 			/** @param {4|6} number is the family asked nothing on the internet but `. NS`? */
 			shut,
+			/**
+			 * The signal that is raised when the family is shut: for what is on its way and has written nothing yet. After the family has
+			 * opened again it is another one.
+			 * @param {4|6} number
+			 * @returns {AbortSignal | undefined}
+			 */
+			unsent: (number) => families.get(number)?.unsent.signal,
 			/** @param {4|6} number does a check hold the family? */
 			held: checking,
 			/**

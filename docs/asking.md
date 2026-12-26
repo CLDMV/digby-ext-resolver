@@ -63,6 +63,22 @@ Response times, silences and the notes above are kept in the resolver's memory (
 
 A lookup that may leave no trace reads this and changes nothing.
 
+## A network that turns out to redirect DNS while a question is on its way
+
+Once an address family is found redirected (`root.md`), no question is written to a server of the internet of that family any more, a connection that was being set up before included. The lookup goes on as if that server weren't there: it is not asked, nothing is noted about it, and the attempt isn't counted. A question that was already written stays as it is, and so does its reply. A check that merely holds a family takes nothing back.
+
+### What the exchange has to do
+
+`exchange.udp(options)` and `exchange.tcp(options)` may be given `options.unsent`, an `AbortSignal`, beside `signal`. The resolver can't see whether an exchange has written yet, so this part belongs to whatever does the writing:
+
+- If `unsent` is raised before the first byte of the message is written, close what the exchange has opened (the TCP connection or the attempt to make it, the UDP socket), stop its timer and reject with `code: "held"`.
+- Look at `unsent.aborted` once more in the same step as the write, with nothing awaited between the two. It may have been raised before the exchange was called for, or while the message was on its way to the process that writes it.
+- Once the first byte is written, ignore `unsent`: the exchange goes on to its reply or its timeout.
+- UDP is the same: setting up a socket, or handing the packet to another process, is time in which the family can be shut.
+- Take the listener off `unsent` when the exchange ends. The signal lives as long as its family stays open.
+
+An exchange that doesn't look at `unsent` works as before: the question goes out once the connection stands. Such a signal is only given for a server of the internet, and never for the root's own question, which is how a shut family is found open again.
+
 ## For the code that calls this
 
 `ask.begin()` starts a lookup, `ask.end(call)` ends it. The caller has to call `end` in a `finally`: a lookup that tries a zone after a rest holds that try until then, and other lookups for the zone's addresses fail meanwhile. Calling it twice, or for a lookup that holds no try, does nothing, and it gives back only what this lookup holds. A try that is never given back is free again at the lookup's deadline.

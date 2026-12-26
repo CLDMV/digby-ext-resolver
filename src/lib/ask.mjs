@@ -47,7 +47,7 @@ const mixes = (server, lower, notes) => onInternet(server) && !lower && notes.mi
 /** May the server be one that doesn't keep the case of letters? Not once it has answered a mixed question. */
 const unproven = (notes) => !notes.mixed;
 /** What an exchange may end with. Anything else is a fault of this host. */
-const ENDS = new Set(["timeout", "unreachable", "limit", "closed", "read-only", "aborted"]);
+const ENDS = new Set(["timeout", "unreachable", "limit", "closed", "read-only", "aborted", "held"]);
 
 /** A decoded message that several calls read: nobody can change it. A byte array can't be frozen, and nothing writes into one. */
 function sealed(value) {
@@ -182,9 +182,11 @@ function classify(message, question, zone, server) {
  *   exchange, with the first call that waits, and what it says holds for every call that shares it.
  *   `told({ server, name, message })`, optional, hears what a global forwarder says to a client's question, once for each exchange.
  *
- * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }) }`: nothing goes to a server of the
- * internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any more. Without it no family is ever shut. The root's own question
- * (a call begun with `through`) is neither held nor barred by it.
+ * `gate`, optional, is `{ shut(family), held(family), settled(family, { deadline, signal }), unsent(family) }`: nothing goes to a
+ * server of the internet of a shut family, `held` says whether a check holds the family, and `settled` resolves when none does any
+ * more. `unsent`, optional, is the signal that is raised when the family is shut: it goes to the exchange, which then writes nothing
+ * it hasn't written yet (docs/asking.md). Without `gate` no family is ever shut. The root's own question (a call begun with `through`)
+ * is neither held nor barred by it.
  */
 export function createAsk({ exchange, clock, random, servers, may, notice, gate, watch, back, told }) {
 	if (typeof may !== "function") throw new TypeError("createAsk: may is needed");
@@ -227,8 +229,12 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 */
 	function refusal(call, family, internet) {
 		if (family === 6 && call.ipv6 === "off") return "setting";
-		return internet && !call.through && gate?.shut(family) === true ? "shut" : null;
+		return gated(call, internet) && gate?.shut(family) === true ? "shut" : null;
 	}
+	/** Does the gate have a say about this call's question to such a server? */
+	const gated = (call, internet) => internet && !call.through;
+	/** For a question the gate has a say about: what is raised if its family is shut before it is written. Else undefined. */
+	const unsentOf = (call, server) => (gated(call, onInternet(server)) ? gate?.unsent?.(familyOf(server.address)) : undefined);
 	const why = (call, server) => refusal(call, familyOf(server.address), onInternet(server));
 	/** May this server not be asked? A call without IPv6 asks no server that only has such an address. */
 	const barred = (call, server) => why(call, server) !== null;
@@ -277,6 +283,9 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			data: packet,
 			timeout: time
 		};
+		// Asked in the same step as the gate was: the family isn't shut now.
+		const unsent = unsentOf(call, server);
+		if (unsent !== undefined) options.unsent = unsent;
 		if (transport === "udp") {
 			options.match = (data) => {
 				if (mixed && match(data, packet) === "case") heard.caseSeen = true;
@@ -378,6 +387,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		const letters = how.lower ? "lower" : mix ? "mixed" : "given";
 		/** A configured server that is asked briefly and once: its silence sets off nothing. */
 		const brief = servers.brief(server);
+		const sentBefore = how.sent;
 		const full = own !== null ? limits.probe.wait : (call.wait ?? servers.wait(call, server, transport));
 		const time = own !== null ? full : Math.min(full, left);
 
@@ -454,6 +464,12 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					if (seen !== null && !brief && patient && transport === "udp" && others === 0) watch.silent(call, server, seen, question.name);
 					return { why: "timeout", clipped: !patient, mismatched: others, caseSeen, mixed };
 				}
+				case "held":
+					// Its family was shut before the first byte: nothing was asked, so nothing is counted and nothing is known of the server.
+					call.exchanges--;
+					if (own === null) call.repeats.set(repeat, call.repeats.get(repeat) - 1);
+					how.sent = sentBefore;
+					return { why: "held", mismatched: 0, caseSeen };
 				case "unreachable":
 				case "limit":
 				case "closed":
@@ -509,7 +525,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		for (;;) {
 			// Before every packet. While the family is checked, the packet waits, and again if the family is held once more by the time
 			// this wakes up. From the last look at the gate to the packet there is no await, so that nothing changes in between.
-			if (internet && !call.through) {
+			if (gated(call, internet)) {
 				const family = familyOf(server.address);
 				while (gate?.held(family) === true) {
 					await gate.settled(family, { deadline: call.deadline, signal: call.signal });
@@ -526,6 +542,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			const udp = how.transport === "udp";
 
 			if (out.why !== undefined) {
+				// The answer a new question to a shut family gets.
+				if (out.why === "held") return { next: "off", shut: true };
 				if (out.why === "timeout" && udp && out.mismatched > 0) {
 					changed = out.caseSeen && out.mismatched <= limits.exchange.mismatched;
 					how.transport = "tcp";

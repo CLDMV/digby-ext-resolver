@@ -158,7 +158,7 @@ describe("a connection that is still being set up", () => {
 		await world.clock.run(10);
 		await redirect(world);
 		await world.clock.run(1000);
-		expect([home.value?.reply?.rcode, own.value?.reply?.rcode]).toEqual([0, 0]);
+		expect([home.value?.reply?.rcode, own.done, own.value?.next === "off"]).toEqual([0, true, false]);
 		expect([to(world.seen, HOME)[0].options.unsent, to(world.seen, rootServer(HINTED4[2]))[0].options.unsent]).toEqual([
 			undefined,
 			undefined

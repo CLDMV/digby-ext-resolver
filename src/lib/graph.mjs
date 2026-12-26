@@ -125,7 +125,8 @@ export function createGraph({
 			gate: {
 				shut: (family) => root.family.shut(family),
 				held: (family) => root.family.held(family),
-				settled: (family, options) => root.family.settled(family, options)
+				settled: (family, options) => root.family.settled(family, options),
+				unsent: (family) => root.family.unsent(family)
 			}
 		}),
 		watch: {
