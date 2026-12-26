@@ -14,12 +14,13 @@
  */
 
 /**
- * @fileoverview `resolver.trust.follow(fn)`: the server is told which domains' entries came, went or changed, once the new rule is in
- * force, and with `all: true` when nothing it has kept may be used any more. It gives back what ends it.
+ * @fileoverview `resolver.trust.follow(fn, since)`: the server is told which domains' entries came, went or changed, once the new rule is in
+ * force, and with `all: true` when nothing it has kept may be used any more. `since` is
+ * the last `basis` the server was told, see resolver.mjs. It gives back what ends it.
  */
 
 import { running } from "../../../lib/live.mjs";
 
-export async function follow(fn) {
-	return running().resolver.follow(fn);
+export async function follow(fn, since) {
+	return running().resolver.follow(fn, since);
 }

@@ -55,6 +55,8 @@ An entry holds for the check Digby makes. A client that checks for itself still 
 
 **Following** (`resolver.trust.follow`, for the server): once a change of the entries is in force and the calls under the old rule have ended, the follower is given the names of the entries that came, went or changed. Those calls are ended by the change itself, so this waits for no server. The follower gets `all: true` too when the names don't say enough and nothing it has kept may be used: when checking is `on` again after `off` or `permissive`, and when own keys came, changed or went, since an alias elsewhere may have been answered with or without them. `names` may then be empty.
 
+A follower that gives a second argument is also told, as the second argument of its function, what the answers rest on: one text made of the level of checking and the own keys, which it only stores. When it follows again, after the resolver was started anew, it gives the last one it had (null when it has kept nothing), and is told `all: true` only when that has changed. So a restart by itself costs the server nothing but the answers for which a check was left out.
+
 No proof of absence is kept or used for a name with an entry. When an entry is added, changed, taken away or runs out, what was learnt is forgotten and calls that were under way are ended (`unready`).
 
 A stored entry that can't be read makes things stricter, never looser: one that may have held keys counts as keys with no key in it, so everything below its name fails; one that only switched the check off counts for nothing.

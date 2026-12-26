@@ -41,6 +41,9 @@ import { unzoned } from "./where.mjs";
 /** How often a mistake of ours is written to the log at most, in milliseconds. */
 const ONCE = 60_000;
 
+/** For a follower that is only told what the answers rest on. */
+const NOTHING = Object.freeze({ names: Object.freeze([]) });
+
 /** The same text for the same value, however its keys are ordered. */
 const written = (value) =>
 	JSON.stringify(value, (key, each) =>
@@ -133,13 +136,15 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	let old = null;
 	let faults = 0;
 	let warned = -Infinity;
-	/** Who is told when the entries for single domains change, and the entries they were told of last. */
+	/** Who is told when the entries for single domains change, each `{ fn, since }` (`follow`), and the entries they were told of last. */
 	const followers = new Set();
 	let announced = new Map();
 	/** The names that had own keys when they were told of. */
 	let keyed = new Set();
 	/** Was checking off or permissive, and the followers not told everything since? */
 	let loose = false;
+	/** What every answer rests on but for entries that switch a check off, as one text (`basisOf`); null until a policy is known. */
+	let basis = null;
 
 	/** Why there is no set, the first that fits, or null: there can be one. */
 	function missing() {
@@ -201,24 +206,52 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	 *
 	 * `all`: the names don't say enough, so nothing that was kept may be used. That is so after checking was off or permissive
 	 * (`again`), and when own keys came, changed or went: an answer for an alias elsewhere was checked with or without them.
+	 * `first`: this resolver has answered nothing yet, so no answer of its own rests on other entries. What a follower kept of the one
+	 * before is judged by its `since`.
+	 * @returns {boolean} was anything told?
 	 */
-	function announce(entries, calls, again) {
+	function announce(entries, calls, again, first) {
 		const { each } = entries;
 		const names = [...new Set([...announced.keys(), ...each.keys()])].filter((name) => announced.get(name) !== each.get(name)).sort();
 		const keys = new Set(entries.listed.filter((entry) => entry.kind === "keys").map((entry) => entry.name));
 		const all = again || names.some((name) => keys.has(name) || keyed.has(name));
-		if (names.length === 0 && !all) return;
+		if (names.length === 0 && !all) return false;
 		announced = each;
 		keyed = keys;
-		const change = Object.freeze({ names: Object.freeze(names), ...(all && { all: true }) });
-		const tell = async (fn) => {
-			try {
-				await apart(() => fn(change));
-			} catch {
-				warn("resolver: a follower of the entries failed");
-			}
-		};
-		Promise.allSettled(calls).then(() => clock.timers.set(() => followers.forEach(tell), 0));
+		if (first) return false;
+		tell(Object.freeze({ names: Object.freeze(names), ...(all && { all: true }) }), calls);
+		return true;
+	}
+
+	/** The level of checking and the own keys. An answer for which a check was left out says so itself, so those entries aren't in it. */
+	function basisOf(level, { listed, each }) {
+		if (level === "off") return level;
+		const keys = listed.filter((entry) => entry.kind === "keys").map((entry) => each.get(entry.name));
+		return written([level, keys.sort()]);
+	}
+
+	/** Tells every follower, once the calls `calls` have ended. */
+	function tell(change, calls) {
+		Promise.allSettled(calls).then(() => clock.timers.set(() => followers.forEach((one) => hear(one, change)), 0));
+	}
+
+	/**
+	 * Tells one follower. One that said what its kept answers rest on (`since`) gets the basis of now with everything it is told, and
+	 * `all` with the first when that is another one: then it kept them of a resolver before this one, under other rules.
+	 */
+	async function hear(one, change) {
+		const { fn, since } = one;
+		if (since === undefined && change === NOTHING) return;
+		let said = change;
+		if (typeof since === "string" && basis !== null) {
+			one.since = null;
+			if (since !== basis) said = Object.freeze({ ...change, all: true });
+		}
+		try {
+			await apart(() => (since === undefined || basis === null ? fn(said) : fn(said, basis)));
+		} catch {
+			warn("resolver: a follower of the entries failed");
+		}
 	}
 
 	function remake(anew) {
@@ -232,10 +265,11 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		const level = wanted.policy?.validation;
 		const rules = entries === null || level === "off" ? null : entries.text;
 		if (level === "off" || level === "permissive") loose = true;
-		if (rules !== null) {
-			announce(entries, calls, loose && level === "on");
-			if (level === "on") loose = false;
-		}
+		const before = basis;
+		if (entries !== null && level !== undefined) basis = basisOf(level, entries);
+		const said = rules !== null && announce(entries, calls, loose && level === "on", before === null);
+		if (level === "on" && rules !== null) loose = false;
+		if (!said && basis !== before) tell(NOTHING, calls);
 		const made = missing() === null ? madeOf(wanted, rules) : null;
 		if (made !== null && !anew && current?.made === made) return;
 		if (current !== null) retire(current);
@@ -385,10 +419,19 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		/** One round of the repair check, see repair.mjs: true, or it rejects. */
 		repaired: (entry) => on((graph) => graph.repaired(entry)),
 
-		/** `fn({ names, all })` at each change of what is kept answers by, see `announce`. @returns {() => void} ends it */
-		follow(fn) {
-			followers.add(fn);
-			return () => followers.delete(fn);
+		/**
+		 * `fn({ names, all }, basis)` at each change of what is kept answers by, see `announce`. `basis` says what they rest on: the
+		 * follower only stores it, and gives the last it was told as `since` when it follows again, null when it has kept nothing. Then it
+		 * is told at once, with `all` when that isn't so any more. Without `since` there is no `basis`.
+		 * @param {(change: { names: string[], all?: true }, basis?: string) => unknown} fn
+		 * @param {string|null} [since]
+		 * @returns {() => void} ends it
+		 */
+		follow(fn, since) {
+			const one = { fn, since };
+			followers.add(one);
+			if (since !== undefined && basis !== null) clock.timers.set(() => followers.has(one) && hear(one, NOTHING), 0);
+			return () => followers.delete(one);
 		},
 
 		/** Digby's time, seconds. */
