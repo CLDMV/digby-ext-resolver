@@ -7,6 +7,8 @@ A forwarder is a DNS server that looks names up for Digby. There are two kinds.
 
 A list of global forwarders is refused when it is empty, too long, has something that is no IP address or port, names the same one twice or names Digby itself. Encrypted forwarders aren't built yet. With a list that can't be used, questions fail. Digby doesn't ask the internet in their place.
 
+A delegation you set up, and a referral from a stub zone's server, still send their names to the name servers they name. Only the addresses of those name servers are looked up through the forwarders.
+
 ## Order
 
 The first of the list is asked. The next is asked when one stays silent, can't be reached, says SERVFAIL or REFUSED or sends something that can't be read, and only for that question. The next question starts at the first again. Speed and address family don't change the order.

@@ -53,7 +53,6 @@ function siteFor(to, { records, ...options } = {}) {
 	const states = to.map(({ address, port }) => forwarder(site, address, { port, records }));
 	return { site, states };
 }
-const recursions = (site) => site.exchange.calls.filter((call) => call.entry === "recursion").length;
 
 describe("the list of forwarders", () => {
 	it("says why it can't be used", () => {
@@ -181,7 +180,7 @@ describe("whom a forwarded question goes to", () => {
 });
 
 describe("where a walk without a route begins", () => {
-	it("W1: every name goes to the forwarder, a target and a name server's host too", async () => {
+	it("W1: every name goes to the forwarder, a target and a name server's host too; a delegation's server is asked itself", async () => {
 		const { site } = siteFor([{ address: A }], {
 			zones: [
 				{ name: "home.example.", kind: "hosted" },
@@ -192,12 +191,13 @@ describe("where a walk without a route begins", () => {
 				"ns.example.com.": [["A", "10.0.10.40"]]
 			}
 		});
-		forwarder(site, "10.0.10.40");
+		serve(site, "10.0.10.40");
 		const chain = await site.question("www.example.org.");
 		const delegated = await site.question("x.lab.home.example.");
 		await site.question("example.org.", { type: "DS" });
 		expect([got(chain), got(delegated)]).toEqual([["203.0.113.80"], ["203.0.113.80"]]);
-		expect([recursions(site), site.readies.length]).toEqual([0, 0]);
+		const direct = site.exchange.calls.filter((call) => call.entry === "recursion").map((call) => call.to.address);
+		expect([direct, site.readies.length]).toEqual([["10.0.10.40"], 0]);
 		expect(reached(site)).toEqual([
 			`${A} www.example.org.`,
 			`${A} target.example.net.`,
