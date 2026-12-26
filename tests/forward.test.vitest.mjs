@@ -281,6 +281,17 @@ describe("a client outside and the forwarders", () => {
 		expect([hidden.error?.code, theirs.error?.code, sent, got(inside)]).toEqual(["address", "address", 0, ["203.0.113.80"]]);
 	});
 
+	it("P17e: a call that finds no forwarder for it is refused once, however many names it looks up", async () => {
+		const { site } = siteFor([{ address: GATEWAY }], {
+			zones: [
+				{ name: "home.example.", kind: "hosted" },
+				{ name: "lab.home.example.", kind: "delegation", servers: ["ns1.example.com.", "ns2.example.com."] }
+			]
+		});
+		const out = await site.question("x.lab.home.example.", { client: "outside" });
+		expect([out.error?.code, site.where.status().rules.route, site.exchange.calls.length]).toEqual(["address", 1, 0]);
+	});
+
 	it("P17c: marked for outside it is asked, and no hidden name is sent to it", async () => {
 		const records = { "alias.example.org.": [["CNAME", "nas.lan.example.com."]] };
 		const { site } = siteFor([{ address: GATEWAY, outside: true }], { zones, records });

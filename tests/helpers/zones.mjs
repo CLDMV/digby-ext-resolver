@@ -200,7 +200,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 	};
 	const ask = createAsk({ exchange, clock, random, servers, may: where.may, ...hooks });
 	if (watching) {
-		watch = createWatch({ ask, clock, servers, own: where.own, random });
+		watch = createWatch({ ask, clock, servers, own: where.own, random, listed: forward?.has });
 		back = createBack({ clock, random, ask, own: where.own });
 	}
 	const cuts = createCuts({ ranges, clock, random });

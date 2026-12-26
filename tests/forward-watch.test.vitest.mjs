@@ -20,6 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 import { checksOf, clientsOf, forwarder } from "./helpers/forwarding.mjs";
+import { createRandom } from "./helpers/random.mjs";
 import { createRig, question, settled, until } from "./helpers/watching.mjs";
 import { qname } from "./helpers/walking.mjs";
 
@@ -218,6 +219,65 @@ describe("a dead forwarder", () => {
 	});
 });
 
+describe("a forwarder that is taken off the list", () => {
+	it("one that is taken off the list is asked nothing more, and is as new when it comes back", async () => {
+		const { rig, state } = await known();
+		forwarder(rig, B);
+		state.up = false;
+		await ask(rig, "dead");
+		await rig.clock.run(100);
+		const before = is(rig);
+		rig.forward.set({ mode: "forward", to: [{ address: B }] });
+		const from = rig.exchange.calls.length;
+		await rig.clock.run(60_000);
+		const sent = rig.exchange.calls.length - from;
+		state.up = true;
+		rig.forward.set({ mode: "forward", to: [{ address: A }] });
+		expect([before, sent, is(rig)]).toEqual([DOWN, 0, UP]);
+	});
+});
+
+describe("a forwarder whose state changes at random", () => {
+	/** What has to be known of it 20 seconds after a change at the latest, and how one more unknown name goes. */
+	const MUST = {
+		living: [UP, { code: undefined, took: 0, waits: [1500] }],
+		dead: [DOWN, { code: "timeout", took: 200, waits: [200] }],
+		away: [AWAY, { code: "timeout", took: 200, waits: [200] }],
+		servfail: [AWAY, { code: "failed", took: 0, waits: [1500] }]
+	};
+
+	it("is told right by its checks after every change, and asked accordingly", async () => {
+		const kinds = Object.keys(MUST);
+		const wrong = [];
+		for (let seed = 1; seed <= 40; seed++) {
+			const random = createRandom({ seed });
+			const { rig, state } = await known();
+			state.home.add(NAS);
+			const past = [];
+			for (let phase = 0; phase < 5; phase++) {
+				const kind = kinds[random.int(kinds.length)];
+				past.push(kind);
+				state.up = kind !== "dead";
+				state.internet = kind === "away" ? "silent" : kind === "servfail" ? "servfail" : "on";
+				const end = rig.clock.now() + 20_000 + random.int(20_000);
+				for (let i = 0; rig.clock.now() < end; i++) {
+					// A name it knows starts the count of refused ones anew: without one it is checked for them.
+					if (kind !== "servfail") await ask(rig, "nas");
+					await ask(rig, `n${phase}-${i}`);
+					await rig.clock.run(800);
+				}
+				const seen = is(rig);
+				const out = await went(rig, `last${phase}`);
+				// Once a minute a copy goes to one that is down, with the wait of a check.
+				if (kind === "dead") out.waits = out.waits.filter((wait) => wait !== 1500);
+				const [its, how] = MUST[kind];
+				if (JSON.stringify([seen, out]) !== JSON.stringify([its, how])) wrong.push(`${seed} ${past}: ${JSON.stringify([seen, out])}`);
+			}
+		}
+		expect(wrong.slice(0, 10)).toEqual([]);
+	}, 120_000);
+});
+
 describe("a forwarder that answers no check", () => {
 	for (const checks of ["ignore", "refused"]) {
 		it(`H20: checks ${checks}: never passed over and waited for in full, though its first question was for a dead domain`, async () => {
@@ -238,6 +298,21 @@ describe("a forwarder that answers no check", () => {
 			expect([[...outs], seen]).toEqual([["undefined 0 1500"], Array(19).fill(UP)]);
 		});
 	}
+
+	it("H20: checks that fail for a day while it answers are forgotten: it isn't away any more", async () => {
+		const { rig, state } = await known();
+		state.home.add(NAS);
+		state.internet = "silent";
+		await ask(rig, "x");
+		const seen = [];
+		for (let half = 1; half <= 50; half++) {
+			await ask(rig, "nas");
+			await rig.clock.run(1_600);
+			seen.push(is(rig));
+			await rig.clock.run(1_798_400);
+		}
+		expect([seen[45], seen[49]]).toEqual([AWAY, UP]);
+	}, 120_000);
 
 	it("H20: the first of two keeps its place", async () => {
 		const rig = createRig({ forwarders: [{ address: A }, { address: B }] });

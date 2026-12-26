@@ -88,7 +88,7 @@ export function createRig({ seed = 1, may, clockOfWatch, listen, forwarders } = 
 		back: { sent: (...args) => back.sent(...args) }
 	});
 	forward?.set({ mode: "forward", to: forwarders });
-	watch = createWatch({ ask, clock: clockOfWatch?.(clock) ?? clock, servers, own: where.own, random });
+	watch = createWatch({ ask, clock: clockOfWatch?.(clock) ?? clock, servers, own: where.own, random, listed: forward?.has });
 	back = createBack({ clock, random, ask, own: where.own });
 	return { clock, random, exchange, store, servers, where, forward, ask, watch, back, asking };
 }

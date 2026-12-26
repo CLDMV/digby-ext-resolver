@@ -30,9 +30,10 @@ const { probe, health } = limits;
 
 /**
  * @param {object} options `ask` from ask.mjs, `clock` with `now` and `timers`, `servers` from servers.mjs, `own` from where.mjs,
- *   `random` whose `int` can't be guessed, for the checks of a global forwarder
+ *   `random` whose `int` can't be guessed, for the checks of a global forwarder, and `listed`: is that one still on the
+ *   administrator's list? `forward.has`
  */
-export function createWatch({ ask, clock, servers, own, random }) {
+export function createWatch({ ask, clock, servers, own, random, listed = () => true }) {
 	const { watched } = servers;
 	/** The checks that run, by their call. */
 	const running = new Map();
@@ -96,6 +97,11 @@ export function createWatch({ ask, clock, servers, own, random }) {
 		const now = clock.now();
 		const ready = [];
 		for (const entry of watched.all()) {
+			// One that was taken off the list gets no further name from us, and nothing is kept of it.
+			if (isGlobal(entry.server) && !listed(entry.server)) {
+				watched.drop(entry);
+				continue;
+			}
 			// No client asked for it during `probe.idle`: the checks end, and what they showed is too old to pass the server over.
 			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null, failed: 0, mute: false, refused: [] });
 			const at = due(entry);

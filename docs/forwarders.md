@@ -24,7 +24,7 @@ Digby checks a global forwarder by asking it a made-up name below `com.`, which 
 - **Down:** it is silent to the checks. It is passed over while another is there. With no other it is asked once, with 200 ms.
 - **Away:** it answers, but its checks fail: its internet is gone, most likely. It keeps its place, so names it knows itself still work. When the checks stayed silent it is waited for 200 ms. When it says no at once nothing changes.
 
-A check is sent when a question stays silent, when three names in a row are refused, and now and then while the forwarder is in use. A forwarder that never answers such a check isn't called down or away for that. A forwarder that asks Digby back counts as down.
+A check is sent when a question stays silent, when three names in a row are refused, and now and then while the forwarder is in use. A forwarder that never answers such a check isn't called down or away for that, and neither is one whose checks have failed for a whole day while it answered other questions. One that is taken off the list isn't checked any more. A forwarder that asks Digby back counts as down.
 
 ## Not there yet
 

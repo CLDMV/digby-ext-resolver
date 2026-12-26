@@ -211,6 +211,7 @@ export function createServers({ clock, random, store, probe, marked }) {
 			checks.set(key, entry);
 			return entry;
 		},
+		drop: (entry) => checks.delete(checkKey(entry.server)),
 		all: () => checks.values(),
 		clear: () => checks.clear()
 	});
