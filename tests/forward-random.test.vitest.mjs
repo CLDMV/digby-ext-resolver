@@ -30,7 +30,7 @@ import { createSite } from "./helpers/zones.mjs";
 
 const SEEDS = 300;
 const QUESTIONS = 6;
-const KINDS = ["living", "dead", "away", "servfail"];
+const KINDS = ["living", "dead", "away", "servfail", "mute"];
 const NAS = "nas.lan.example.com.";
 /** The zones with a server of their own: it alone is asked for their names. */
 const OWN = { "stub.example.com.": "10.0.10.60", "fwd.example.com.": "10.0.10.61", "sub.home.example.": "10.0.10.62" };
@@ -71,6 +71,8 @@ async function run(seed, seen, fault) {
 			state.internet = "silent";
 		}
 		if (each.kind === "servfail") state.internet = "servfail";
+		// It drops every made-up name and answers everything else.
+		if (each.kind === "mute") state.checks = "ignore";
 		seen[each.kind]++;
 	}
 
@@ -97,9 +99,10 @@ async function run(seed, seen, fault) {
 		if (zone !== null && asked.some((call) => call.to.address !== OWN[zone])) wrong.push(`${q}: a zone's name went elsewhere`);
 		if (places.includes(-1)) wrong.push(`${q}: ${client} asked one that is not for it`);
 		if (name.startsWith("h") && asked.length > 0) wrong.push(`${q}: a hidden name went out`);
-		// One that answers its checks in some way is never down: nobody after it is asked while it isn't.
-		const steady = allowed.findIndex((each) => each.kind === "living" || each.kind === "servfail");
-		const first = places.find((place) => ["living", "servfail"].includes(allowed[place]?.kind));
+		// One that answers clients, or its checks in some way, is never down: nobody after it is asked while it isn't.
+		const answers = ["living", "servfail", "mute"];
+		const steady = allowed.findIndex((each) => answers.includes(each.kind));
+		const first = places.find((place) => answers.includes(allowed[place]?.kind));
 		if (zone === null && name.startsWith("q") && steady >= 0 && first !== steady) wrong.push(`${q}: the order`);
 		seen[out.error?.code ?? "answered"] = (seen[out.error?.code ?? "answered"] ?? 0) + 1;
 		if (random.int(3) === 0) await site.clock.run(random.int(20_000));

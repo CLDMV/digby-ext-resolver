@@ -139,8 +139,17 @@ export function createServers({ clock, random, store, probe, marked }) {
 	const checkKey = (server) => `${server.learnt ?? server.origin} ${idOf(server)}`;
 	/** How many checks in a row stayed silent. Anything heard from the machine since ends them. */
 	const silences = (entry) => (entry.mark === entry.machine.heard ? entry.silent : 0);
+	/**
+	 * A forwarder that no check can judge, since it has never answered one: so many different names without any packet from it, over
+	 * so long. Like the silences, anything heard from the machine ends them.
+	 */
+	const unanswered = (entry) => {
+		const { quiet } = entry;
+		if (quiet === null || quiet.heard !== entry.machine.heard) return false;
+		return quiet.names.size >= check.unanswered.names && quiet.last - quiet.since >= check.unanswered.over;
+	};
 	/** Is it down? This follows from what is held and is noted nowhere. */
-	const isGone = (entry) => silences(entry) >= check.silent;
+	const isGone = (entry) => silences(entry) >= check.silent || unanswered(entry);
 	/** What is held of a configured server, or undefined. */
 	const checked = (server) => (onInternet(server) ? undefined : checks.get(checkKey(server)));
 	/** Is a configured server down? A server of the internet never is, in this sense. */
@@ -162,6 +171,15 @@ export function createServers({ clock, random, store, probe, marked }) {
 		silences,
 		down: isGone,
 		away: isAway,
+		unanswered,
+		/** A client's question for this name got no packet. It counts when nothing has been heard since it went. */
+		unanswer(entry, mark, name) {
+			if (mark !== entry.machine.heard) return;
+			const now = clock.now();
+			if (entry.quiet?.heard !== mark) entry.quiet = { heard: mark, names: new Set(), since: now, last: now };
+			if (entry.quiet.names.size < check.unanswered.names) entry.quiet.names.add(name);
+			entry.quiet.last = now;
+		},
 		find: (server) => checks.get(checkKey(server)),
 		/** The entry of a server, a new one when there is none. Entries that weren't used for `probe.forget` go then. */
 		add(call, server) {
@@ -204,6 +222,8 @@ export function createServers({ clock, random, store, probe, marked }) {
 				since: null,
 				/** What was heard when a client's question stayed silent, null after a check. */
 				doubt: null,
+				/** Of a forwarder that has never answered a check: the names it was silent about since it was last heard. */
+				quiet: null,
 				/** When the last check, the last client's question and the last copy went. */
 				checked: null,
 				used: now,

@@ -16,7 +16,8 @@
 /**
  * @fileoverview Digby's own check of the servers that were set up (design 4.5): what it asks, when, what a check says, and the copy of
  * a client's question to a server that is down. A server of a route is asked `<zone> SOA`. A forwarder that takes every name is
- * asked a made-up name below `com.`, which it has to look up each time. What is known about a server is held by servers.mjs, which
+ * asked a made-up name below `com.`, which it has to look up each time. One that has never answered such a check may drop names it
+ * doesn't know: it is down when it leaves clients' names unanswered (servers.mjs), and then it is asked `. SOA`. What is known about a server is held by servers.mjs, which
  * also answers "is it down" and "is it away": both follow from what the checks showed. A walk apart and an isolated call set off
  * nothing and change nothing. A check holds nothing of a client's.
  */
@@ -46,8 +47,11 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 	const watches = (call, server) => !stopped && !onInternet(server) && teaches(call, server);
 
 	/** What a check of this server asks. The one place for it. */
-	function wanted({ server }) {
+	function wanted(entry) {
+		const { server } = entry;
 		const types = wire().constants.type();
+		// The made-up name doesn't bring it back: it is asked what it has to know.
+		if (isGlobal(server) && watched.unanswered(entry)) return { name: ".", type: types.SOA, cut: "." };
 		if (isGlobal(server)) return { name: `${madeUp(random)}.com.`, type: types.A, cut: "." };
 		return { name: server.from.zone, type: types.SOA, cut: server.from.zone };
 	}
@@ -103,7 +107,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 				continue;
 			}
 			// No client asked for it during `probe.idle`: the checks end, and what they showed is too old to pass the server over.
-			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null, failed: 0, mute: false, refused: [] });
+			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null, quiet: null, failed: 0, mute: false, refused: [] });
 			const at = due(entry);
 			if (at !== null && at <= now) ready.push({ entry, at });
 		}
@@ -124,7 +128,9 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 		if (isGlobal(entry.server)) Object.assign(entry, { doubt: null, refused: [] });
 		let out = null;
 		try {
-			out = await ask.one(call, { ...wanted(entry), server: entry.server });
+			const question = wanted(entry);
+			check.root = isGlobal(entry.server) && question.name === ".";
+			out = await ask.one(call, { ...question, server: entry.server });
 		} catch {
 			// Not sent, or cut off: no check.
 		} finally {
@@ -180,6 +186,8 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 		const { entry, sent, heard, down, answered } = check;
 		const { machine } = entry;
 		const global = isGlobal(entry.server);
+		// The root's SOA only brings a forwarder back, which the packet itself has done: it says nothing about made-up names.
+		if (check.root) return;
 		if (answered) {
 			if (global) heardBack(entry, check, out?.reply !== undefined);
 			else Object.assign(entry, { passed: true, failing: null });
@@ -230,12 +238,17 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 			return entry.machine.heard;
 		},
 
-		/** A client's question had its full wait over UDP, and no packet came: is the server there? */
-		silent(call, server, mark) {
+		/** A client's question for `name` had its full wait over UDP, and no packet came: is the server there? */
+		silent(call, server, mark, name) {
 			if (mark === null || !watches(call, server) || call.ours) return;
 			const entry = watched.find(server);
 			if (entry === undefined) return;
 			if (isGlobal(server) || mark === entry.machine.heard) entry.doubt = mark;
+			if (isGlobal(server) && !entry.passed) {
+				const down = watched.down(entry);
+				watched.unanswer(entry, mark, wire().domain.key(name));
+				if (!down && watched.down(entry)) entry.since = clock.now();
+			}
 			run();
 		},
 

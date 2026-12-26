@@ -442,7 +442,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					if (!out.whole) call.repeats.set(repeat, call.repeats.get(repeat) - 1);
 					// Its full wait has passed over UDP and no packet came.
 					const others = error.mismatched ?? turnedAway;
-					if (seen !== null && !brief && patient && transport === "udp" && others === 0) watch.silent(call, server, seen);
+					if (seen !== null && !brief && patient && transport === "udp" && others === 0) watch.silent(call, server, seen, question.name);
 					return { why: "timeout", clipped: !patient, mismatched: others, caseSeen, mixed };
 				}
 				case "unreachable":
