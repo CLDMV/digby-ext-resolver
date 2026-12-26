@@ -78,9 +78,10 @@ export function signedTree({ parent = "nx", more = "", others = {} } = {}) {
  * @param {object} options `zones` of the engine, `tree` for createTree, `servers` its options, `connected: false` leaves trust.mjs
  *   without `where.hidden`, `claim` stands in for every route's `above`
  */
-export async function createOwned({ zones, tree = signedTree(), servers: treeOptions = {}, connected = true, claim, seed = 1 }) {
+export async function createOwned({ zones, tree = signedTree(), servers: treeOptions = {}, connected = true, claim, seed = 1, proofs: remember }) {
 	const clock = createClock({ wall: REAL });
-	const { exchange } = createTree(tree, { clock, ...treeOptions });
+	const proofs = remember?.(clock);
+	const { exchange, roll } = createTree(tree, { clock, ...treeOptions });
 	const random = createRandom({ seed });
 	const real = createStore({ clock, size: 8_000_000 });
 	const store = { ...real, for: (lan, options) => real.for(walls.sides ? true : lan, options) };
@@ -119,16 +120,16 @@ export async function createOwned({ zones, tree = signedTree(), servers: treeOpt
 		ds: [createSigner({ zone: ".", algorithm: 8, clock, id: "." }).ds(2)],
 		ipv6: "off"
 	});
-	const trust = createTrust({ walk, verify, keys, denial: createDenial(), store, clock: time, anchors, ...(connected && { hidden: where.hidden }) });
+	const trust = createTrust({ walk, verify, keys, denial: createDenial(), store, clock: time, anchors, ...(connected && { hidden: where.hidden }), proofs });
 	const engine = createEngine(zones);
 	const above = new Map(zones.map((zone) => [fold(zone.name), zone.above]));
-	const resolve = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust, minimise: false });
-	const shortening = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust });
+	const resolve = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust, minimise: false, proofs });
+	const shortening = createResolve({ walk, start: where.start, hidden: where.hidden, clock, trust, proofs });
 	anchors.start();
 	await clock.run(0);
 	const from = exchange.calls.length;
 
-	const site = { clock, exchange, store: real, where, walk, trust, engine };
+	const site = { clock, exchange, store: real, where, walk, trust, engine, proofs, roll };
 
 	function optionsFor(client, name, { type = "A", route, deadline } = {}) {
 		const lan = client === "inside";

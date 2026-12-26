@@ -90,9 +90,11 @@ function written(calls) {
  * @param {object} [options] `tree`: options of createTree. `trusted`: the trusted DS records, by default the tree's root's. `run`
  *   stands in for crypto.verify in the checks trust.mjs makes. `verdict(set, outcome)` may replace a check's outcome.
  *   `seenAs(request, found)` may change what a walk of trust.mjs comes back with. `start: false` leaves the anchors unstarted.
+ *   `proofs(clock)` gives the proof memory that trust.mjs gets, then `proofs` of the world.
  */
-export async function createTrustWorld(zones, { seed = 1, tree: treeOptions = {}, trusted, run = direct, verdict, seenAs, start = true } = {}) {
+export async function createTrustWorld(zones, { seed = 1, tree: treeOptions = {}, trusted, run = direct, verdict, seenAs, start = true, proofs: remember } = {}) {
 	const clock = createClock({ wall: REAL });
+	const proofs = remember?.(clock);
 	const tree = createTree(zones, { clock, ...treeOptions });
 	const { exchange } = tree;
 	const random = createRandom({ seed });
@@ -158,7 +160,7 @@ export async function createTrustWorld(zones, { seed = 1, tree: treeOptions = {}
 			return seenAs === undefined ? found : seenAs(request, found);
 		}
 	};
-	const trust = createTrust({ walk: trustWalk, verify, keys, denial: createDenial(), store, clock: time, anchors });
+	const trust = createTrust({ walk: trustWalk, verify, keys, denial: createDenial(), store, clock: time, anchors, proofs });
 
 	if (start) {
 		anchors.start();
@@ -179,6 +181,7 @@ export async function createTrustWorld(zones, { seed = 1, tree: treeOptions = {}
 		time,
 		anchors,
 		trust,
+		proofs,
 		seen,
 		/** Every exchange since the start, or since `forget`. */
 		asked: () => written(exchange.calls.slice(from)),

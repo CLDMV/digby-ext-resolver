@@ -45,7 +45,7 @@ export async function ended({ clock }, promise) {
 export async function signedWorld(zones, { resolver = {}, ...options } = {}) {
 	const world = await createTrustWorld(zones, options);
 	world.resolver = (more = {}) =>
-		createResolve({ walk: world.walk, clock: world.clock, trust: world.trust, minimise: false, ...resolver, ...more });
+		createResolve({ walk: world.walk, clock: world.clock, trust: world.trust, proofs: world.proofs, minimise: false, ...resolver, ...more });
 	world.resolve = world.resolver();
 	world.ask = async (name, { type: kind = "A", wanted = false, unchecked = false, resolve = world.resolve, ...more } = {}) => {
 		const question = { name, type: wire.type.parse(kind), class: 1 };
