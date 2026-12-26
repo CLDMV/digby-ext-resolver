@@ -229,12 +229,13 @@ export function createAnchors({
 	/**
 	 * Move Digby's time by those of these SOA signatures that began while a signature of the key set was in date. A key set that
 	 * wasn't in date then proves nothing by it.
+	 * @param {boolean} forwarded - a forwarder gave the SOA
 	 * @returns {boolean} whether one did
 	 */
-	function prove(keySignatures, soa) {
+	function prove(keySignatures, soa, forwarded) {
 		const fitting = soa.filter((signature) => keySignatures.some((other) => dated(other, signature.inception) === null));
 		// The time drops any that began before the newest one.
-		for (const { inception, expiration } of fitting) time.root(inception, expiration);
+		for (const { inception, expiration } of fitting) time.root(inception, expiration, { forwarded });
 		return fitting.length > 0;
 	}
 
@@ -305,7 +306,7 @@ export function createAnchors({
 			}
 			// The time first: the dates of the key set are then judged by a clock that may just have moved.
 			// A revocation's signature has dates too: what the clock couldn't judge before is looked at again.
-			if (soa !== null && prove(found.signatures, soa)) await follow.revoke(round.call, set);
+			if (soa !== null && prove(found.signatures, soa, round.forwarded)) await follow.revoke(round.call, set);
 			alive(round);
 			const { good, reason: why } = counting(found.signatures);
 			if (good.length === 0) {
@@ -332,27 +333,31 @@ export function createAnchors({
 		if (set === null) return { stale: true };
 		const { signatures, heard } = await rootSoa(round, set.keys);
 		if (signatures === null) return { stale: heard };
-		return { stale: !prove(kept().signatures, signatures) };
+		return { stale: !prove(kept().signatures, signatures, round.forwarded) };
 	}
 
-	/** Whom a round asks: the forwarders that take every name, in their order, or else the root's addresses. The one place for it. */
+	/**
+	 * Whom a round asks: the forwarders that take every name, in their order, or else the root's addresses. The one place for it.
+	 * @returns {Promise<{ forwarded: boolean, order: (call: object) => object[] }>}
+	 */
 	async function whom(signal) {
 		const forwarders = world?.() ?? null;
-		if (forwarders !== null) return () => forwarders.list;
+		if (forwarders !== null) return { forwarded: true, order: () => forwarders.list };
 		const { glue } = await root.ready({ signal });
-		return (call) => inOrder([...new Set(glue.map((each) => each.address))], call, random).map(rootServer);
+		const addresses = [...new Set(glue.map((each) => each.address))];
+		return { forwarded: false, order: (call) => inOrder(addresses, call, random).map(rootServer) };
 	}
 
 	/** One round in a call of its own. */
 	async function ran(mine, whole) {
 		const trusted = follow.trusted();
 		if (trusted.length > 0 && keys.sift(trusted).length === 0) return { reason: "algorithm" };
-		const list = await whom(mine.signal);
+		const { forwarded, order } = await whom(mine.signal);
 		// Upkeep: a round is no client's use of a forwarder.
 		const call = ask.begin({ lan: true, checking: true, upkeep: true, ipv6, signal: mine.signal, deadline: time.now() + ROUND });
 		current = call;
 		try {
-			const round = { call, order: list(call), at: 0, signal: mine.signal, keeps: true };
+			const round = { call, order: order(call), forwarded, at: 0, signal: mine.signal, keeps: true };
 			return whole ? await fetchKeys(round) : await fetchTime(round);
 		} finally {
 			verify.leave(call);
