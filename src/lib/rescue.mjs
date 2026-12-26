@@ -22,14 +22,12 @@
  * addresses and keys. Its answer is never authenticated and lasts a minute at most. Everything else is checked as ever.
  */
 
+import { brief } from "./answer.mjs";
 import { lastsUntil } from "./ask.mjs";
 import { limits } from "./limits.mjs";
 
-/** The same records, none with more than the late way's time to live. */
-const short = (records) => Object.freeze(records.map((record) => Object.freeze({ ...record, ttl: Math.min(record.ttl, limits.time.ttl) })));
-
 /** A late answer as it goes out. */
-const unsure = (result) => Object.freeze({ ...result, authenticated: false, answers: short(result.answers), authorities: short(result.authorities) });
+const unsure = (result) => Object.freeze({ ...brief(result, limits.time.ttl), authenticated: false });
 
 /**
  * @param {object} options `resolve`, `strict` and `late` are `resolve` functions (answer.mjs). `resolve` is for every other name.

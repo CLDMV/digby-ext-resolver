@@ -283,6 +283,18 @@ function shaped(parts, question) {
 }
 
 /**
+ * A result that is only good for a short time: no TTL in it is above `most` seconds, and `extend: false` says that nothing may keep it
+ * or serve it beyond its TTLs (CLDMV/digby#165). No other result has that field. The records are new ones, and nothing given is changed.
+ * @param {object} result
+ * @param {number} most
+ * @returns {Readonly<object>}
+ */
+export function brief(result, most) {
+	const cut = (records) => Object.freeze(records.map((record) => Object.freeze({ ...record, ttl: Math.min(record.ttl, most) })));
+	return Object.freeze({ ...result, answers: cut(result.answers), authorities: cut(result.authorities), extend: false });
+}
+
+/**
  * The result of a call for which checks were left out: the names of the entries, and no TTL above what the entry that ends first has
  * left, so that nobody keeps the answer longer than the check is off.
  */
@@ -290,13 +302,7 @@ function left(result, names, exceptions) {
 	const most = Math.min(...names.map((name) => exceptions.left(name)));
 	// One of them ended while the call ran: what wasn't checked doesn't go out any more.
 	if (most === 0) throw rejection("unready", "a check that was switched off is on again");
-	const capped = (records) => Object.freeze(records.map((record) => (record.ttl > most ? { ...record, ttl: most } : record)));
-	return Object.freeze({
-		...result,
-		answers: capped(result.answers),
-		authorities: capped(result.authorities),
-		unchecked: Object.freeze([...names].sort())
-	});
+	return Object.freeze({ ...brief(result, most), unchecked: Object.freeze([...names].sort()) });
 }
 
 /**
