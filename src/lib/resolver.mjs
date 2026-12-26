@@ -233,7 +233,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 			exceptions: entries,
 			homes,
 			listed,
-			note
+			note,
+			apart
 		};
 		const rows = wanted.exceptions;
 		const graph =

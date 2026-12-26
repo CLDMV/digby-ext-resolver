@@ -66,9 +66,10 @@ export const madeUp = (random) => Array.from({ length: DIGITS }, () => random.in
 
 /**
  * @param {object} options `clock` with `now`, `random` whose `int` can't be guessed (in use `crypto.randomInt`), `ask` from ask.mjs,
- *   `own` from where.mjs, `ipv6` the setting: with "off" no test name goes to an IPv6 address
+ *   `own` from where.mjs, `ipv6` the setting: with "off" no test name goes to an IPv6 address,
+ *   `apart(fn)` runs what sends a test name, so that it is the package's own work: a packet that arrives comes in no call of ours
  */
-export function createBack({ clock, random, ask, own, ipv6 = "auto" }) {
+export function createBack({ clock, random, ask, own, ipv6 = "auto", apart = (fn) => fn() }) {
 	/** The exchanges that run, by name and type. */
 	const running = new Map();
 	/** The test names that are out, by name and type, the oldest first. */
@@ -139,7 +140,9 @@ export function createBack({ clock, random, ask, own, ipv6 = "auto" }) {
 
 		// A server of a route is sent nothing but names of its zone.
 		const zone = onInternet(server) ? null : (server.from?.zone ?? null);
-		dispatch(server, zone === null || zone === "." ? "invalid." : zone, zone ?? ".", lan, { kind });
+		apart(() => {
+			dispatch(server, zone === null || zone === "." ? "invalid." : zone, zone ?? ".", lan, { kind });
+		});
 	}
 
 	async function send(server, name, type, cut, lan) {

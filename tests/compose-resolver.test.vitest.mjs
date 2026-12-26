@@ -110,8 +110,8 @@ describe("who may do what, and what is saved", () => {
 
 	it("V9: refuses another extension's call of the server's leaves", async () => {
 		await expect(t.run(() => self.resolver.resolve({ name: "www.example.com.", type: 1, class: 1 }, {}))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-		await expect(t.run(() => self.resolver.listeners.own(new Uint8Array(12), { address: LISTEN }))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-		expect(await t.api.resolver.listeners.own(new Uint8Array(12), { address: LISTEN })).toBe(false);
+		await expect(t.run(() => self.resolver.listeners.own())).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+		expect(t.api.resolver.listeners.own()(new Uint8Array(12), { address: LISTEN })).toBe(false);
 		expect(exchange.calls.length).toBeGreaterThan(0);
 	});
 

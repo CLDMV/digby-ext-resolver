@@ -45,7 +45,7 @@ import { createWhere, unzoned } from "./where.mjs";
  * @param {object} options `exchange` rummage's upstream exchange; `clock` the machine's `{ now, wall, timers }`; `random`; `time`
  *   createTime's and `keys` createKeys's, both shared by every set; `policy` as policy.mjs gives it; `ranges` the setting's list;
  *   `interfaces` `{ address, prefix }` of this machine; `listeners` `{ address, port }` of the server; `later(ms, fn)` as anchors.mjs
- *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set. `ds`, `hints` and `run` stand in for the built-in keys, the
+ *   takes it; `tested` the results of forwarders' tests and `follow` follow.mjs's, both shared by every set; `apart` as back.mjs takes it. `ds`, `hints` and `run` stand in for the built-in keys, the
  *   built-in root servers and crypto.verify in tests. `listed(name)`: is this the name of a time server? `note(name)` is told of each one
  *   that was answered the late way (rescue.mjs); without `listed` there is no late way. `homes` (homes.mjs) is told
  *   what forwarders say; with `held` its names go to no server without a route
@@ -71,7 +71,8 @@ export function createGraph({
 	listed,
 	note,
 	homes,
-	held
+	held,
+	apart
 }) {
 	const forwarding = policy.mode === "forward";
 	const sizes = split(policy.limit.memory);
@@ -133,7 +134,7 @@ export function createGraph({
 		back: { sent: (...args) => back.sent(...args) }
 	});
 	watch = createWatch({ ask, clock, servers, own: where.own, random, listed: forward.has });
-	back = createBack({ clock, random, ask, own: where.own, ipv6: policy.ipv6 });
+	back = createBack({ clock, random, ask, own: where.own, ipv6: policy.ipv6, apart });
 	const cuts = createCuts({ ranges: limited, clock, random });
 	root = createRoot({ ask, clock, random, store, cuts, hints, ipv6: policy.ipv6 });
 	walk = createWalk({ ask, cuts, ranges: limited, root, store, where });
