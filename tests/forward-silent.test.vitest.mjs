@@ -165,7 +165,8 @@ describe("a forwarder that drops made-up names and dies", () => {
 	it("holds five names of it and no more", async () => {
 		const { rig, state } = await known();
 		state.up = false;
-		await Promise.all([..."abcdefghijkl"].map((label) => ask(rig, label)));
+		const burst = [..."abcdefghijkl"].map((label) => start(rig, label));
+		for (const asked of burst) await settled(rig, asked);
 		expect(rig.servers.watched.find(listOf(rig)[0]).quiet.names.size).toBe(5);
 	});
 });

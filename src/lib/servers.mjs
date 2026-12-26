@@ -172,9 +172,8 @@ export function createServers({ clock, random, store, probe, marked }) {
 		down: isGone,
 		away: isAway,
 		unanswered,
-		/** A client's question for this name got no packet. It counts when nothing has been heard since it went. */
+		/** A client's question for this name got no packet. `mark`: what had been heard when it went. */
 		unanswer(entry, mark, name) {
-			if (mark !== entry.machine.heard) return;
 			const now = clock.now();
 			if (entry.quiet?.heard !== mark) entry.quiet = { heard: mark, names: new Set(), since: now, last: now };
 			if (entry.quiet.names.size < check.unanswered.names) entry.quiet.names.add(name);

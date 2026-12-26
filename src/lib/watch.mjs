@@ -107,7 +107,9 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 				continue;
 			}
 			// No client asked for it during `probe.idle`: the checks end, and what they showed is too old to pass the server over.
-			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null, quiet: null, failed: 0, mute: false, refused: [] });
+			if (now - entry.used >= probe.idle) {
+				Object.assign(entry, { silent: 0, doubt: null, quiet: null, failed: 0, mute: false, refused: [] });
+			}
 			const at = due(entry);
 			if (at !== null && at <= now) ready.push({ entry, at });
 		}
