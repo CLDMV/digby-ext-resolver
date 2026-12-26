@@ -45,7 +45,10 @@ describe("the leaves for a key of the root", () => {
 					reached.push(["offer", records.map(({ name, data }) => [name, data.keyTag, data.algorithm, data.digestType, Buffer.from(data.digest).toString("hex")]), by]);
 					return reason === null ? { taken: { tag: 12345, digest: DIGEST }, reason: null } : { taken: null, reason };
 				},
-				noted: async () => reached.push(["noted"])
+				noted: async () => {
+					reached.push(["noted"]);
+					return reason;
+				}
 			};
 			hold({ ...real, resolver });
 		});
@@ -92,9 +95,16 @@ describe("the leaves for a key of the root", () => {
 		expect(reached).toEqual([]);
 	});
 
-	it.each(["known", "unanswered", "absent", "unsigned", "revoked", "clock", "full"])("answers %s for the field key", async (code) => {
+	const REASONS = ["known", "unclear", "unread", "unanswered", "absent", "unsigned", "revoked", "clock", "full"];
+	it.each(REASONS)("answers %s for the field key", async (code) => {
 		reason = code;
 		await expect(add({ key: LINE }, ADMIN)).rejects.toMatchObject({ code, field: "key" });
+		reason = null;
+	});
+
+	it("says that the note stays while what is stored can't be read", async () => {
+		reason = "unread";
+		await expect(noted(ADMIN)).rejects.toMatchObject({ code: "unread" });
 		reason = null;
 	});
 

@@ -62,7 +62,7 @@ When Digby's time jumps by more than five minutes against the machine's steady c
 
 ## A key of the root
 
-While Digby knows none of the root's keys, an administrator can enter one with `resolver.anchors.add({ key })`; [the root's keys](root-keys.md) says what is checked. A refusal names the field `key` and says why: `line`, `known`, `unanswered`, `absent`, `unsigned`, `revoked`, `clock` or `full`. No read-only key and no AI connection may do it. `resolver.anchors.noted()` takes the note on a key that was taken away.
+While Digby knows none of the root's keys, an administrator can enter one with `resolver.anchors.add({ key })`; [the root's keys](root-keys.md) says what is checked. A refusal names the field `key` and says why: `line`, `known`, `unclear` (Digby can't say yet whether it needs one), `unread` (the stored keys can't be read), `unanswered`, `absent`, `unsigned`, `revoked`, `clock` or `full`. No read-only key and no AI connection may do it. `resolver.anchors.noted()` takes away the note on a key that was taken over; it is refused with `unread` too.
 
 ## Status
 

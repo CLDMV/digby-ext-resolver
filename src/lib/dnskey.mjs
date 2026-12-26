@@ -35,6 +35,16 @@ export const algorithms = Object.freeze({
 	16: Object.freeze({ hash: null, kty: "OKP", crv: "Ed448", size: 57 })
 });
 
+/**
+ * A DS record of the codec's shape for a key that no parent's reply gave: the root's own, or one from a line somebody entered.
+ * @param {string} name the owner
+ * @param {{ keyTag: number, algorithm: number, digestType: number, digest: Uint8Array }} data
+ */
+export function dsRecord(name, data) {
+	const { type, class: classes } = wire().constants;
+	return Object.freeze({ name, type: type().DS, class: classes().IN, ttl: 0, data: Object.freeze(data) });
+}
+
 const text = (octets) => Buffer.from(octets).toString("base64url");
 
 /** The octets without their leading zeros. */

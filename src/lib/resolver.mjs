@@ -387,10 +387,10 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		/** A key for the root while Digby knows none that fits, see anchors.mjs. */
 		offer: (records, by) => on((graph) => graph.offer(records, by)),
 
-		/** An administrator has read the note on a key that was taken over. */
+		/** An administrator has read the note on a key that was taken over. @returns {Promise<null | "unread">} as follow.mjs's `noted` */
 		async noted() {
 			await follow.load();
-			follow.noted();
+			return follow.noted();
 		},
 
 		test: ({ to }) => on((graph) => graph.test({ to })),

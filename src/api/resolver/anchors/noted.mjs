@@ -19,9 +19,11 @@
 
 import { self } from "@cldmv/rummage/runtime";
 import { running } from "../../../lib/live.mjs";
+import { ROOT_TEXTS } from "../../../lib/policy.mjs";
 
 export async function noted() {
 	await self.host.admin.write("resolver.anchors.noted");
 	const { resolver, apart } = running();
-	await apart(() => resolver.noted());
+	const reason = await apart(() => resolver.noted());
+	if (reason !== null) throw self.host.errors.answer(reason, ROOT_TEXTS[reason]);
 }

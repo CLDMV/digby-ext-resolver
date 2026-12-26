@@ -19,7 +19,6 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
-import { wire } from "../../../lib/codec.mjs";
 import { dsOf } from "../../../lib/exceptions.mjs";
 import { running } from "../../../lib/live.mjs";
 import { ROOT_TEXTS } from "../../../lib/policy.mjs";
@@ -32,10 +31,8 @@ export async function add({ key } = {}) {
 	const caller = await self.host.admin.write("resolver.anchors.add");
 	const { resolver, apart } = running();
 	const refused = (reason) => self.host.errors.answer(reason, ROOT_TEXTS[reason], { field: "key" });
-	const data = dsOf(".", key);
-	if (data === null) throw refused("line");
-	const { type, class: classes } = wire().constants;
-	const record = { name: ".", type: type().DS, class: classes().IN, ttl: 0, data };
+	const record = dsOf(".", key);
+	if (record === null) throw refused("line");
 	const { taken, reason } = await apart(() => resolver.offer([record], "person"));
 	if (reason !== null) throw refused(reason);
 	const when = new Date(resolver.now() * 1000).toISOString();

@@ -392,18 +392,21 @@ export function createAnchors({
 	}
 
 	/**
-	 * Is one of the offered keys withdrawn: stored as revoked, or in this set with the mark "revoked" on it?
+	 * Is one of the offered keys withdrawn? "stored": it is known as revoked. "marked": it has the mark "revoked" in this set, which
+	 * anybody on the way can put there.
 	 * @param {object[]} offered DS records
+	 * @returns {"stored" | "marked" | null}
 	 */
 	function withdrawn(set, offered) {
-		if (offered.some((record) => follow.revoked(record))) return true;
-		return set.records.some((record) => {
+		const revoked = (record) => follow.revoked(record);
+		const theirs = set.records.filter((record) => {
 			if (!keys.supports(record.data.algorithm)) return false;
 			// The mark changes the digest, so the key is looked for without it.
 			const unmarked = { ...record, data: { ...record.data, flags: record.data.flags & ~flag.revoke } };
-			if (keys.match(".", offered, keys.load([unmarked])).length === 0) return false;
-			return (record.data.flags & flag.revoke) !== 0 || follow.revoked(record);
+			return keys.match(".", offered, keys.load([unmarked])).length > 0;
 		});
+		if (offered.some(revoked) || theirs.some(revoked)) return "stored";
+		return theirs.some((record) => (record.data.flags & flag.revoke) !== 0) ? "marked" : null;
 	}
 
 	/** Why an offered key isn't taken, from the least that was found out to the most. */
@@ -418,7 +421,11 @@ export function createAnchors({
 		const { DNSKEY } = wire().constants.type();
 		let heard = false;
 		let reason = "unanswered";
+		/** How many addresses gave the key with the mark on it, and did any other give a set to go by? */
+		let marks = 0;
+		let otherwise = false;
 		const note = (next) => {
+			otherwise = true;
 			if (FURTHER.indexOf(next) > FURTHER.indexOf(reason)) reason = next;
 			return null;
 		};
@@ -428,7 +435,10 @@ export function createAnchors({
 			const read = await keySet(round, message);
 			if (read === null) return null;
 			const { set, found } = read;
-			if (withdrawn(set, round.records)) return { reason: "revoked" };
+			const gone = withdrawn(set, round.records);
+			if (gone === "stored") return { reason: "revoked" };
+			// Never taken from such a set. That it is withdrawn takes a second address, or that no other says anything else.
+			if (gone === "marked") return ++marks >= 2 ? { reason: "revoked" } : null;
 			if (found === null) return note("absent");
 			if (found.signatures.length === 0) return note("unsigned");
 			const soa = (await rootSoa(round, found.keys)).signatures;
@@ -444,6 +454,7 @@ export function createAnchors({
 
 		let out = await each(round, DNSKEY, { transport: "tcp" }, judge);
 		if (out === null && !heard) out = await each(round, DNSKEY, { size: edns.large }, judge);
+		if (out === null && marks > 0 && !otherwise) return { reason: "revoked" };
 		return out ?? { reason };
 	}
 
@@ -453,8 +464,11 @@ export function createAnchors({
 	 */
 	async function attempt(mine, records, by) {
 		const refused = (reason) => ({ taken: null, reason });
-		if (!isLost()) return refused("known");
+		if (inDate() !== null) return refused("known");
+		if (!isLost()) return refused("unclear");
 		await Promise.all([proved(), follow.load()]);
+		// `take` would say the same: nobody is asked for nothing.
+		if (follow.unread()) return refused("unread");
 		let out;
 		let forwarded;
 		let call = null;
@@ -652,9 +666,8 @@ export function createAnchors({
 			const mine = life;
 			keysAt = 0;
 			pause = 0;
-			Promise.all([based(), follow.load()]).then(() => {
-				if (mine === life) round();
-			});
+			// The first round, with what it waits for: before it nobody can say whether a key is needed.
+			ongoing = Promise.all([based(), follow.load()]).then(() => (mine === life ? round() : undefined));
 		},
 
 		/**
@@ -690,15 +703,16 @@ export function createAnchors({
 		 * signed it. After one is taken a round runs at once, and only that one ends `lost`.
 		 * @param {object[]} records DS records
 		 * @param {"person"|"iana"} [by]
-		 * @returns {Promise<{ taken: { tag: number, digest: string } | null, reason: string|null }>} `reason`: null, `known`, `unanswered`,
-		 *   `absent`, `unsigned`, `revoked`, `clock` or `full`; rejects with code "unready"
+		 * @returns {Promise<{ taken: { tag: number, digest: string } | null, reason: string|null }>} `reason`: null, `known`, `unclear`
+		 *   (neither known nor `lost`), `unread` (what is stored isn't known), `unanswered`, `absent`, `unsigned`, `revoked`, `clock` or
+		 *   `full`; rejects with code "unready"
 		 */
 		offer(records, by = "person") {
 			const mine = life;
 			const gone = () => stopped || mine !== life;
 			const out = offers.then(async () => {
 				if (gone()) throw rejection("unready", STOPPED);
-				// What a running round brings comes first.
+				// What a running round brings comes first, and at the start the first one.
 				await ongoing?.catch(() => {});
 				if (gone()) throw rejection("unready", STOPPED);
 				offering = mine;

@@ -225,6 +225,39 @@ describe("K37: a key entered by hand", () => {
 		expect((await offer(world, [world.signers.c.ds(2)])).value).toEqual(refused("known"));
 		expect(asked(world)).toBe(before);
 	});
+
+	it("is not asked about while nobody can say whether Digby needs one", async () => {
+		const { world, c } = await slept({ by: [] });
+		const before = asked(world);
+		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("unclear"));
+		expect(asked(world)).toBe(before);
+	});
+
+	it("waits for the first round when it is entered right after the start", async () => {
+		const world = createAnchorWorld();
+		serve(world, [world.signers.c], [world.signers.c]);
+		world.build({ kept: createMemory(world.clock) });
+		world.root.start();
+		world.made.anchors.start();
+		expect((await offer(world, [world.signers.c.ds(2)])).value?.reason).toBe(null);
+		expect(state(world.made.anchors)).toEqual(["known", null]);
+	});
+
+	it("is ended by a stop while it waits for the first round, and nobody is asked", async () => {
+		const world = createAnchorWorld();
+		const memory = createMemory(world.clock);
+		let read;
+		memory.read = () => new Promise((resolve) => (read = resolve));
+		world.build({ kept: memory });
+		world.root.start();
+		world.made.anchors.start();
+		const out = await offer(world, [world.signers.c.ds(2)]);
+		expect(out.done).toBe(false);
+		world.made.anchors.stop();
+		read(null);
+		await world.clock.run(0);
+		expect([out.error?.code, asked(world), memory.value]).toEqual(["unready", 0, null]);
+	});
 });
 
 describe("K32a: the key has to have signed the set, and the set has to be in date", () => {
@@ -303,6 +336,47 @@ describe("K37c: a revoked key never comes back", () => {
 		await world.start();
 		expect((await offer(world, [c.ds(2)])).value).toEqual(refused("revoked"));
 		expect(world.made.anchors.status().anchors).toHaveLength(1);
+	});
+
+	/** The first address that is asked for the keys shows C with the mark, signed by B alone. `others` answers for the rest. */
+	async function marked(others) {
+		const { world, b, c } = await slept();
+		let first = null;
+		world.zone.answer = (query, { address, type: wanted }) => {
+			if (wanted !== type.DNSKEY) return undefined;
+			first ??= address;
+			return address === first ? world.keyReply(query, { keys: [revoked(c), b.key], by: [b] }) : others(world, query);
+		};
+		const out = watch(world.made.anchors.offer([c.ds(2)]));
+		await world.clock.run(60_000);
+		return out.value;
+	}
+
+	it("is taken when one address alone shows the mark and another gives the set it signed", async () => {
+		expect((await marked(() => undefined))?.reason).toBe(null);
+	});
+
+	it("is refused as withdrawn when one address shows the mark and no other answers", async () => {
+		expect(await marked(() => null)).toEqual(refused("revoked"));
+	});
+
+	it("is not there, rather than withdrawn, when one address shows the mark and the others a set without it", async () => {
+		const others = (world, query) => world.keyReply(query, { keys: [world.signers.b.key], by: [world.signers.b] });
+		expect(await marked(others)).toEqual(refused("absent"));
+	});
+
+	it("is refused when every key was revoked, and one that signs the set now ends that", async () => {
+		const world = createAnchorWorld();
+		const { a, c } = world.signers;
+		serve(world, [a, c], [c, a]);
+		const memory = createMemory(world.clock);
+		memory.value = { ...stored(c), keys: [{ ...stored(a).keys[0], state: "revoked" }] };
+		await world.start({ kept: memory });
+		expect(state(world.made.anchors)).toEqual(["lost", "revoked"]);
+		expect((await offer(world, [a.ds(2)])).value).toEqual(refused("revoked"));
+		expect((await offer(world, [c.ds(2)])).value.reason).toBe(null);
+		expect(state(world.made.anchors)).toEqual(["known", null]);
+		expect(world.made.anchors.status().anchors.find((each) => each.tag === keyTag(a.key.data))?.state).toBe("revoked");
 	});
 });
 
@@ -464,6 +538,18 @@ describe("K42 and what follow.mjs keeps of a key that was taken", () => {
 		expect(follow.trusted()).toHaveLength(2);
 	});
 
+	it("takes nothing and lets no note go before what is stored is known", async () => {
+		const { world, a, c } = await follower(null);
+		const memory = createMemory(world.clock);
+		const note = { digest: hex(c.ds(2)), at: REAL, by: "person" };
+		memory.value = value([key(c)], note);
+		const follow = createFollow({ keys: world.made.keys, verify: world.made.verify, time: world.made.time, memory, ds: [a.ds(2)] });
+		expect([follow.unread(), follow.take(c.key, "person"), follow.noted()]).toEqual([true, "unread", "unread"]);
+		expect(follow.trusts(hex(c.ds(2)))).toBe(false);
+		await follow.load();
+		expect([follow.unread(), follow.taken()?.by, follow.noted(), follow.taken()]).toEqual([false, "person", null, null]);
+	});
+
 	it("says full when there is no room for one more", async () => {
 		const others = Array.from({ length: 15 }, (_, i) => ({ tag: i, algorithm: 13, digest: String(i).padStart(64, "0"), state: "valid", since: REAL, first: null }));
 		const { follow, c } = await follower(value(others));
@@ -528,11 +614,13 @@ describe("random sets and offers", () => {
 			if (old) world.zone.keyDates = ended(world);
 			cases.add([off, banned, has, marked, signature, old, offered === b, keys.length].join());
 			const signs = has && !marked && signature === "good";
+			const expected = banned || marked ? "revoked" : !has ? "absent" : !signs ? "unsigned" : old || off > 0 ? "clock" : null;
 			if (has && !marked && !signs && !banned) unsignedInSet++;
 
 			const before = [world.made.anchors.status().anchors, memory.value, world.made.time.status(), memory.writes.length];
 			const out = await offer(world, [offered.ds(2)]);
 			const reason = out.value.reason;
+			if (reason !== expected) broken.push(`seed ${seed}: ${reason ?? "taken"} instead of ${expected ?? "taken"}`);
 			reasons.set(reason ?? "taken", (reasons.get(reason ?? "taken") ?? 0) + 1);
 			if (out.value.taken !== null) {
 				if (!signs || old || banned) broken.push(`seed ${seed}: taken`);
@@ -546,7 +634,7 @@ describe("random sets and offers", () => {
 		return { reasons, cases, broken, unsignedInSet };
 	}
 
-	it(`takes only a key that signed the root's set, and changes nothing otherwise, over ${SEEDS} seeds`, async () => {
+	it(`takes each key that signed the root's set and no other, says why, and changes nothing otherwise, over ${SEEDS} seeds`, async () => {
 		const { reasons, cases, broken, unsignedInSet } = await drive();
 		console.log(`different cases: ${cases.size}; reasons: ${[...reasons].map(([reason, n]) => `${reason} ${n}`).join(", ")}`);
 		expect(broken).toEqual([]);

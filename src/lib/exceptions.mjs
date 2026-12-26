@@ -20,7 +20,7 @@
 
 import { wire } from "./codec.mjs";
 import { fold } from "./cut.mjs";
-import { algorithms, flag, readKey } from "./dnskey.mjs";
+import { algorithms, dsRecord, flag, readKey } from "./dnskey.mjs";
 import { digestOf, STRONG } from "./keys.mjs";
 import { limits } from "./limits.mjs";
 import { demand, reading, STORED } from "./record.mjs";
@@ -53,7 +53,7 @@ function nameOf(value) {
 	}
 }
 
-/** The data of a DS record from one line of keys for `name`, of an entry or of the root's own, or null: the line can't be used. */
+/** The DS record from one line of keys for `name`, of an entry or of the root's own, or null: the line can't be used. */
 export function dsOf(name, line) {
 	const { record, rdata, domain, constants } = wire();
 	const { DS, DNSKEY } = constants.type();
@@ -75,7 +75,7 @@ export function dsOf(name, line) {
 			data = rdata.parse(DS, text);
 		}
 		const usable = Object.hasOwn(algorithms, data.algorithm) && data.digest.length === STRONG[data.digestType];
-		return usable ? data : null;
+		return usable ? dsRecord(name, data) : null;
 	} catch {
 		return null;
 	}
@@ -84,11 +84,10 @@ export function dsOf(name, line) {
 /** The DS records of the lines of an entry. */
 function records(name, lines) {
 	demand(Array.isArray(lines) && lines.length >= 1 && lines.length <= limits.trust.lines, "keys");
-	const { constants } = wire();
 	return lines.map((line, i) => {
-		const data = dsOf(name, line);
-		demand(data !== null, `keys.${i}`, "line");
-		return Object.freeze({ name, type: constants.type().DS, class: constants.class().IN, ttl: 0, data: Object.freeze(data) });
+		const made = dsOf(name, line);
+		demand(made !== null, `keys.${i}`, "line");
+		return made;
 	});
 }
 

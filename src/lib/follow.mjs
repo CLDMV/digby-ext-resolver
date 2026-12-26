@@ -25,7 +25,7 @@
  */
 
 import { wire } from "./codec.mjs";
-import { flag } from "./dnskey.mjs";
+import { dsRecord, flag } from "./dnskey.mjs";
 import { limits } from "./limits.mjs";
 import { due } from "./time.mjs";
 import { near } from "./verify.mjs";
@@ -42,14 +42,7 @@ const HEX = "0123456789abcdef";
  * @param {{ tag: number, algorithm: number, digestType: number, digest: string }} key `digest` in hex
  */
 export function delegation({ tag, algorithm, digestType, digest }) {
-	const { type, class: classes } = wire().constants;
-	return {
-		name: ".",
-		type: type().DS,
-		class: classes().IN,
-		ttl: 0,
-		data: { keyTag: tag, algorithm, digestType, digest: new Uint8Array(Buffer.from(digest, "hex")) }
-	};
+	return dsRecord(".", { keyTag: tag, algorithm, digestType, digest: new Uint8Array(Buffer.from(digest, "hex")) });
 }
 
 const isDigest = (value) => typeof value === "string" && value.length === 64 && [...value].every((c) => HEX.includes(c));
@@ -122,8 +115,11 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 	let written = null;
 	/** What came of reading: null, "none" or "unreadable". A write that worked ends it. */
 	let stored = null;
-	/** The last read didn't work: what is stored isn't known, and nothing is written over it. */
-	let unread = false;
+	/**
+	 * No read has worked yet: what is stored isn't known, and it may hold a revocation. The rounds go on with the built-in keys, and
+	 * until it is known no key is taken, no note goes and nothing is written.
+	 */
+	let unread = true;
 	/** The newest set had a new key for which there was no room. */
 	let full = false;
 	/** The note on the key that was taken over last and that no administrator has noted: `{ digest, at, by }`. */
@@ -189,7 +185,6 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			value = (await memory.read?.()) ?? null;
 		} catch {
 			stored = "unreadable";
-			unread = true;
 			return;
 		}
 		unread = false;
@@ -224,6 +219,9 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			return loading;
 		},
 
+		/** Is what is stored still not known? `take`, `noted` and `keep` go by it themselves. */
+		unread: () => unread,
+
 		/** The DS records of every key that is trusted now. */
 		trusted: () =>
 			[...held.values()]
@@ -244,13 +242,14 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		},
 
 		/**
-		 * Trust a key at once: the root's set has it and it signed that set. A revoked key never.
+		 * Trust a key at once: the root's set has it and it signed that set. A revoked key never, nor any before what is stored is known.
 		 * @param {object} record its DNSKEY record
 		 * @param {"person"|"iana"} by who handed it over
 		 * @param {object[]} [present] the DNSKEY records of that set: none of them is forgotten to make room
-		 * @returns {null | "revoked" | "full"} null: it is trusted now
+		 * @returns {null | "unread" | "revoked" | "full"} null: it is trusted now
 		 */
 		take(record, by, present = []) {
+			if (unread) return "unread";
 			const { tag, algorithm, digest } = keys.fingerprint(record);
 			const known = held.get(digest);
 			if (known?.state === "revoked") return "revoked";
@@ -268,12 +267,14 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			return entry === undefined ? null : Object.freeze({ tag: entry.tag, at: note.at, by: note.by });
 		},
 
-		/** An administrator has read the note. */
+		/** An administrator has read the note. @returns {null | "unread"} "unread": the stored note isn't known, and stays */
 		noted() {
-			if (note === null) return;
+			if (unread) return "unread";
+			if (note === null) return null;
 			note = null;
 			changed = true;
 			this.keep();
+			return null;
 		},
 
 		/**
