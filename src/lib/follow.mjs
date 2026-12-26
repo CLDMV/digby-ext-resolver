@@ -174,6 +174,9 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 				.filter(({ state }) => state === "valid" || state === "missing")
 				.map(({ tag, algorithm, digest }) => delegation({ tag, algorithm, digestType: 2, digest })),
 
+		/** Has the key of this DNSKEY record, of a supported algorithm, revoked itself? */
+		revoked: (record) => held.get(keys.fingerprint(record).digest)?.state === "revoked",
+
 		/**
 		 * Look for keys that revoke themselves in a set as it came: whatever its date, and whoever else signed it.
 		 * @param {object} call the lookup's, for the checks
@@ -236,9 +239,10 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			}
 
 			const ttl = Math.max(...signatures.map((signature) => signature.originalTtl));
-			for (const { tag, algorithm, digest, record, revoked } of present.values()) {
+			for (const { tag, algorithm, digest, record } of present.values()) {
 				if (held.size >= rules.held) break;
-				if (held.has(digest) || revoked || !(record.data.flags & flag.sep) || keys.load([record]).length === 0) continue;
+				// `load` takes no key with the REVOKE bit.
+				if (held.has(digest) || !(record.data.flags & flag.sep) || keys.load([record]).length === 0) continue;
 				put({ tag, algorithm, digest }, "pending", { at: now, start, ttl, by: [...by] });
 			}
 		},

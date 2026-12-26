@@ -184,6 +184,35 @@ describe("a revoked key", () => {
 		world.stop();
 	});
 
+	it("K4e: is revoked in the first round of a machine years behind", async () => {
+		const { world, visit, a, b } = setup({ ds: both, off: -5 * 365 * DAY });
+		await visit(0, { keys: [revoked(a), b.key], by: [b, own(a)] });
+		expect([overall(world), of(world, a)], "K4e: a revoked").toEqual([["known", null], "revoked"]);
+		world.stop();
+	});
+
+	it("K4f: is no longer handed out from the set that was in hand before", async () => {
+		const { world, visit, a, b } = setup({ ds: both });
+		await visit(0, { keys: [a.key, b.key], by: [b] });
+		world.zone.keys = [revoked(a), b.key];
+		world.zone.signers = [own(a)];
+		await world.clock.run(25 * HOUR);
+		expect(of(world, a), "K4f: a revoked").toBe("revoked");
+		const out = await ready(world);
+		expect(out.value?.keys.map((each) => each.tag), "K4f: the old set without it").toEqual([keyTag(b.key.data)]);
+		world.stop();
+	});
+
+	it("K4g: checks nothing with a revoked key that an older set still lists", async () => {
+		const { world, visit, a, b } = setup({ ds: both });
+		await visit(0, { keys: [revoked(a), b.key], by: [b, own(a)] });
+		await visit(1, { keys: [a.key, b.key], by: [a, b] });
+		expect(of(world, a), "K4g: a stays revoked").toBe("revoked");
+		expect(world.made.time.status().root, "K4g: an SOA signed by it moves no time").toBe(null);
+		expect(await handedOut(world), "K4g: the set serves by the other key").toBe(true);
+		world.stop();
+	});
+
 	it("K9: ends the set in hand with the last trusted key, and only a good set would end that", async () => {
 		const { world, visit, a, c } = setup();
 		await visit(0, { keys: [a.key], by: [a] });

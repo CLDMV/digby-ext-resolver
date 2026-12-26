@@ -59,7 +59,18 @@ const marked = (signer) => ({ ...signer.key, data: { ...signer.key.data, flags: 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function run(seed, honest) {
-	const random = generator(seed);
+	const draw = generator(seed);
+	/** Pairs of draws that came up: a generator that went round would bring one again. */
+	const pairs = new Set();
+	let drawn = 0;
+	let before = null;
+	const random = () => {
+		const value = draw();
+		if (before !== null) pairs.add(`${before} ${value}`);
+		before = value;
+		drawn++;
+		return value;
+	};
 	const chance = (p) => random() < p;
 	const pick = (list) => list[Math.floor(random() * list.length)];
 	const builtIns = honest ? [0, 1] : [0, ...(chance(0.6) ? [1] : [])];
@@ -71,6 +82,14 @@ async function run(seed, honest) {
 	const clock = () => (honest ? Math.max(now + off, now - 3600) : now + off);
 	const time = { wall: clock };
 	const verify = createVerify({ clock: time, keys, run: direct });
+	/**
+	 * The model of RFC 5011 as the brief has it: each held key's state and, while it waits, what it was first seen with; and the start
+	 * of the newest set that counted. After a restart it is what it was at the last write that worked.
+	 */
+	const initial = () => ({ newest: null, keys: new Map(builtIns.map((i) => [i, { state: "valid" }])) });
+	let model = initial();
+	let kept = null;
+	const trusts = (i) => ["valid", "missing"].includes(model.keys.get(i)?.state);
 	const memory = {
 		value: null,
 		failing: false,
@@ -78,12 +97,14 @@ async function run(seed, honest) {
 		write: async (value) => {
 			if (memory.failing) throw new Error("full");
 			memory.value = value;
+			kept = structuredClone(model);
 		}
 	};
 	const ds = builtIns.map((i) => signers[i].ds(2));
 	let follow;
 	const start = async () => {
 		follow = createFollow({ keys, verify, time, memory, ds });
+		model = kept === null ? initial() : structuredClone(kept);
 		await follow.load();
 	};
 	await start();
@@ -91,7 +112,7 @@ async function run(seed, honest) {
 	/** The honest root: which keys are in its set, and which of them have the REVOKE bit. */
 	const root = new Map(builtIns.map((i) => [i, false]));
 	const history = [];
-	/** The model. When the first set that was taken with a key in it began, and which revocations were really signed. */
+	/** When the first set that was taken with a key in it began, and which revocations were really signed. */
 	const first = new Map();
 	const signedRevocations = new Set();
 	const storedRevocations = () => (memory.value?.keys ?? []).filter((each) => each.state === "revoked").map((each) => each.digest);
@@ -106,6 +127,7 @@ async function run(seed, honest) {
 		if (chance(0.12)) {
 			off = honest ? pick([0, 14, -14]) * DAY : (Math.floor(random() * 29) - 14) * DAY;
 			count("clock jumps");
+			shape.push(`o${off / DAY}`);
 		}
 		if (honest) {
 			if (round === added) {
@@ -160,6 +182,7 @@ async function run(seed, honest) {
 				signatures.push(signature);
 				const before = states().get(hex(signers[i]));
 				if (!forged && inDate && before !== undefined) signedRevocations.add(hex(signers[i]));
+				if (!forged && inDate && model.keys.has(i)) model.keys.set(i, { state: "revoked" });
 			}
 			await follow.revoke({}, { records, signatures });
 			for (const each of delivered.keys) {
@@ -169,8 +192,25 @@ async function run(seed, honest) {
 				}
 			}
 
-			const vouching = delivered.by.filter((i) => trusted().has(hex(signers[i])));
+			const vouching = delivered.by.filter(trusts);
 			if (inDate && vouching.length > 0) {
+				if (model.newest === null || delivered.start >= model.newest) {
+					model.newest = delivered.start;
+					for (const [i, key] of [...model.keys]) {
+						if (key.state === "pending" && key.by.every((by) => model.keys.get(by)?.state === "revoked")) model.keys.delete(i);
+					}
+					const present = new Map(delivered.keys);
+					for (const [i, key] of [...model.keys]) {
+						if (!present.has(i)) {
+							if (key.state === "pending") model.keys.delete(i);
+							else if (key.state === "valid") key.state = "missing";
+						} else if (key.state === "missing") key.state = "valid";
+						else if (key.state === "pending" && !present.get(i) && clock() - key.at >= HOLD && delivered.start - key.start >= HOLD) key.state = "valid";
+					}
+					for (const [i, gone] of present) {
+						if (!gone && !model.keys.has(i)) model.keys.set(i, { state: "pending", at: clock(), start: delivered.start, by: [...vouching] });
+					}
+				}
 				for (const [i, gone] of delivered.keys) if (!gone && !first.has(i)) first.set(i, delivered.start);
 				follow.seen({
 					records,
@@ -185,6 +225,9 @@ async function run(seed, honest) {
 
 		const held = states();
 		const can = trusted();
+		const modelled = [...model.keys].map(([i, key]) => `${i} ${key.state}`).sort();
+		const followed = signers.flatMap((signer, i) => (held.has(hex(signer)) ? [`${i} ${held.get(hex(signer))}`] : []));
+		expect(followed, `seed ${seed}, round ${round}: not as the model has it`).toEqual(modelled);
 		for (const [digest, state] of held) count(`state ${state}`);
 		for (let i = 0; i < signers.length; i++) {
 			const digest = hex(signers[i]);
@@ -207,7 +250,8 @@ async function run(seed, honest) {
 		}
 	}
 	if (honest) expect(fresh, `seed ${seed}: the honest key was never seen`).not.toBe(null);
-	shapes.add(createHash("sha256").update(`${honest} ${seed % 1000} ${shape.join(",")} ${JSON.stringify(history)}`).digest("hex"));
+	expect(pairs.size, `seed ${seed}: the generator went round`).toBe(drawn - 1);
+	shapes.add(createHash("sha256").update(`${honest} ${builtIns.join()} ${shape.join(",")} ${JSON.stringify(history)}`).digest("hex"));
 }
 
 describe("changes of the root's keys at random", () => {

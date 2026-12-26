@@ -121,17 +121,24 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		return { now, good: signatures.filter((signature, i) => out[i] === null), reason: out[0] };
 	}
 
+	/** The signatures of a key set that count now: in date, and made by a key that is still trusted. */
+	function counting(signatures) {
+		const { now, good, reason } = dateCheck(signatures);
+		const trusted = new Set(follow.trusted().map(({ data }) => Buffer.from(data.digest).toString("hex")));
+		return { now, good: good.filter((signature) => trusted.has(signature.by)), reason: reason ?? "revoked" };
+	}
+
+	/** Without the keys that have revoked themselves: an older set, or one from before the revocation, still lists them. */
+	const living = (loaded) => Object.freeze(loaded.filter((entry) => !follow.revoked(entry.record)));
+
 	/** The key set in hand when it is usable now, or null. */
 	function inDate() {
 		const held = kept();
 		if (held === null) return null;
-		const { now, good } = dateCheck(held.signatures);
+		const { now, good } = counting(held.signatures);
 		if (good.length === 0) return null;
-		// A set counts only while a key that signed it is still trusted.
-		const trusted = new Set(follow.trusted().map(({ data }) => Buffer.from(data.digest).toString("hex")));
-		if (!held.signed.some((digest) => trusted.has(digest))) return null;
 		const end = Math.max(...good.map((signature) => near(signature.expiration, now)));
-		return { keys: held.keys, signed: held.signed, ttl: good[0].originalTtl, end };
+		return { keys: living(held.keys), signed: held.signed, ttl: good[0].originalTtl, end };
 	}
 
 	/** What `ready` gives of a set. */
@@ -225,7 +232,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 			await follow.revoke(round.call, set);
 			alive(round);
 		}
-		const loaded = keys.load(keys.sift(set.records));
+		const loaded = living(keys.load(keys.sift(set.records)));
 		const trusted = keys.sift(follow.trusted());
 		const matching = [...new Set(trusted.flatMap((record) => keys.match(".", [record], loaded)))];
 		if (matching.length === 0) return null;
@@ -281,8 +288,10 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 				alive(round);
 			}
 			// The time first: the dates of the key set are then judged by a clock that may just have moved.
-			if (soa !== null) prove(found.signatures, soa);
-			const { good, reason: why } = dateCheck(found.signatures);
+			// A revocation's signature has dates too: what the clock couldn't judge before is looked at again.
+			if (soa !== null && prove(found.signatures, soa)) await follow.revoke(round.call, set);
+			alive(round);
+			const { good, reason: why } = counting(found.signatures);
 			if (good.length === 0) {
 				reason = why;
 				return null;
@@ -360,7 +369,7 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		if (out.good !== undefined) {
 			const { records, ...found } = out.good;
 			store.root.set({ ...store.root.get(), keys: found });
-			const { good } = dateCheck(found.signatures);
+			const { good } = counting(found.signatures);
 			if (good.length > 0) follow.seen({ records, signatures: good, by: [...new Set(good.map(({ by }) => by))] });
 		}
 		const set = inDate();
