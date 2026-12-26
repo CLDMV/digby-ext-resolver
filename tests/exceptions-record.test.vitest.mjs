@@ -37,6 +37,8 @@ describe("D5, D9: an entry and who may write it", () => {
 		expect(rows()).toEqual([]);
 		await save(off());
 		const [row] = rows();
+		// An administrator's key that may only read.
+		await expect(change(row.id, { note: "x" }, { ...ADMIN, readOnly: true })).rejects.toThrow();
 		for (const who of [PERSON, null]) {
 			await expect(change(row.id, { note: "x" }, who)).rejects.toThrow();
 			await expect(remove(row.id, who)).rejects.toThrow();
