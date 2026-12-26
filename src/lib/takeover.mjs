@@ -97,7 +97,11 @@ export function createTakeover({ web, follow, offer, state, clock, warn = () => 
 	/** The file, as the DS records that count. */
 	async function ask(signal) {
 		const response = await web(SOURCE, { signal, redirect: "error" });
-		if (response.status !== 200) throw failure("unreachable");
+		if (response.status !== 200) {
+			// Unread, the body would hold its connection.
+			response.body?.cancel().catch(() => {});
+			throw failure("unreachable");
+		}
 		const text = await body(response);
 		let records;
 		try {

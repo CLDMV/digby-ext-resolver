@@ -399,9 +399,10 @@ describe("K34, K35: a request that brings nothing", () => {
 		release();
 		await s.settle();
 		expect(presses.map((each) => each.done.value.reason)).toEqual(["unreachable", "unreachable"]);
+		// Also with a page that answers at once: a press that sends then says so, and not "wait".
+		s.web.answer = async () => Promise.reject(new Error("no way"));
 		for (let i = 0; i < 10; i++) expect((await s.press()).reason).toBe("wait");
 		expect(s.web.calls.length).toBe(1);
-		s.web.answer = async () => Promise.reject(new Error("no way"));
 		await s.run(61_000);
 		expect((await s.press()).reason).toBe("unreachable");
 		expect(s.web.calls.length).toBe(2);
