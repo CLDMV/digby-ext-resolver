@@ -17,9 +17,9 @@
  * @fileoverview Digby's own check of the servers that were set up (design 4.5): what it asks, when, what a check says, and the copy of
  * a client's question to a server that is down. A server of a route is asked `<zone> SOA`. A forwarder that takes every name is
  * asked a made-up name below `com.`, which it has to look up each time. One that has never answered such a check may drop names it
- * doesn't know: it is down when it leaves clients' names unanswered (servers.mjs), and then it is asked `. SOA`. What is known about a server is held by servers.mjs, which
- * also answers "is it down" and "is it away": both follow from what the checks showed. A walk apart and an isolated call set off
- * nothing and change nothing. A check holds nothing of a client's.
+ * doesn't know: it is down when it leaves clients' names unanswered (servers.mjs), and while it is down it is asked `. SOA`. What is
+ * known about a server is held by servers.mjs, which also answers "is it down" and "is it away". A walk apart and an isolated call
+ * set off nothing and change nothing. A check holds nothing of a client's.
  */
 
 import { madeUp } from "./back.mjs";
@@ -50,8 +50,8 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 	function wanted(entry) {
 		const { server } = entry;
 		const types = wire().constants.type();
-		// The made-up name doesn't bring it back: it is asked what it has to know.
-		if (isGlobal(server) && watched.unanswered(entry)) return { name: ".", type: types.SOA, cut: "." };
+		// It has never answered a made-up name, so one needn't bring it back: it is asked what it has to know. Whatever made it down.
+		if (isGlobal(server) && !entry.passed && watched.down(entry)) return { name: ".", type: types.SOA, cut: "." };
 		if (isGlobal(server)) return { name: `${madeUp(random)}.com.`, type: types.A, cut: "." };
 		return { name: server.from.zone, type: types.SOA, cut: server.from.zone };
 	}
@@ -246,7 +246,8 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 			const entry = watched.find(server);
 			if (entry === undefined) return;
 			if (isGlobal(server) || mark === entry.machine.heard) entry.doubt = mark;
-			if (isGlobal(server) && !entry.passed) {
+			// Not a question that went before the last packet came.
+			if (isGlobal(server) && !entry.passed && mark === entry.machine.heard) {
 				const down = watched.down(entry);
 				watched.unanswer(entry, mark, wire().domain.key(name));
 				if (!down && watched.down(entry)) entry.since = clock.now();
@@ -267,6 +268,7 @@ export function createWatch({ ask, clock, servers, own, random, listed = () => t
 			entry.machine.heard++;
 			if (check !== undefined) check.answered = true;
 			if (!isGlobal(server)) return;
+			entry.quiet = null;
 			if (!call.ours && reply !== undefined) tally(entry, reply);
 			if (returns) entry.checked = null;
 			// Not from here: the exchange that was heard is still being told.

@@ -171,7 +171,6 @@ export function createServers({ clock, random, store, probe, marked }) {
 		silences,
 		down: isGone,
 		away: isAway,
-		unanswered,
 		/** A client's question for this name got no packet. `mark`: what had been heard when it went. */
 		unanswer(entry, mark, name) {
 			const now = clock.now();
