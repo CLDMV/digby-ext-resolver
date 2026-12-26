@@ -864,13 +864,15 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 	/**
 	 * Is a reply to be checked, and how? null: it is taken as unsigned, and nothing is asked. For a private zone only a reply it
 	 * signed is, unless we know that it signs: then every one is, `quiet` where that may not ask outside.
-	 * @param {object} [reply] the reply being judged
+	 * @param {object} [found] what the walk came back with, its reply being judged
 	 */
-	function judged(work, how, reply) {
+	function judged(work, how, found) {
 		if (!how.start) return how;
+		// What a zone's own servers say of its DS is not theirs to say. It is handed on as it came and never bogus (design 5.2).
+		if (found?.itself) return null;
 		const { gate } = way(how);
 		if (gate === "none" || shielded(work, how.start.zone)) return null;
-		if (gate === "all" || (reply !== undefined && signedFrom(reply, how.start.zone))) return how;
+		if (gate === "all" || (found !== undefined && signedFrom(found.reply, how.start.zone))) return how;
 		return knownSigned(work, how) ? { ...how, quiet: true } : null;
 	}
 
@@ -934,7 +936,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		 */
 		async set(work, rrset, { found, how = {} }) {
 			live(work);
-			const to = judged(work, how, found.reply);
+			const to = judged(work, how, found);
 			if (to === null) return { ...off, zone: found.zone, ttl: rrset.ttl, signature: null, labels: null, wildcard: false };
 			absorb(work, to, found);
 			const { state, reason, zone, ttl, signature, labels, wildcard, final } = await check(work, to, rrset, found.zone, { origin: found.origin });
@@ -947,7 +949,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		 */
 		async denies(work, { name, type, found, how = {} }) {
 			live(work);
-			const to = judged(work, how, found.reply);
+			const to = judged(work, how, found);
 			if (to === null) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [] };
 			absorb(work, to, found);
 			const { state, reason, zone, verdict, optout, cut, sets: used, final } = await deny(work, to, { name, type, found });
@@ -957,7 +959,7 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		/** @returns {Promise<{ state: string, reason: string|null, zone: string, optout: boolean, sets: object[], final: boolean }>} */
 		async wildcard(work, { name, labels, zone, found, how = {} }) {
 			live(work);
-			const to = judged(work, how, found.reply);
+			const to = judged(work, how, found);
 			if (to === null) return { ...off, zone, optout: false, sets: [] };
 			absorb(work, to, found);
 			const { state, reason, zone: whose, optout, sets: used, final } = await expansion(work, to, { name, labels, zone, found });

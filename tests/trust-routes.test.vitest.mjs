@@ -24,6 +24,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { came, createOwned, EXAMPLE, COM, ORG, ROOT, STUB, SIGN, signedTree, RECORDS } from "./helpers/owned.mjs";
 import { spoilt, unsigned } from "./helpers/answering-signed.mjs";
 import { createRandom } from "./helpers/random.mjs";
+import { showsSigned } from "./helpers/shape.mjs";
 import { RUNS, takeDown } from "./helpers/walls.mjs";
 import { types } from "./helpers/zones.mjs";
 import { type } from "./helpers/trusting.mjs";
@@ -316,6 +317,26 @@ describe.each(RUNS)("%s", (_, wall) => {
 			expect(site.outside(mark)).toEqual([]);
 			if (wall !== "origin") expect(hosts()).toContain("ns1.example.com.");
 		});
+	});
+
+	it.each([
+		["a private zone that signs", stub("signed"), ZONE, true],
+		[
+			"a public zone behind a forwarder that leaves the signatures out",
+			[{ name: "example.org.", kind: "forward", to: [STUB], above: "public" }],
+			"example.org.",
+			false
+		]
+	])("hands on what %s says of its own DS, unchecked and never bogus", async (_, zones, name, signs) => {
+		const change = (message, about) =>
+			about.address === STUB && !signs ? { ...message, authorities: unsigned(message.authorities) } : message;
+		const site = await createOwned({ zones, tree: signedTree({ parent: "ds" }), servers: { change } });
+		const mark = site.mark();
+		const out = await site.question(name, { type: "DS" });
+		expect(came(out)).toEqual([[], false]);
+		// The engine looks for the zone's own signature here, and then asks above by itself.
+		expect(showsSigned(out.value, name)).toBe(signs);
+		expect(site.all(mark)).toEqual([`${STUB} ${name} DS`]);
 	});
 
 	describe("a client outside", () => {

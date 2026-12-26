@@ -24,7 +24,9 @@ A forward or stub zone of ours is checked from the public DNS down, so its paren
 
 A zone of ours exists, whatever the public DNS says. A proof that there is no such name, or no delegation there, makes it unsigned. A client outside gets nothing checked for a zone that lies below a hidden one, because the way to its proof leads through hidden names. Whoever puts the resolver together has to hand `where.hidden` to `createTrust`; without it no zone of ours is checked for a client outside.
 
-One thing stays open: a private signed zone that loses its signatures counts as unsigned once its kept keys have run out.
+One thing stays open for a private signed zone (**signed**): a reply without signatures counts as unsigned whenever neither keys nor a rest are kept for the zone. That is so for the first question, after a restart, and again once the keys have run out or the rest has ended. So somebody between Digby and the zone's servers who takes the signatures out from the start isn't noticed. Neither is one who first makes the zone fail with a forged signed reply and forged keys, and leaves the signatures out when the rest has ended, 5 seconds later the first time.
+
+A question for the DS of the zone itself, over its route, goes to the zone's own servers. What they say of it is handed on as it came, not checked and not marked authenticated, since it is the parent's to say.
 
 Looking up a name server's address is never checked, also in a zone of ours.
 
@@ -33,7 +35,7 @@ Looking up a name server's address is never checked, also in a zone of ours.
 A missing reply proves nothing. A question for a DS or for keys that gets no answer ends the lookup with that failure, such as a timeout: the zone is not taken as unsigned, it is not bogus, and it doesn't rest.
 
 - **A server of our own zone:** while it is down it is passed over, or, when all of the zone are down, waited for only briefly (`asking.md`). A lookup that needs it fails soon.
-- **The public DNS is out of reach:** a zone under **public** needs its DS from outside, so it can be checked only while what was fetched is still kept. A zone under **signed** goes on as before for an unsigned reply when nothing is known of it, and needs no public server while its keys are kept and hold. A signed reply without kept keys needs the DS, from what is still kept for the route or else from outside, and the lookup fails when nobody answers.
+- **The public DNS is out of reach:** a zone under **public** needs its DS from outside, so its names can be looked up only while what was fetched is still kept. After that, and after a restart, they fail until the public DNS answers again, also when the zone's own server is in the house. A zone under **signed** goes on as before for an unsigned reply when nothing is known of it, and needs no public server while its keys are kept and hold. A signed reply without kept keys needs the DS, from what is still kept or else from outside, and the lookup fails when nobody answers.
 
 ## What is remembered, and for how long
 

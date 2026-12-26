@@ -55,7 +55,7 @@ A client's question that stays silent counts against nothing by itself: it only 
 - once a minute a client's question also goes to it, and nobody waits for that reply;
 - the first packet from it, for whomever, brings it up again.
 
-Such a server is never put aside for refusing or failing, and its zone never fails at once: there is nothing to rest.
+Such a server is never put aside for refusing or failing, and its zone never fails at once for what its servers did. A zone that failed its check does rest (`trust.md`).
 
 ## What is remembered
 

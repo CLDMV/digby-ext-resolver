@@ -27,7 +27,7 @@ This is judged for IPv4 and for IPv6 separately, since a network often redirects
 
 With neither kind left, the network counts as intercepting. The root's list is then handed to nobody, so that no lookup can start from the root. This protects the names in the house too, since whoever answers instead may know them.
 
-Names that go to servers of your own are not affected by any of this.
+Names that go to servers of your own are not affected by any of this, unless their zone has to be checked: its DS comes from the public DNS (`trust.md`).
 
 The fix is on the network: turn off the router's or the provider's DNS redirection.
 
