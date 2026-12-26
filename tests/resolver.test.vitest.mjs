@@ -176,6 +176,29 @@ describe("what connects the parts", () => {
 		expect(came(await world.question("www.example.com.", { asker: FWD }))).toEqual(["loop"]);
 	});
 
+	it("knows a second forwarder that asks us back before anything is asked, with checking off", async () => {
+		const back = (stand, world) => {
+			const through = (send) => (options) => {
+				if (options.to.address === SECOND) queueMicrotask(() => world.resolver.own(options.data, { address: SECOND }));
+				return send.call(stand, options);
+			};
+			return { udp: through(stand.udp), tcp: through(stand.tcp) };
+		};
+		const world = await forwarding([FWD, SECOND], { exchange: back }).start({ ...forwardTo(FWD, SECOND), validation: "off" });
+		expect(world.resolver.status().forward.servers.map((each) => each.back)).toEqual([false, true]);
+	});
+
+	it("holds no question back for that check, and its silence alone puts no forwarder down", async () => {
+		const change = (message, about) => (about.name.toLowerCase().endsWith(".invalid.") ? null : message);
+		const world = await forwarding([FWD], { tree: { change } }).start(forwardTo(FWD));
+		// The check is still out: nothing has moved the clock.
+		const at = world.clock.now();
+		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
+		expect(world.clock.now() - at).toBeLessThan(100);
+		await world.clock.run(3_600_000);
+		expect(world.resolver.status().forward.servers.map((each) => each.down)).toEqual([false]);
+	});
+
 	it("keeps a hidden name out of what a client outside is given", async () => {
 		const world = await createWorld({
 			zones: [{ name: "home.example.com.", kind: "hosted", hidden: true, records: ["nas A 10.0.30.7"] }],
@@ -322,6 +345,18 @@ describe("a mistake of ours", () => {
 		await world.clock.run(60_000);
 		await broken();
 		expect(world.warnings.length).toBe(2);
+	});
+
+	it("W11: names what the caller's stop threw, though the answering wrapped it", async () => {
+		const texts = tree({ "example.com.": { at: "203.0.113.5", zone: "in CNAME www\nwww A 203.0.113.80", sign: { algorithm: 13 } } });
+		const world = await createWorld({ texts }).start();
+		const stop = () => {
+			throw new RangeError("www.example.com. is not to be had");
+		};
+		expect(came(await world.question("in.example.com.", { stop }))).toEqual(["failed"]);
+		expect([world.resolver.status().fault, world.warnings.length]).toEqual([1, 1]);
+		expect(world.warnings[0]).toContain("RangeError");
+		expect(world.warnings[0]).not.toContain("example.com");
 	});
 });
 

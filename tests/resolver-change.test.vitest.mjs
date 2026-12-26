@@ -218,6 +218,8 @@ describe("flush and stop", () => {
 });
 
 describe("forwarders", () => {
+	// A guard only: servers.choose takes a forwarder before it reads the families' ranks, so giving forward mode a `probe` changes
+	// nothing that a row could see.
 	it("W9: one with an IPv6 address is asked in its turn an hour long", async () => {
 		const SIX = "2001:db8::53";
 		const world = await createWorld({ texts: behind(tree(), SIX) }).start(forwardTo(SIX), {
@@ -231,9 +233,9 @@ describe("forwarders", () => {
 		}
 	});
 
-	it("tests every forwarder once at the start", async () => {
+	it("asks each forwarder a made-up name once at the start", async () => {
 		const world = await forwarding().start(forwardTo(FWD, SECOND));
-		const names = world.sent().filter((each) => each.endsWith(".com. A"));
+		const names = world.sent().filter((each) => each.endsWith(".invalid. A"));
 		expect(names.filter((each) => each.startsWith(`${FWD} `)).length).toBe(1);
 		expect(names.filter((each) => each.startsWith(`${SECOND} `)).length).toBe(1);
 	});

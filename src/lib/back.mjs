@@ -249,6 +249,12 @@ export function createBack({ clock, random, ask, own }) {
 		asks,
 
 		/**
+		 * Ask a server whether it asks us, without waiting for a question to go to it: for each forwarder when a set starts. It marks
+		 * as any test name does, and nothing else is noted of it.
+		 */
+		check: (server) => test(server, "mark", true, back.again),
+
+		/**
 		 * Does this server ask us for what it doesn't know, and does it look names up? For the test of a forwarder: two test names, one
 		 * below `invalid.` and one below `com.` for a router that answers the first itself. Nothing is noted of the server.
 		 * @returns {Promise<{ loop: boolean, elapsed: number | null }>} `loop`: one of them arrived, from its address or as the very packet

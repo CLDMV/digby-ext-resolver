@@ -138,14 +138,17 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 
 	/** Did the call fail through a mistake of ours? Counted, and written down without the name that was asked. */
 	function noted(error) {
-		if (error?.code !== "failed" || CODES.has(error.cause?.code)) return;
+		if (error?.code !== "failed") return;
+		// answer.mjs wraps what the caller's `stop` threw once more.
+		const thrown = error.cause?.cause ?? error.cause;
+		if (CODES.has(thrown?.code)) return;
 		faults++;
 		if (clock.now() - warned < ONCE) return;
 		warned = clock.now();
-		const where = String(error.cause?.stack)
+		const where = String(thrown?.stack)
 			.split("\n")
 			.filter((line) => /^\s+at /.test(line));
-		warn(`resolver: a mistake in the code (${error.cause?.name})\n${where.join("\n")}`);
+		warn(`resolver: a mistake in the code (${thrown?.name})\n${where.join("\n")}`);
 	}
 
 	const unready = (why) => rejection("unready", `no resolver: ${why}`);

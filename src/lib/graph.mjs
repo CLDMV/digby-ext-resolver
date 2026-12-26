@@ -31,7 +31,7 @@ import { createRoot } from "./hints.mjs";
 import { createWalk } from "./iterate.mjs";
 import { createProofs, split } from "./proof.mjs";
 import { createRanges } from "./ranges.mjs";
-import { createServers } from "./servers.mjs";
+import { createServers, globalAt } from "./servers.mjs";
 import { createStore } from "./store.mjs";
 import { createTrust } from "./trust.mjs";
 import { createVerify } from "./verify.mjs";
@@ -172,8 +172,8 @@ export function createGraph({ exchange, clock, random, time, keys, policy, range
 				servers.families.addresses(addresses());
 			}
 			if (trust !== undefined) anchors.start();
-			// Each forwarder once, so that `passes` knows of it and a silent one is found out at once.
-			if (forward.current().mode === "forward") trial.test({ to: policy.forward.to }).catch(() => {});
+			// One that asks us back is then known before the first question goes round in a circle. Nobody waits for it.
+			for (const each of forward.current().servers ?? []) back.check(globalAt(each));
 		},
 
 		/** The end: the running calls first, then what works by itself. Nothing is sent and no timer is left afterwards. */
