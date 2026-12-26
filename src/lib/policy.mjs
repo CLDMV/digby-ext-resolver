@@ -125,7 +125,7 @@ export const ROOT_TEXTS = Object.freeze({
 	full: "Digby holds too many keys to add another.",
 	// From here on: asking IANA (takeover.mjs).
 	web: "Digby has no way to ask IANA's web page from here. Enter the key yourself.",
-	early: "Digby saw the root's keys too recently to take a new one from IANA. If you are sure they have changed, enter the key yourself.",
+	early: "As far as Digby can tell it saw the root's keys less than 60 days ago, so it takes none from IANA. If this machine's clock is behind, set it first. If you are sure that the keys have changed, enter the key yourself.",
 	wait: "Digby has just asked. Try again in a minute.",
 	expired: "The certificate of IANA's web page has ended by this machine's clock. Set the clock and try again.",
 	soon: "The certificate of IANA's web page isn't valid yet by this machine's clock. Set the clock and try again.",

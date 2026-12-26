@@ -64,7 +64,7 @@ When Digby's time jumps by more than five minutes against the machine's steady c
 
 While Digby knows none of the root's keys, an administrator can enter one with `resolver.anchors.add({ key })`; [the root's keys](root-keys.md) says what is checked. A refusal names the field `key` and says why: `line`, `known`, `unclear` (Digby can't say yet whether it needs one), `unread` (the stored keys can't be read), `unanswered`, `absent`, `unsigned`, `revoked`, `clock` or `full`. No read-only key and no AI connection may do it. `resolver.anchors.noted()` takes away the note on a key that was taken over; it is refused with `unread` too.
 
-`resolver.anchors.fetch()` asks IANA's file for the key at once, with the same permission. It answers with the key that was taken, or refuses with `web` (no way to ask), `early` (the root's keys were seen less than 60 days ago), `wait` (less than a minute since the last request), `unread`, `expired` or `soon` (IANA's certificate by the machine's clock), `unreachable`, `file`, `none` (no key in the file counts), or what trying the key said.
+`resolver.anchors.fetch()` asks IANA's file for the key at once, with the same permission. It answers with the key that was taken, or refuses with `known` (Digby knows the root's keys), `unclear` (it can't say yet), `web` (no way to ask), `early` (the root's keys were seen less than 60 days ago), `wait` (less than a minute since the last request), `unread`, `expired` or `soon` (IANA's certificate by the machine's clock), `unreachable`, `file`, `none` (no key in the file counts), or what trying the key said.
 
 ## Status
 
