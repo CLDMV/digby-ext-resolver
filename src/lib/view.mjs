@@ -65,6 +65,8 @@ export function view(full = {}, { problem, stale }, who) {
 		// The names of time servers that were answered while the clock was wrong.
 		clock: { ...out.clock, rescued: clock?.rescued ?? [] },
 		bogus: full.bogus ?? { inside: [], outside: [] },
+		// Names of the household that only a forwarder in the home knows: for the administrator alone.
+		...(full.homes && { homes: full.homes }),
 		hidden: full.where?.hidden ?? []
 	};
 }

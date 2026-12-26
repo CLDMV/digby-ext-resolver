@@ -10,7 +10,7 @@ One record of the type `resolver-policy`. Where there is none, the defaults appl
 |---|---|---|
 | `mode` | `recursive`, `forward` | `recursive` |
 | `forward.to` | a list of `{ address, port, outside, tls }` | empty |
-| `forward.fallback` | `false` (going on without the forwarders isn't built) | `false` |
+| `forward.fallback` | `true`, `false`. `true` only in the mode `forward` with every forwarder encrypted: look names up itself while all of them are down ([forwarders.md](forwarders.md#when-all-of-them-are-down)) | `false` |
 | `validation` | `on`, `permissive`, `off` | `on` |
 | `minimise` | `true`, `false` | `true` |
 | `ipv6` | `auto`, `on`, `off` | `auto` |
@@ -62,6 +62,6 @@ When Digby's time jumps by more than five minutes against the machine's steady c
 
 ## Status
 
-`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up. Where there are entries for single domains, the health extension and such a person get `trust`: for each its `name`, `kind`, `until` and, when the stored record can't be read, why in `damaged`.
+`resolver.status()` shows everybody whether it works: `mode`, `ready`, `reason`, `intercepted`, `redirected`, `anchors`, `root`, `clock`. With all forwarders down `forward.fallback` holds `state` and `since` (Unix seconds): `on` (Digby looks names up itself), `waiting` (no root server answers either) or `off` (encrypted forwarders, and the setting is off). It is null while a forwarder can be used. In `waiting` and `off`, `ready` is false with the reason `down`. Where forwarders in the home know names of their own, a person with the permission also gets `homes`: for each domain of the house its `name`, `address` and `port`. The health extension also gets `algorithms`, `families`, `fault`, `forward`, `keys`, `memory`, `ranges`, `running` and `time`. A person with the permission also gets `bogus` and `hidden`, which name what people looked up. Where there are entries for single domains, the health extension and such a person get `trust`: for each its `name`, `kind`, `until` and, when the stored record can't be read, why in `damaged`.
 
 `clock` holds `state` and `root` (the start of the newest root signature), and what a time server measured: `offset` in seconds, positive when the machine is ahead, `servers`, `since`, `ask` (an administrator has to decide) and `by` (`digby` or `person`, when the difference is in use). A person with the permission also gets `clock.rescued`: the last names of time servers that were answered while the clock was wrong, each with `name` and `at`. See [the clock](clock.md).

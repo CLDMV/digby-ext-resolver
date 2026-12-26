@@ -22,7 +22,7 @@
 
 import { createAnchors } from "./anchors.mjs";
 import { createFailures, createResolve } from "./answer.mjs";
-import { createAsk } from "./ask.mjs";
+import { createAsk, rejection } from "./ask.mjs";
 import { createBack } from "./back.mjs";
 import { createCuts } from "./cut.mjs";
 import { createDenial } from "./denial.mjs";
@@ -30,7 +30,8 @@ import { createForward, createForwardStatus, createTrial } from "./forward.mjs";
 import { createRoot } from "./hints.mjs";
 import { createWalk } from "./iterate.mjs";
 import { createProofs, split } from "./proof.mjs";
-import { createRanges } from "./ranges.mjs";
+import { limits } from "./limits.mjs";
+import { createRanges, standard } from "./ranges.mjs";
 import { repaired } from "./repair.mjs";
 import { createRescue } from "./rescue.mjs";
 import { createServers, globalAt } from "./servers.mjs";
@@ -38,7 +39,7 @@ import { createStore } from "./store.mjs";
 import { createTrust } from "./trust.mjs";
 import { createVerify } from "./verify.mjs";
 import { createWatch } from "./watch.mjs";
-import { createWhere } from "./where.mjs";
+import { createWhere, unzoned } from "./where.mjs";
 
 /**
  * @param {object} options `exchange` rummage's upstream exchange; `clock` the machine's `{ now, wall, timers }`; `random`; `time`
@@ -242,6 +243,53 @@ export function createGraph({
 		}
 	}
 
+	/** Are all the forwarders down or away, of a list that can be used? */
+	function lost() {
+		const list = forward.current().servers ?? [];
+		return list.length > 0 && list.every((each) => servers.down(globalAt(each)) || servers.away(globalAt(each)));
+	}
+
+	/**
+	 * The first question of a call while the forwarders are lost: does one of them say something after all? Each is asked once, with the
+	 * shortest wait: those that aren't down, and those in the home even when they are.
+	 * @throws what `where` says of the name (it may not be asked, or the question is a loop), `timeout` when the caller's signal fires
+	 */
+	async function said({ name, type }, { address, signal: outer, deadline, lan, isolated, dnssec, asker }) {
+		const signal = outer ? AbortSignal.any([outer, life.signal]) : life.signal;
+		const until = Math.min(deadline ?? Infinity, clock.now() + limits.wait.least);
+		const unchecked = dnssec?.unchecked === true;
+		const checking = policy.validation !== "off" || dnssec?.wanted === true;
+		const settings = { address, signal, deadline: until, lan, isolated, unchecked, checking, wait: limits.wait.least };
+		try {
+			return await walk.run({ ...settings, timeout: policy.timeout, ipv6: policy.ipv6 }, async (call) => {
+				const guarded = walk.question(call);
+				// Both say what may be asked and by whom, as for any call.
+				where.start(name, { route: null, address: guarded, lan, isolated, asker });
+				const { list } = where.world({ name, address: guarded, lan, isolated });
+				const asked = list.filter((server) => !servers.down(server) || standard(unzoned(server.address)));
+				// The others are still in use: without this their checks would end.
+				for (const server of list) if (!asked.includes(server)) watch.passed(call, server, { name, type });
+				return new Promise((resolve, reject) => {
+					let left = asked.length;
+					const none = () => {
+						if (--left === 0) resolve(false);
+					};
+					if (left === 0) resolve(false);
+					for (const server of asked) {
+						ask.one(call, { name, type, server, cut: "." }).then(
+							(out) => (out.reply ? resolve(true) : none()),
+							(error) => (["busy", "limit", "timeout"].includes(error?.code) && !signal.aborted ? none() : reject(error))
+						);
+					}
+				});
+			});
+		} catch (error) {
+			if (signal.aborted) throw rejection("timeout", "the call was aborted", { aborted: true });
+			if (["busy", "limit", "timeout"].includes(error?.code)) return false;
+			throw error;
+		}
+	}
+
 	/** One that asks us back is then known before the first question goes round in a circle. Nobody waits for it. */
 	function checkForwarders() {
 		for (const each of forward.current().servers ?? []) back.check(globalAt(each));
@@ -304,6 +352,14 @@ export function createGraph({
 
 		/** A query that arrived: is it one of ours? See back.mjs. */
 		arrived: (bytes, from) => back.arrived(bytes, from),
+
+		lost,
+
+		/** Has the root been found? Only of a set that walks from it. */
+		rooted: () => root.status().ready === true,
+
+		/** Did a forwarder say something: records, NODATA or NXDOMAIN? See `said`. */
+		first: (question, options) => counted(() => said(question, options)),
 
 		wrong: (to) => forward.wrong(to),
 		test: ({ to }) => counted(() => trial.test({ to })),

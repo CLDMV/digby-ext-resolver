@@ -69,6 +69,7 @@ async function run(seed, met) {
 	const oursSince = new Map([[OURS, 0]]);
 	const forwarded = new Set();
 	let checked = 0;
+	let alone = -Infinity;
 
 	const state = () => {
 		const none = stopped || !listening || !applied || wanted === "none";
@@ -77,13 +78,15 @@ async function run(seed, met) {
 	};
 	/** Every packet since the last look. */
 	const look = () => {
+		if (dead.has(FWD) && dead.has(SECOND)) alone = world.clock.now();
 		const now = world.clock.now();
 		for (; checked < world.exchange.calls.length; checked++) {
 			const call = world.exchange.calls[checked];
 			const line = world.sent(checked)[0];
 			const [to, name] = line.split(" ");
 			if (oursSince.has(to)) expect([seed, "to ourselves", line]).toEqual([seed, "", ""]);
-			if (forwarded.has(name) && to !== FWD && to !== SECOND) expect([seed, "past the forwarder", line, log]).toEqual([seed, "", "", []]);
+			// Both dead, or so shortly after that their check or a running call hasn't ended: Digby looks names up itself.
+			if (forwarded.has(name) && to !== FWD && to !== SECOND && now > alone + 15_000) expect([seed, "past the forwarder", line, log]).toEqual([seed, "", "", []]);
 			if (without !== null && call.at > without + DRAINED) expect([seed, "sent without a set", line, log]).toEqual([seed, "", "", []]);
 		}
 		return now;
