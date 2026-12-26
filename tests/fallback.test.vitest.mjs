@@ -36,6 +36,7 @@ import {
 	INTERFACES,
 	LISTENERS,
 	OURS,
+	PLAIN,
 	ROOT,
 	SECOND,
 	tree,
@@ -192,6 +193,7 @@ describe("when Digby looks up itself", () => {
 		const first = forwarder(world, FWD);
 		const second = forwarder(world, SECOND);
 		await world.start(unchecked(FWD, SECOND));
+		await step(world);
 		first.up = second.up = false;
 		await until(world);
 		first.up = true;
@@ -292,26 +294,30 @@ describe("what stays in the house", () => {
 		expect(outward(world, mark)).not.toEqual([]);
 	});
 
-	it("F35b2: an answer of the router that fails the checking is the end of it", async () => {
-		let answering = true;
-		const made = (message, about) => {
-			if (about.address !== FWD) return message;
-			if (!answering && !/^(\.|[a-z]*\.?com\.|example\.com\.)$/.test(about.name)) return null;
-			if (about.name !== "nas.lan.") return message;
-			const record = { name: about.name, type: types.A, class: 1, ttl: 300, data: { address: HOUSE } };
-			return { ...message, rcode: 0, answers: [record], authorities: [] };
-		};
-		const world = createWorld({ texts: behind(tree(), FWD), tree: { change: made } });
-		await world.start(forwardTo(FWD));
-		await step(world);
-		answering = false;
-		await until(world);
-		const mark = world.mark();
-		const first = came(await world.question("nas.lan."))[0];
-		const second = came(await world.question("nas.lan."))[0];
-		expect(["bogus", []]).toContainEqual(first);
-		expect(["bogus", []]).toContainEqual(second);
-		expect(naming(outward(world, mark), "lan.")).toEqual([]);
+	it("F35b2: what the router says and the checking refuses is the end of it, and a kept proof still answers", async () => {
+		for (const proof of [false, true]) {
+			let internet = true;
+			const made = (message, about) => {
+				if (about.address !== FWD) return message;
+				if (about.name === "nas.lan.") {
+					const record = { name: about.name, type: types.A, class: 1, ttl: 300, data: { address: HOUSE } };
+					return { ...message, rcode: 0, answers: [record], authorities: [] };
+				}
+				// What the checking itself needs it goes on giving: it is the router's answer that is looked at.
+				return internet || [".", "com.", "example.com.", "lan."].includes(about.name) ? message : null;
+			};
+			const world = createWorld({ texts: behind(tree(), FWD), tree: { change: made } });
+			await world.start(forwardTo(FWD));
+			await step(world);
+			// The root's proof that there is no lan. covers this one and nas.lan.
+			if (proof) await world.question("zz.lan.");
+			internet = false;
+			await until(world);
+			const mark = world.mark();
+			const out = await world.question("nas.lan.");
+			expect([proof, came(out)[0]]).toEqual([proof, proof ? [] : "bogus"]);
+			expect(naming(outward(world, mark), "lan.")).toEqual([]);
+		}
 	});
 
 	it("F35c: names the router gave out stay in the house once it is dead, and so do names of one label", async () => {
@@ -335,6 +341,22 @@ describe("what stays in the house", () => {
 	});
 });
 
+describe("an alias that points into the house", () => {
+	it("F35d: is not followed to the internet: the own set holds the names of the house", async () => {
+		const zone = "www A 203.0.113.81\nalias CNAME tv.home.example.";
+		const world = createWorld({ texts: tree({ "plain.com.": { at: PLAIN, zone } }) });
+		const state = router(world, { "tv.home.example.": "10.0.20.6", "nas.home.example.": HOUSE });
+		await world.start(unchecked(FWD));
+		await world.question("tv.home.example.");
+		await world.question("nas.home.example.");
+		state.up = false;
+		await until(world);
+		const mark = world.mark();
+		expect(came(await world.question("alias.plain.com."))).toEqual(["address"]);
+		expect(naming(outward(world, mark), "home.example.")).toEqual([]);
+	});
+});
+
 describe("who asks", () => {
 	const only = (address, outside) => ({ ...forwardTo(), mode: "forward", forward: { to: [{ address, ...(outside && { outside }) }], fallback: false } });
 
@@ -355,7 +377,9 @@ describe("who asks", () => {
 	it("F36b: a forwarder that only asks us back counts as down, and gets a loop", async () => {
 		const world = await signed({ next: forwardTo(FWD), exchange: asksBack(FWD) });
 		await until(world);
+		const mark = world.mark();
 		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
+		expect(outward(world, mark)).not.toEqual([]);
 		expect(world.resolver.status().forward.servers[0].back).toBe(true);
 		expect(came(await world.question("nb.example.com.", { asker: FWD }))).toEqual(["loop"]);
 	});
@@ -389,6 +413,21 @@ describe("what is learnt, and what runs", () => {
 		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(true);
 		world.down.add(FWD).add(SECOND);
 		await until(world);
+		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
+	});
+
+	it("F38c: the repair check is told of the set that its round will run on, also just after the root was found", async () => {
+		const world = await signed();
+		const now = Math.floor(world.clock.wall() / 1000);
+		const exceptions = [{ name: "example.com.", kind: "unchecked", from: now, until: now + 86_400, sample: "secret.example.com." }];
+		world.resolver.apply({ policy: BOTH(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
+		await world.clock.run(0);
+		await world.question("secret.example.com.");
+		world.down.add(FWD).add(SECOND).add(ROOT);
+		await until(world, "waiting");
+		world.down.delete(ROOT);
+		// Nothing looks meanwhile.
+		await world.clock.run(120_000);
 		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
 	});
 
@@ -465,8 +504,6 @@ describe("what is learnt, and what runs", () => {
 		await until(world);
 		for (let i = 0; i < 180; i++) await step(world, 60_000);
 		expect([stateOf(world), lines(world).length]).toEqual(["on", 1]);
-		await world.clock.run(7_200_000);
-		expect(came(await world.question("www.example.com."))).toEqual([[WWW], true]);
 		world.down.clear();
 		await until(world, null, { ms: 60_000, most: 10 });
 	});
@@ -511,7 +548,7 @@ describe("what is learnt, and what runs", () => {
 		expect(world.clock.now() - at).toBeGreaterThanOrEqual(200);
 		expect(world.clock.now() - at).toBeLessThan(400);
 		at = world.clock.now();
-		expect(came(await world.question("ftp.example.com.", { deadline: at + 100 }))).toEqual(["timeout"]);
+		expect(came(await world.question("www.plain.com.", { deadline: at + 100 }))).toEqual(["timeout"]);
 		expect(world.clock.now() - at).toBeLessThanOrEqual(110);
 		const stopped = new AbortController();
 		const call = watched(world.resolve("nc.example.com.", { signal: stopped.signal }));

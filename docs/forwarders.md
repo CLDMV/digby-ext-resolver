@@ -52,7 +52,7 @@ A filter in the forwarder doesn't filter meanwhile.
 
 While Digby looks up itself, every question without a route of its own still goes to the forwarders first, with a wait of 200 ms. When one of them says something, records or that there is nothing, that is the end of it. A zone's forwarder, a stub zone and a delegation are used as ever and never replaced.
 
-These names stay in the house: hidden ones, the names of a zone with a route of its own, a name of one label asked for an address, and the names only a forwarder in the home knew: those it answered with a private address, and everything below a domain with two of them. That list is learnt, so somebody with several domains and a page opened in the house can push names out; they then go to public DNS while all forwarders are down. Whoever wants certainty should give the house's domain its own forward zone; that isn't learnt. One kind of name doesn't stay in: a name nobody has asked since Digby and the forwarder both restarted.
+These names stay in the house: hidden ones, the names of a zone with a route of its own, a name of one label asked for an address, and the names only a forwarder in the home knew: those it answered with a private address, and everything below a domain with two of them. That list is learnt, so somebody with several domains and a page opened in the house can push names out; they then go to public DNS while all forwarders are down. Whoever wants certainty should give the house's domain its own forward zone; that isn't learnt. A name of the house that none of this covers goes to public DNS, for one a name nobody has asked since Digby and the forwarder both restarted, and the reverse lookup of a private address.
 
 ## Not there yet
 

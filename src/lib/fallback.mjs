@@ -150,6 +150,7 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 		stop() {
 			stopped = true;
 			chosen.stop();
+			state = null;
 			for (const set of [own, leaving]) if (set !== null) end(set);
 			own = null;
 		},
@@ -171,7 +172,11 @@ export function createFallback({ options, create, entries, homes, apart, clock, 
 		repaired: (entry) => answering((graph) => graph.repaired(entry)),
 
 		/** See exceptions.mjs's `direct`: undefined, but while the own set answers: its entries say it. */
-		direct: (name, sample) => (state === "on" ? own.entries.direct(name, sample) : undefined),
+		direct(name, sample) {
+			// The round that follows runs on the set this names.
+			look();
+			return state === "on" ? own.entries.direct(name, sample) : undefined;
+		},
 
 		running() {
 			const sets = chosen.running() + (own?.graph.running() ?? 0) + (leaving?.graph.running() ?? 0);
