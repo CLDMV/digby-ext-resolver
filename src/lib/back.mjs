@@ -61,6 +61,9 @@ const sameOctets = (a, b) => a.length === b.length && a.every((octet, i) => octe
 /** Is this the very packet that went out? */
 const same = (sent, query) => sent.id === query.id && sameOctets(sent.octets, query.octets);
 
+/** A label of 128 random bits, for a name that nobody can guess. `random` is one whose `int` can't be. */
+export const madeUp = (random) => Array.from({ length: DIGITS }, () => random.int(16).toString(16)).join("");
+
 /**
  * @param {object} options `clock` with `now`, `random` whose `int` can't be guessed (in use `crypto.randomInt`), `ask` from ask.mjs,
  *   `own` from where.mjs
@@ -113,9 +116,8 @@ export function createBack({ clock, random, ask, own }) {
 		last[kind].set(id, now);
 
 		// A server of a route is sent nothing but names of its zone.
-		const zone = onInternet(server) ? null : server.from.zone;
-		const digits = Array.from({ length: DIGITS }, () => random.int(16).toString(16)).join("");
-		const name = `${digits}.${zone === null || zone === "." ? "invalid." : zone}`;
+		const zone = onInternet(server) ? null : (server.from?.zone ?? null);
+		const name = `${madeUp(random)}.${zone === null || zone === "." ? "invalid." : zone}`;
 		const type = wire().constants.type().A;
 		let sent;
 		try {

@@ -14,22 +14,25 @@
  */
 
 /**
- * @fileoverview Digby's own check of the servers of a route (design 4.5): when it asks `<zone> SOA`, what a check says, and the copy of
- * a client's question to a server that is down. What is known about a server is held by servers.mjs, which also answers the one
- * question "is it down": that follows from the silent checks in a row and from whether anything has been heard since. A walk apart
- * and an isolated call set off nothing and change nothing. A check holds nothing of a client's.
+ * @fileoverview Digby's own check of the servers that were set up (design 4.5): what it asks, when, what a check says, and the copy of
+ * a client's question to a server that is down. A server of a route is asked `<zone> SOA`. A forwarder that takes every name is
+ * asked a made-up name below `com.`, which it has to look up each time. What is known about a server is held by servers.mjs, which
+ * also answers "is it down" and "is it away": both follow from what the checks showed. A walk apart and an isolated call set off
+ * nothing and change nothing. A check holds nothing of a client's.
  */
 
+import { madeUp } from "./back.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
-import { onInternet, teaches } from "./servers.mjs";
+import { isGlobal, onInternet, teaches } from "./servers.mjs";
 
-const { probe } = limits;
+const { probe, health } = limits;
 
 /**
- * @param {object} options `ask` from ask.mjs, `clock` with `now` and `timers`, `servers` from servers.mjs, `own` from where.mjs
+ * @param {object} options `ask` from ask.mjs, `clock` with `now` and `timers`, `servers` from servers.mjs, `own` from where.mjs,
+ *   `random` whose `int` can't be guessed, for the checks of a global forwarder
  */
-export function createWatch({ ask, clock, servers, own }) {
+export function createWatch({ ask, clock, servers, own, random }) {
 	const { watched } = servers;
 	/** The checks that run, by their call. */
 	const running = new Map();
@@ -41,19 +44,36 @@ export function createWatch({ ask, clock, servers, own }) {
 	/** May a question of this call to this server teach or set off anything? */
 	const watches = (call, server) => !stopped && !onInternet(server) && teaches(call, server);
 
+	/** What a check of this server asks. The one place for it. */
+	function wanted({ server }) {
+		const types = wire().constants.type();
+		if (isGlobal(server)) return { name: `${madeUp(random)}.com.`, type: types.A, cut: "." };
+		return { name: server.from.zone, type: types.SOA, cut: server.from.zone };
+	}
+
+	/**
+	 * Is a question to it in doubt, so that a check has to say whether it is there? A server of a route: it stayed silent and nothing
+	 * has come since. A global forwarder may know the names at home and nothing else, so it stays in doubt whatever it answers, until
+	 * a check; and so it is when it refuses one name after the other.
+	 */
+	const doubted = (entry) =>
+		isGlobal(entry.server) ? entry.doubt !== null || entry.refused.length >= health.down : entry.doubt === entry.machine.heard;
+
 	/**
 	 * When is the next check of this server due? null: none is. The one place for it. The first goes with the first question, the second
-	 * right after a silent first. While the server is down, or a question to it is in doubt, there is one every `probe.every`, else
+	 * right after a silent first. While the server is down or away, or a question to it is in doubt, there is one every `probe.every`, else
 	 * one with the first question after `probe.idle`. As long as none has passed, a server that dies can't be told from one that answers
 	 * no check, so then it is one with the first question after `probe.again`.
 	 */
 	function due(entry) {
-		const { checked, doubt, machine, passed, used } = entry;
+		const { checked, passed, used } = entry;
 		if (entry.running) return null;
 		if (checked === null) return used;
 		const silent = watched.silences(entry);
 		if (silent > 0 && silent < probe.silent) return checked;
-		if (watched.down(entry) || doubt === machine.heard) return checked + probe.every;
+		// A global forwarder that has just failed a check: the second goes at once when the first was silent.
+		if (entry.failed > 0 && entry.failed < probe.silent) return entry.mute ? checked : checked + probe.every;
+		if (watched.down(entry) || watched.away(entry) || doubted(entry)) return checked + probe.every;
 		return used - checked >= (passed ? probe.idle : probe.again) ? used : null;
 	}
 
@@ -77,7 +97,7 @@ export function createWatch({ ask, clock, servers, own }) {
 		const ready = [];
 		for (const entry of watched.all()) {
 			// No client asked for it during `probe.idle`: the checks end, and what they showed is too old to pass the server over.
-			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null });
+			if (now - entry.used >= probe.idle) Object.assign(entry, { silent: 0, doubt: null, failed: 0, mute: false, refused: [] });
 			const at = due(entry);
 			if (at !== null && at <= now) ready.push({ entry, at });
 		}
@@ -94,10 +114,11 @@ export function createWatch({ ask, clock, servers, own }) {
 		running.set(call, check);
 		entry.running = true;
 		entry.checked = check.sent;
-		const zone = entry.server.from.zone;
+		// This check is about what put a global forwarder in doubt. What comes while it runs is for the next one.
+		if (isGlobal(entry.server)) Object.assign(entry, { doubt: null, refused: [] });
 		let out = null;
 		try {
-			out = await ask.one(call, { name: zone, type: wire().constants.type().SOA, server: entry.server, cut: zone });
+			out = await ask.one(call, { ...wanted(entry), server: entry.server });
 		} catch {
 			// Not sent, or cut off: no check.
 		} finally {
@@ -111,14 +132,44 @@ export function createWatch({ ask, clock, servers, own }) {
 	}
 
 	/**
-	 * Did a check pass, and what follows. It passed with any packet that counts. It was silent after its full wait, or when the server
-	 * can't be reached. Anything else wasn't a check and shows nothing.
+	 * Every check for `probe.forget` failed while the server answered: what it once showed is forgotten. A check of a server that is
+	 * down shows only that it is down. After `probe.forget` without any check they aren't one run any more.
 	 */
-	function judge({ entry, sent, heard, down, answered }, out) {
+	function lapse(entry, sent, heard) {
+		if (entry.failing === null || sent - entry.failing.last >= probe.forget * 1000) entry.failing = { at: sent, last: sent, heard };
+		entry.failing.last = sent;
+		if (sent - entry.failing.at >= probe.forget * 1000 && entry.machine.heard !== entry.failing.heard) {
+			Object.assign(entry, { passed: false, well: false, failed: 0 });
+		}
+	}
+
+	/**
+	 * A packet came back from a check of a global forwarder. It is good when it answers the name. Anything else is a failed check of a
+	 * server that has answered one well before, and says nothing of one that never has.
+	 */
+	function heardBack(entry, { sent, heard, down }, good) {
+		if (good) {
+			Object.assign(entry, { passed: true, well: true, failed: 0, mute: false, failing: null });
+			return;
+		}
+		if (!entry.well) entry.failing = null;
+		else if (!down) lapse(entry, sent, heard);
+		entry.passed = true;
+		Object.assign(entry, { failed: entry.well ? entry.failed + 1 : 0, mute: false });
+	}
+
+	/**
+	 * What a check showed, and what follows. The one place for it. A server of a route passes with any packet that counts, a global
+	 * forwarder as `heardBack` says. It was silent after its full wait, or when the server can't be reached. Anything else wasn't a
+	 * check and shows nothing.
+	 */
+	function judge(check, out) {
+		const { entry, sent, heard, down, answered } = check;
 		const { machine } = entry;
+		const global = isGlobal(entry.server);
 		if (answered) {
-			entry.passed = true;
-			entry.failing = null;
+			if (global) heardBack(entry, check, out?.reply !== undefined);
+			else Object.assign(entry, { passed: true, failing: null });
 			return;
 		}
 		const silent = out?.next === "unreachable" || (out?.next === "timeout" && out.clipped !== true);
@@ -126,19 +177,16 @@ export function createWatch({ ask, clock, servers, own }) {
 			// A second check that wasn't sent ends the run, and what the first one asked is still open: both go again after `probe.every`,
 			// unless something comes from the server until then.
 			if (!watched.down(entry)) entry.silent = 0;
+			if (entry.failed < probe.silent) entry.mute = false;
 			entry.doubt = machine.heard;
 			return;
 		}
-		// "Passed" is forgotten when every check for `probe.forget` stayed silent while the server answered other questions. A check of a
-		// server that is down shows only that it is down. After `probe.forget` without any check they aren't one run any more.
-		if (!down) {
-			if (entry.failing === null || sent - entry.failing.last >= probe.forget * 1000) entry.failing = { at: sent, last: sent, heard };
-			entry.failing.last = sent;
-			if (sent - entry.failing.at >= probe.forget * 1000 && machine.heard !== entry.failing.heard) entry.passed = false;
-		}
+		if (!down) lapse(entry, sent, heard);
+		// Also when something else came meanwhile: the names it knows itself say nothing about its internet.
+		if (global && entry.passed) Object.assign(entry, { failed: entry.failed + 1, mute: true });
 		// Something came from the server while this check ran: it shows nothing. A question that stayed silent after that is still in doubt.
 		if (machine.heard !== heard) return;
-		entry.doubt = null;
+		if (!global) entry.doubt = null;
 		// A server that has answered something and never passed a check is never down.
 		if (!entry.passed && heard > 0) return;
 		entry.silent = watched.silences(entry) + 1;
@@ -146,9 +194,18 @@ export function createWatch({ ask, clock, servers, own }) {
 		if (entry.silent === probe.silent) entry.since = clock.now();
 	}
 
+	/** A global forwarder's reply to a client's question: does it refuse one name after the other? */
+	function tally(entry, { name, rcode }) {
+		const rcodes = wire().constants.rcode();
+		if (rcode === rcodes.NOERROR || rcode === rcodes.NXDOMAIN) entry.refused = [];
+		if ((rcode !== rcodes.SERVFAIL && rcode !== rcodes.REFUSED) || entry.refused.length >= health.down) return;
+		const key = wire().domain.key(name);
+		if (!entry.refused.includes(key)) entry.refused.push(key);
+	}
+
 	return Object.freeze({
 		/**
-		 * A client's question to a server of a route leaves.
+		 * A client's question to a server that was set up leaves.
 		 * @returns {number | null} what `silent` needs to know whether anything came since
 		 */
 		asked(call, server) {
@@ -165,17 +222,27 @@ export function createWatch({ ask, clock, servers, own }) {
 			if (mark === null || !watches(call, server) || call.ours) return;
 			const entry = watched.find(server);
 			if (entry === undefined) return;
-			if (mark === entry.machine.heard) entry.doubt = mark;
+			if (isGlobal(server) || mark === entry.machine.heard) entry.doubt = mark;
 			run();
 		},
 
-		/** A packet that counts came from a server of a route, to whomever: its machine is there. */
-		spoke(call, server) {
+		/**
+		 * A packet that counts came from a server that was set up, to whomever: its machine is there. `reply` has the name and the
+		 * rcode of a reply that could be read.
+		 */
+		spoke(call, server, reply) {
 			if (!watches(call, server)) return;
-			const { machine } = watched.add(call, server);
+			const entry = watched.add(call, server);
 			const check = running.get(call);
-			machine.heard++;
+			// A global forwarder that was down and is heard is checked at once.
+			const returns = isGlobal(server) && check === undefined && !entry.running && watched.down(entry);
+			entry.machine.heard++;
 			if (check !== undefined) check.answered = true;
+			if (!isGlobal(server)) return;
+			if (!call.ours && reply !== undefined) tally(entry, reply);
+			if (returns) entry.checked = null;
+			// Not from here: the exchange that was heard is still being told.
+			if (returns || doubted(entry)) queueMicrotask(run);
 		},
 
 		/**

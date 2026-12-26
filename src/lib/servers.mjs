@@ -24,6 +24,9 @@
  * reads it and changes nothing. Only the numbers of running exchanges, the state of the two address families and the time of the last
  * good exchange are shared by all. Lame, down, failed and the families count only for servers of the internet (`route: null`).
  *
+ * A forwarder that takes every name can be away as well: it answers, or did, and its own checks fail. That too is worked out from
+ * what the checks showed. One that asks Digby back is down for everybody, since it knows nothing by itself.
+ *
  * Whether a configured server is down is said by Digby's own check alone (watch.mjs). What the checks showed is held here, in memory
  * and not in the store, whose notes end too soon for it, for each origin, address and port and for both sides together: it says
  * whether a machine is there, and what is asked is Digby's own. That it was heard counts for its address and port, whatever it
@@ -50,6 +53,9 @@ export const onInternet = (server) => server.route === null;
 /** A server of a forwarder route: it has no zone, its time depends on the name, and the administrator gave the order. */
 export const isForwarder = (server) => server.route === "forward";
 
+/** A forwarder that takes every name that has no route: it belongs to no zone. */
+export const isGlobal = (server) => isForwarder(server) && server.from === null;
+
 /**
  * May what becomes of this call's questions to this server be noted? Not for an isolated call and not for a walk apart. A test name of
  * ours goes in an isolated call, since what a made-up name does says nothing, but that a packet came does.
@@ -72,9 +78,10 @@ function shows(address) {
 }
 
 /**
- * @param {{ clock: { now: () => number }, random: { int: (max: number) => number }, store: object, probe?: (family: 4|6) => Promise<boolean> }} options
+ * @param {{ clock: { now: () => number }, random: { int: (max: number) => number }, store: object, probe?: (family: 4|6) => Promise<boolean>,
+ *   marked?: (server: object) => boolean }} options `marked`: is this server known to ask Digby back? `back.has`
  */
-export function createServers({ clock, random, store, probe }) {
+export function createServers({ clock, random, store, probe, marked }) {
 	let total = 0;
 	/** How many trials have been taken: each gets a number, so that a call gives back its own and no other. */
 	let trials = 0;
@@ -132,14 +139,27 @@ export function createServers({ clock, random, store, probe }) {
 	const silences = (entry) => (entry.mark === entry.machine.heard ? entry.silent : 0);
 	/** Is it down? This follows from what is held and is noted nowhere. */
 	const isGone = (entry) => silences(entry) >= check.silent;
+	/** What is held of a configured server, or undefined. */
+	const checked = (server) => (onInternet(server) ? undefined : checks.get(checkKey(server)));
 	/** Is a configured server down? A server of the internet never is, in this sense. */
 	function gone(server) {
-		const entry = onInternet(server) ? undefined : checks.get(checkKey(server));
+		if (isGlobal(server) && marked?.(server) === true) return true;
+		const entry = checked(server);
 		return entry !== undefined && isGone(entry);
 	}
+	/** Have so many checks in a row failed, and it isn't down? Only those of a global forwarder are counted. */
+	const isAway = (entry) => !isGone(entry) && entry.failed >= check.silent;
+	/** Is it alive and without its internet? */
+	function away(server) {
+		const entry = checked(server);
+		return entry !== undefined && !gone(server) && isAway(entry);
+	}
+	/** Is it asked with the shortest wait, and only once in a call: down, or away and silent about what it doesn't know? */
+	const brief = (server) => gone(server) || (away(server) && checked(server).mute);
 	const watched = Object.freeze({
 		silences,
 		down: isGone,
+		away: isAway,
 		find: (server) => checks.get(checkKey(server)),
 		/** The entry of a server, a new one when there is none. Entries that weren't used for `probe.forget` go then. */
 		add(call, server) {
@@ -168,6 +188,14 @@ export function createServers({ clock, random, store, probe }) {
 				/** Has a check been answered, and since then: when the first and the last silent one went, and what was heard then. */
 				passed: false,
 				failing: null,
+				/**
+				 * Of a global forwarder: has a check been answered with NOERROR or NXDOMAIN, how many have failed in a row, was the last
+				 * of those silent, and the names in a row that it refused.
+				 */
+				well: false,
+				failed: 0,
+				mute: false,
+				refused: [],
 				/** The silent checks in a row, what was heard when the last of them went, and when they were enough. */
 				silent: 0,
 				mark: 0,
@@ -225,6 +253,8 @@ export function createServers({ clock, random, store, probe }) {
 
 	return Object.freeze({
 		down: gone,
+		away,
+		brief,
 		watched,
 
 		families: Object.freeze({
@@ -303,10 +333,10 @@ export function createServers({ clock, random, store, probe }) {
 		/**
 		 * How long the next exchange with a server is waited for, in milliseconds. A forwarder gets the setting: its time depends on
 		 * the name. For any other, each silence of the server in this call, but one to a shortened name, doubles the wait, and over TCP it
-		 * is `wait.tcp` times as long. A configured server that is down is waited for `wait.least`.
+		 * is `wait.tcp` times as long. A configured server that is asked briefly is waited for `wait.least`.
 		 */
 		wait(call, server, transport = "udp") {
-			if (gone(server)) return Math.min(wait.least, call.timeout);
+			if (brief(server)) return Math.min(wait.least, call.timeout);
 			if (isForwarder(server)) return call.timeout;
 			const held = read(call, server);
 			const time = held.srtt === undefined ? wait.first : Math.max(wait.least, held.srtt + 4 * held.spread);

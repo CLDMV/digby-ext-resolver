@@ -318,12 +318,14 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 	 */
 	function learn(call, server, value, asked) {
 		const { looped, fault, is, message, elapsed } = value;
+		// What a configured server said of which name, for its checks. Nothing of a copy's.
+		const said = () => (is === "read" && asked !== null ? { name: asked.name, rcode: message.rcode } : undefined);
 		if (looped) return;
 		if (fault) servers.fault(call);
 		if (is === undefined || is === "other") return;
 		// It has been heard, whether or not the packet can be read: its silences are over.
 		if (onInternet(server)) servers.replied(call, server);
-		else watch?.spoke(call, server);
+		else watch?.spoke(call, server, said());
 		// Nothing is judged of a copy's reply.
 		if (is !== "read" || asked === null) return;
 		// A reply that somebody else may have made: `foreign` is written for all who wait, and nothing more is noted from what it says.
@@ -364,8 +366,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		const mix = how.mix && transport === "udp";
 		const bare = how.bare && transport === "udp";
 		const letters = how.lower ? "lower" : mix ? "mixed" : "given";
-		/** A configured server that is down: asked once, and its silence sets off nothing. */
-		const down = servers.down(server);
+		/** A configured server that is asked briefly and once: its silence sets off nothing. */
+		const brief = servers.brief(server);
 		const full = own !== null ? limits.probe.wait : (call.wait ?? servers.wait(call, server, transport));
 		const time = own !== null ? full : Math.min(full, left);
 
@@ -439,7 +441,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 					if (!out.whole) call.repeats.set(repeat, call.repeats.get(repeat) - 1);
 					// Its full wait has passed over UDP and no packet came.
 					const others = error.mismatched ?? turnedAway;
-					if (seen !== null && !down && patient && transport === "udp" && others === 0) watch.silent(call, server, seen);
+					if (seen !== null && !brief && patient && transport === "udp" && others === 0) watch.silent(call, server, seen);
 					return { why: "timeout", clipped: !patient, mismatched: others, caseSeen, mixed };
 				}
 				case "unreachable":
@@ -712,7 +714,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		async function put(server, lower) {
 			if (mixes(server, lower, servers.notes(call, server))) asked.add(server);
 			const facts = seen.get(server);
-			const down = servers.down(server);
+			const brief = servers.brief(server);
 			const out = await one(call, { name, type, server, cut: zone, short, lower, transport: server === retried ? "tcp" : "udp" }, facts);
 			if (out.reply !== undefined) {
 				if (accept === undefined || accept(out.reply, server, zone) !== false) return out.reply;
@@ -729,8 +731,8 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 			// A repeat that was not allowed says nothing new, but for a server that stayed silent the call ends as timed out.
 			if (out.next !== "repeats") facts.reasons.add(out.clipped ? "clipped" : out.tcp ? "tcp" : out.next);
 			else if (!facts.spoke && call.silent.has(idOf(server))) facts.reasons.add("clipped");
-			// A server that is down, before or after this, is asked once.
-			const single = short || out.next !== "timeout" || down || servers.down(server);
+			// A server that is asked briefly, before or after this, is asked once.
+			const single = short || out.next !== "timeout" || brief || servers.brief(server);
 			if (single && pool.includes(server)) pool.splice(pool.indexOf(server), 1);
 			return null;
 		}
