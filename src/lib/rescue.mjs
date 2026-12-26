@@ -30,38 +30,26 @@ const short = (records) => Object.freeze(records.map((record) => Object.freeze({
 const unsure = (result) => Object.freeze({ ...result, authenticated: false, answers: short(result.answers), authorities: short(result.authorities) });
 
 /**
- * @param {object} options `strict`, `now` and `late` are `resolve` functions (answer.mjs): `now` is the strict one, but refuses at once
- *   where `strict` would wait for the root's keys, and `late` is made to check dates against the span. So whether a question needs
- *   those keys shows by asking it, and nothing here guesses it. `listed(name)`: is this a time server's name? `known()`: are the
- *   root's keys in date? `span()` as time.mjs gives it. `wait(options)` waits until the root's keys can serve the late way.
- *   `note(name)` is told of each name the late way answered. `clock.now` is what deadlines are on
- * @returns {(question: object, options: object) => Promise<object>} with the shape of `strict`
+ * @param {object} options `resolve`, `strict` and `late` are `resolve` functions (answer.mjs). `resolve` is for every other name.
+ *   `strict` checks as it does, but where it needs the root's keys and only a set is there that has ended, it is refused with
+ *   "unready" instead of waiting on. So whether a question needs those keys shows by asking it, and nothing here guesses it. `late`
+ *   checks dates against the span. `listed(name)`: is this a time server's name? `span()` as time.mjs gives it. `note(name)` is told
+ *   of each name the late way answered. `clock.now` is what deadlines are on
+ * @returns {(question: object, options: object) => Promise<object>} with the shape of `resolve`
  */
-export function createRescue({ strict, now, late, listed, known, span, wait, note, clock }) {
+export function createRescue({ resolve, strict, late, listed, span, note, clock }) {
 	return async function rescue(question, options) {
-		if (options.dnssec?.unchecked === true || !listed(question.name)) return strict(question, options);
-		// One end for everything this question waits for.
+		if (options.dnssec?.unchecked === true || !listed(question.name)) return resolve(question, options);
+		// One end for both ways.
 		const given = { ...options, deadline: options.deadline ?? lastsUntil(clock) };
 		let first;
 		try {
-			// With the keys in date the two are the same, and `strict` is the one whose failed checks are listed.
-			return await (known() ? strict : now)(question, given);
+			return await strict(question, given);
 		} catch (error) {
 			first = error;
 		}
-		// Perhaps only the keys are missing, after the start or in a new set: the round that brings them is waited for.
-		if (first.code === "unready" && !known()) {
-			await wait(given).catch(() => {});
-			if (known()) {
-				try {
-					return await strict(question, given);
-				} catch (error) {
-					first = error;
-				}
-			}
-		}
 		// The late way is for what the dates can have spoiled: a check that failed, or no key set in date.
-		const dates = first.code === "bogus" || (first.code === "unready" && !known());
+		const dates = first.code === "bogus" || first.code === "unready";
 		if (!dates || span() === null) throw first;
 		let result;
 		try {

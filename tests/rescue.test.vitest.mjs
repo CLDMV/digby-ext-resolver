@@ -27,6 +27,7 @@ import { view } from "../src/lib/view.mjs";
 import { createClock } from "./helpers/clock.mjs";
 import { createMemory, DAY } from "./helpers/anchors.mjs";
 import { wire } from "./helpers/codec.mjs";
+import { STUB } from "./helpers/owned.mjs";
 import { createRandom } from "./helpers/random.mjs";
 import { came, createWorld, INTERFACES, policy, REAL, ROOT, tree, watched } from "./helpers/resolving.mjs";
 import { type } from "./helpers/sign.mjs";
@@ -186,16 +187,17 @@ describe("the names of the time servers while the clock is wrong", () => {
 
 	it("K10g: nothing of the late way is kept", async () => {
 		const world = await wrongBy(20 * DAY);
+		// Only the late way asks for the keys of zones here: the strict one ends before that, for want of the root's.
 		const asked = async (name) => {
 			const since = world.mark();
 			const result = await world.got(name);
-			return { result, sent: world.sent(since).filter((line) => !line.includes(" . ")) };
+			return { result, keys: world.sent(since).filter((line) => line.endsWith(" DNSKEY") && !line.includes(" . ")).sort() };
 		};
 		const first = await asked("time.example.com.");
-		expect(first.sent.length).toBeGreaterThan(0);
+		expect(first.keys.length).toBeGreaterThan(0);
 		const second = await asked("time.example.com.");
 		expect(second.result).toEqual([["203.0.113.84"], false]);
-		expect(second.sent).toEqual(first.sent);
+		expect(second.keys).toEqual(first.keys);
 		failed((await asked("www.example.com.")).result);
 	});
 
@@ -236,6 +238,34 @@ describe("the names of the time servers while the clock is wrong", () => {
 		expect(out.done).toBe(null);
 		await world.release();
 		expect(came(out.done)).toEqual([["203.0.113.84"], false]);
+	});
+
+	it("answers in one go when the root's keys come late, and asks nothing twice", async () => {
+		const world = await wrongBy(0, { start: false });
+		world.hold = true;
+		await world.start();
+		const out = watched(world.resolve("time.example.com."));
+		await world.clock.run(3_500);
+		expect(out.done).toBe(null);
+		await world.release();
+		expect(came(out.done)).toEqual([["203.0.113.84"], true]);
+		expect(world.sent().filter((line) => line.endsWith(" time.example.com. A"))).toEqual([`${EXAMPLE} time.example.com. A`]);
+	});
+
+	it("answers a time server at home at once, without the internet", async () => {
+		const zones = [{ name: "lan.example.com.", kind: "stub", to: [STUB] }];
+		const world = await wrongBy(0, { zones, tree: { drop: [ROOT] }, listed: ["www.lan.example.com"] });
+		const from = world.clock.now();
+		expect(await world.got("www.lan.example.com.")).toEqual([["10.0.30.7"], false]);
+		// Without the root's keys a question that needs them takes its whole time, 4 s.
+		expect(world.clock.now() - from).toBeLessThan(1_000);
+	});
+
+	it("has a listed name whose check failed in the one list of names that failed", async () => {
+		const world = await wrongBy(0, { texts: texts({ "example.com.": ENDED }), listed: ["late.example.com"] });
+		expect(await world.got("late.example.com.")).toEqual([["203.0.113.89"], false]);
+		failed(await world.got("old.example.com."));
+		expect(world.resolver.status().bogus.inside.map((each) => each.name)).toEqual(["old.example.com.", "late.example.com."]);
 	});
 
 	it("refuses what waits for a key set when it is stopped", async () => {
@@ -309,39 +339,32 @@ describe("the names of the time servers while the clock is wrong", () => {
 	});
 });
 
-/**
- * `createRescue` on its own: what it asks, in which order, and what it gives back. `arrives`: the round that is waited for brings the
- * keys. `offline`: no wait ever ends.
- */
-function stood({ known = true, arrives = false, offline = false, span = { from: 1, to: 2 }, strict, now, late } = {}) {
+/** `createRescue` on its own: what it asks, in which order and with which options, and what it gives back. */
+function stood({ span = { from: 1, to: 2 }, strict, late } = {}) {
 	const asked = [];
-	const way = (name, answer) => async () => {
+	const given = [];
+	const way = (name, answer) => async (question, options) => {
 		asked.push(name);
+		given.push(options);
 		return answer();
 	};
-	let inDate = known;
+	let now = 0;
 	const parts = {
+		resolve: way("resolve", () => "as ever"),
 		strict: way("strict", strict),
-		now: way("now", now),
 		late: way("late", late),
 		listed: () => true,
-		known: () => inDate,
 		span: () => span,
-		wait: () => {
-			asked.push("wait");
-			if (offline) return new Promise(() => {});
-			inDate = arrives;
-			return Promise.resolve();
-		},
 		note: () => asked.push("note"),
-		clock: { now: () => 0 }
+		// Each look at it is a second later.
+		clock: { now: () => (now += 1_000) }
 	};
 	// Imported where it is used, so that the rows about the resolver still load without this file of its own.
 	const run = async (options = {}) => {
 		const { createRescue } = await import("../src/lib/rescue.mjs");
 		return createRescue(parts)({ name: "time.example.com." }, options);
 	};
-	return { asked, run };
+	return { asked, given, run };
 }
 const refusal = (code, which) => () => {
 	throw Object.assign(new Error(which), { code });
@@ -349,40 +372,51 @@ const refusal = (code, which) => () => {
 const LATE = () => ({ authenticated: true, answers: [], authorities: [] });
 
 describe("which way a listed name is asked", () => {
-	it.each([
-		["online", false],
-		["offline", true]
-	])("answers a routed name that needs no root keys at once, with a span and no keys, %s", async (label, offline) => {
-		const { asked, run } = stood({ known: false, offline, now: () => "as ever" });
-		expect(await run({ route: { servers: [] } })).toBe("as ever");
-		expect(asked).toEqual(["now"]);
+	it("asks once where the strict way answers", async () => {
+		const { asked, run } = stood({ strict: () => "strictly" });
+		expect(await run()).toBe("strictly");
+		expect(asked).toEqual(["strict"]);
 	});
 
-	it("waits for the round after a refusal for want of keys, then goes the ordinary way", async () => {
-		const { asked, run } = stood({ known: false, arrives: true, now: refusal("unready", "now"), strict: () => "as ever" });
-		expect(await run()).toBe("as ever");
-		expect(asked).toEqual(["now", "wait", "strict"]);
+	it("goes the late way after a failed check and for want of keys in date, when there is a span", async () => {
+		for (const code of ["bogus", "unready"]) {
+			const { asked, run } = stood({ strict: refusal(code, "strict"), late: LATE });
+			expect((await run()).authenticated, code).toBe(false);
+			expect(asked, code).toEqual(["strict", "late", "note"]);
+		}
 	});
 
-	it("goes the late way where no round brings keys in date and there is a span", async () => {
-		const { asked, run } = stood({ known: false, now: refusal("unready", "now"), late: LATE });
-		expect((await run()).authenticated).toBe(false);
-		expect(asked).toEqual(["now", "wait", "late", "note"]);
+	it("gives the strict way's error with no span", async () => {
+		for (const code of ["bogus", "unready"]) {
+			const { asked, run } = stood({ span: null, strict: refusal(code, "strict"), late: LATE });
+			await expect(run(), code).rejects.toThrow("strict");
+			expect(asked, code).toEqual(["strict"]);
+		}
 	});
 
-	it("gives the first error back with no span", async () => {
-		const { asked, run } = stood({ known: false, span: null, now: refusal("unready", "now") });
-		await expect(run()).rejects.toThrow("now");
-		expect(asked).toEqual(["now", "wait"]);
-	});
-
-	it("gives the strict way's error where the late way fails too", async () => {
-		const late = refusal("unready", "late");
-		await expect(stood({ strict: refusal("bogus", "strict"), late }).run()).rejects.toThrow("strict");
-		await expect(stood({ known: false, now: refusal("unready", "now"), late }).run()).rejects.toThrow("now");
-		const other = stood({ strict: refusal("timeout", "strict"), late });
+	it("gives the strict way's error where the late way fails too, or can't help", async () => {
+		for (const code of ["bogus", "unready"]) {
+			const { asked, run } = stood({ strict: refusal(code, "strict"), late: refusal("timeout", "late") });
+			await expect(run(), code).rejects.toThrow("strict");
+			expect(asked, code).toEqual(["strict", "late"]);
+		}
+		const other = stood({ strict: refusal("timeout", "strict"), late: LATE });
 		await expect(other.run()).rejects.toThrow("strict");
 		expect(other.asked).toEqual(["strict"]);
+	});
+
+	it("gives both ways one end, the caller's or that of a call", async () => {
+		for (const [options, end] of [
+			[{ deadline: 700 }, 700],
+			[{}, 5_000]
+		]) {
+			const { given, run } = stood({ strict: refusal("unready", "strict"), late: LATE });
+			await run(options);
+			expect(given.map(({ deadline, isolated }) => [deadline, isolated])).toEqual([
+				[end, undefined],
+				[end, true]
+			]);
+		}
 	});
 });
 

@@ -21,7 +21,7 @@
  */
 
 import { createAnchors } from "./anchors.mjs";
-import { createResolve } from "./answer.mjs";
+import { createFailures, createResolve } from "./answer.mjs";
 import { createAsk } from "./ask.mjs";
 import { createBack } from "./back.mjs";
 import { createCuts } from "./cut.mjs";
@@ -161,32 +161,28 @@ export function createGraph({
 		ipv6: policy.ipv6,
 		exceptions: trust === undefined ? undefined : exceptions
 	};
-	const resolve = createResolve({ ...answering, trust, proofs });
+	const failures = createFailures({ clock });
+	const resolve = createResolve({ ...answering, trust, proofs, failures });
 
 	/** The same resolve, with the time servers' names answered the late way where the strict one can't (rescue.mjs). */
 	function rescuing() {
 		/** A chain of checks like `trust`'s, with what differs. */
 		const trusting = (more) => createTrust({ walk, keys, denial, store, hidden: where.hidden, exceptions, ...more });
 		const from = (ready) => ({ ready, based: anchors.based });
-		// The strict way once more, for which the root's keys are there at once or not at all.
-		const now = createResolve({ ...answering, trust: trusting({ verify, clock: time, anchors: from(anchors.now), proofs }), proofs });
+		// The same once more, but for the root's keys: it doesn't wait on where only a set is there that has ended.
+		const strict = createResolve({
+			...answering,
+			trust: trusting({ verify, clock: time, anchors: from(anchors.strict), proofs }),
+			proofs,
+			failures
+		});
 		// A clock of its own for the dates: what is in date at some moment of the span. Nothing else has it.
 		const between = { now: time.now, wall: () => time.span()?.from ?? time.wall(), between: time.span };
 		const late = createResolve({
 			...answering,
 			trust: trusting({ verify: createVerify({ clock: between, keys, run }), clock: between, anchors: from(anchors.late) })
 		});
-		return createRescue({
-			strict: resolve,
-			now,
-			late,
-			listed,
-			known: anchors.known,
-			span: time.span,
-			wait: anchors.late,
-			note,
-			clock: time
-		});
+		return createRescue({ resolve, strict, late, listed, span: time.span, note, clock: time });
 	}
 	const answer = policy.validation === "on" && listed !== undefined ? rescuing() : resolve;
 	const trial = createTrial({ clock, back, own: where.own, anchors, tested });

@@ -42,7 +42,7 @@ const ROUND = (2 * rules.tries + 2) * wait.most;
 /* Why nothing is handed out. */
 const STOPPED = "the resolver is stopped";
 const LOST = "no trusted key of the root fits the keys the root has";
-const NONE = "there is no key set in date";
+const ENDED = "the key set of the root isn't in date";
 
 /*
  * The root's keys as DS records, from https://data.iana.org/root-anchors/root-anchors.xml: read on 2026-12-23 for the design and on
@@ -104,7 +104,7 @@ export function createAnchors({
 	world
 }) {
 	const waiting = createWaiting({ clock: time });
-	/** Those who wait in `late`. */
+	/** Those who wait in `strict` and `late`. */
 	const lateWaiting = createWaiting({ clock: time });
 	/** A key set that is right but has ended: for `late` alone. It never goes into the store. */
 	let aside = null;
@@ -173,7 +173,7 @@ export function createAnchors({
 	/** What `late` may have: the set in date, or else one that was in date at some moment of the time's span. */
 	function spare() {
 		const set = inDate();
-		// What two addresses have shown to be lost serves nobody.
+		// What two addresses have shown to be lost serves nobody. This is the one place that says so for a set that has ended.
 		if (set !== null || last.state === "lost") return set;
 		const span = time.span();
 		return span === null ? null : (usable(aside, span) ?? usable(kept(), span));
@@ -435,7 +435,6 @@ export function createAnchors({
 		const revoked = follow.trusted().length === 0;
 		if (revoked || out.lost) {
 			become("lost", revoked ? "revoked" : "unmatched");
-			aside = null;
 			waiting.refuse(LOST);
 			lateWaiting.refuse(LOST);
 		} else if (last.state !== "lost") {
@@ -477,16 +476,19 @@ export function createAnchors({
 		schedule(set === null ? keysAt : Math.min(keysAt, soaAt));
 	}
 
-	/** What `find` gives, at once or when a round brings it to `list`. Without a list it is refused at once. */
+	/** With the next round far off it runs now, once for everybody who asks. From there the pauses for "without a set" apply. */
+	function hurry() {
+		if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
+	}
+
+	/** What `find` gives, at once or when a round brings it to `list`. */
 	function handOut(find, list, options) {
 		if (stopped) return Promise.reject(rejection("unready", STOPPED));
 		const set = find();
 		if (set !== null) return Promise.resolve(handed(set));
 		if (last.state === "lost") return Promise.reject(rejection("unready", LOST));
-		// No set in date and the next round far off: it runs now, once for everybody who asks. From there the pauses for "without a
-		// set" apply.
-		if (cancel !== null && dueAt - time.now() > rules.empty.most) schedule(time.now());
-		return list === null ? Promise.reject(rejection("unready", NONE)) : list.wait(options);
+		hurry();
+		return list.wait(options);
 	}
 
 	return Object.freeze({
@@ -556,17 +558,24 @@ export function createAnchors({
 		 */
 		ready: (options) => handOut(inDate, waiting, options),
 
-		/** As `ready`, but nothing is waited for: with no set in date it rejects with code "unready" at once. */
-		now: () => handOut(inDate, null),
+		/**
+		 * As `ready`, for the strict try of a time server's name: it waits as long as `late` has nothing either, and no longer. Once
+		 * there is a set that has ended, it rejects with code "unready", and the time that is left is the late way's.
+		 * @param {{ deadline?: number, signal?: AbortSignal }} [options]
+		 */
+		async strict(options) {
+			await handOut(spare, lateWaiting, options);
+			const set = inDate();
+			if (set !== null) return handed(set);
+			hurry();
+			throw rejection("unready", ENDED);
+		},
 
 		/**
 		 * As `ready`, for the names of the time servers: a set that was in date at some moment of `time.span()` is enough.
 		 * @param {{ deadline?: number, signal?: AbortSignal }} [options]
 		 */
 		late: (options) => handOut(spare, lateWaiting, options),
-
-		/** Are the root's keys in date now? */
-		known: () => inDate() !== null,
 
 		/**
 		 * @returns {{ state: "none"|"known"|"lost", reason: string|null, since: number|null, stored: null|"none"|"unreadable"|"failed", full: boolean,
