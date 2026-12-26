@@ -1,0 +1,112 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/forward-random.test.vitest.mjs
+ *	@Date: 2026-12-25T16:00:00-08:00 (1798243200)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T16:00:00-08:00 (1798243200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview Forwarders at random: one to three of them, public and private, living, dead, away or refusing everything, asked by
+ * clients inside and outside. What has to hold always is looked at, and a list that is not the administrator's has to be found.
+ */
+
+import { describe, expect, it } from "vitest";
+import { clientsOf, forwarder } from "./helpers/forwarding.mjs";
+import { createRandom } from "./helpers/random.mjs";
+import { qname } from "./helpers/walking.mjs";
+import { createSite } from "./helpers/zones.mjs";
+
+const SEEDS = 300;
+const QUESTIONS = 6;
+const KINDS = ["living", "dead", "away", "servfail"];
+const NAS = "nas.lan.example.com.";
+const zones = [{ name: "lan.example.com.", kind: "hosted", hidden: true, records: [`${NAS} A 10.0.10.20`] }];
+
+/**
+ * One run. `fault` changes what the resolver is given and not what is expected: "reversed" the order, "open" every private one marked
+ * for outside.
+ */
+async function run(seed, seen, fault) {
+	const random = createRandom({ seed });
+	const list = Array.from({ length: 1 + random.int(3) }, (_, i) => {
+		const open = random.int(2) === 1;
+		return {
+			address: open ? `203.0.113.${50 + i}` : `10.0.10.${31 + i}`,
+			public: open,
+			outside: random.int(3) === 0,
+			kind: KINDS[random.int(KINDS.length)]
+		};
+	});
+	let to = list.map(({ address, outside }) => ({ address, outside }));
+	if (fault === "reversed") to = [...to].reverse();
+	if (fault === "open") to = to.map((each) => ({ ...each, outside: true }));
+	const records = Object.fromEntries(Array.from({ length: QUESTIONS }, (_, q) => [`a${q}.example.org.`, [["CNAME", NAS]]]));
+	const site = createSite({ zones, forwarders: { mode: "forward", to }, watching: true, seed });
+	for (const each of list) {
+		const state = forwarder(site, each.address, { records });
+		state.up = each.kind !== "dead";
+		if (each.kind === "away") {
+			state.home.add("nas.example.net.");
+			state.internet = "silent";
+		}
+		if (each.kind === "servfail") state.internet = "servfail";
+		seen[each.kind]++;
+	}
+
+	const wrong = [];
+	for (let q = 0; q < QUESTIONS; q++) {
+		const client = random.int(2) === 0 ? "inside" : "outside";
+		const what = random.int(4);
+		let name = `q${q}.example.net.`;
+		if (what === 1) name = `a${q}.example.org.`;
+		if (what === 2 && client === "outside") name = `h${q}.lan.example.com.`;
+		const allowed = list.filter((each) => client === "inside" || each.public || each.outside);
+		const from = site.exchange.calls.length;
+		const at = site.clock.now();
+		const out = await site.question(name, { client });
+		if (out.value === undefined && out.error === undefined) wrong.push(`${q}: no end`);
+		if (site.clock.now() - at > 4_000) wrong.push(`${q}: took too long`);
+		const asked = clientsOf(site, from).filter((call) => qname(call.data) === name);
+		const places = asked.map((call) => allowed.findIndex((each) => each.address === call.to.address));
+		if (places.includes(-1)) wrong.push(`${q}: ${client} asked one that is not for it`);
+		if (name.startsWith("h") && asked.length > 0) wrong.push(`${q}: a hidden name went out`);
+		// One that answers its checks in some way is never down: nobody after it is asked while it isn't.
+		const steady = allowed.findIndex((each) => each.kind === "living" || each.kind === "servfail");
+		if (name.startsWith("q") && steady >= 0 && !(Math.min(...places) <= steady)) wrong.push(`${q}: the order`);
+		seen[out.error?.code ?? "answered"] = (seen[out.error?.code ?? "answered"] ?? 0) + 1;
+		if (random.int(3) === 0) await site.clock.run(random.int(20_000));
+	}
+	if (site.exchange.calls.some((call) => call.entry === "recursion")) wrong.push("the internet was asked");
+	if (clientsOf(site).some((call) => qname(call.data) === NAS)) wrong.push("the hidden target went out");
+	return wrong.map((each) => `seed ${seed}, question ${each}`);
+}
+
+const fresh = () => Object.fromEntries(KINDS.map((kind) => [kind, 0]));
+
+describe("forwarders at random", () => {
+	it(`holds over ${SEEDS} seeds`, async () => {
+		const seen = fresh();
+		const wrong = [];
+		for (let seed = 1; seed <= SEEDS; seed++) wrong.push(...(await run(seed, seen)));
+		console.log("forward random", JSON.stringify(seen));
+		expect(wrong.slice(0, 10)).toEqual([]);
+		expect(Object.values(seen).every((count) => count > 0)).toBe(true);
+	}, 600_000);
+
+	it("finds a list in another order, and private ones opened to outside", async () => {
+		const found = { reversed: 0, open: 0 };
+		for (const fault of Object.keys(found)) {
+			for (let seed = 1; seed <= 60; seed++) found[fault] += (await run(seed, fresh(), fault)).length;
+		}
+		console.log("forward faults", JSON.stringify(found));
+		expect([found.reversed > 0, found.open > 0]).toEqual([true, true]);
+	}, 120_000);
+});

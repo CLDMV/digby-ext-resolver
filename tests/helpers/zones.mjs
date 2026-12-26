@@ -35,6 +35,7 @@ import { createResolve } from "../../src/lib/answer.mjs";
 import { createAsk } from "../../src/lib/ask.mjs";
 import { createBack } from "../../src/lib/back.mjs";
 import { createCuts } from "../../src/lib/cut.mjs";
+import { createForward } from "../../src/lib/forward.mjs";
 import { createWalk } from "../../src/lib/iterate.mjs";
 import { createWatch } from "../../src/lib/watch.mjs";
 import { createRanges } from "../../src/lib/ranges.mjs";
@@ -169,30 +170,37 @@ export function publicDns({ root = "", net = "", org = "", com = "", more = {} }
 /**
  * The whole resolver in front of the stand-in engine.
  * @param {object} options `zones` of the engine, `tree` the servers (walking.mjs), `list` and `networks` for ranges, `own` for
- *   `where.own.set` (null: it is never called), `seed`, `servers` options of createTree, `watching` for watch.mjs and back.mjs
+ *   `where.own.set` (null: it is never called), `seed`, `servers` options of createTree, `watching` for watch.mjs and back.mjs,
+ *   `forwarders` what `forward.set` gets ("unset": it is never called), `intercepted` what the root says of itself
  */
-export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8"], networks = [], own, seed = 1, servers: treeOptions = {}, watching = false } = {}) {
+export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8"], networks = [], own, seed = 1, servers: treeOptions = {}, watching = false, forwarders, intercepted = false } = {}) {
 	const clock = createClock();
 	const { exchange } = createTree(tree, { clock, ...treeOptions });
 	const random = createRandom({ seed });
 	const real = createStore({ clock, size: 8_000_000 });
 	// One side instead of two, when a row takes that wall down.
 	const store = { ...real, for: (lan, options) => real.for(walls.sides ? true : lan, options) };
-	const servers = createServers({ clock, random, store });
+	const servers = createServers({ clock, random, store, marked: (server) => back?.has(server.address, server.port) === true });
 	const ranges = createRanges({ list, own: networks });
 	let walk;
 	let watch;
 	let back;
-	const where = createWhere({ ranges, question: (call) => walk.question(call), asks: (server, address) => back?.asks(server, address) === true });
+	const forward = forwarders === undefined ? undefined : createForward({ ranges, own: { has: (server) => where.own.has(server) } });
+	const where = createWhere({
+		ranges,
+		forward,
+		question: (call) => walk.question(call),
+		asks: (server, address) => back?.asks(server, address) === true
+	});
 	if (own !== null) where.own.set(own ?? { listeners: [{ address: OURS, port: 53 }], outside: [], interfaces: [OURS] });
-	const forward = (target, names) => Object.fromEntries(names.map((name) => [name, (...args) => target()[name](...args)]));
+	const later = (target, names) => Object.fromEntries(names.map((name) => [name, (...args) => target()[name](...args)]));
 	const hooks = watching && {
-		watch: forward(() => watch, ["asked", "silent", "spoke", "passed"]),
-		back: forward(() => back, ["sent"])
+		watch: later(() => watch, ["asked", "silent", "spoke", "passed"]),
+		back: later(() => back, ["sent"])
 	};
 	const ask = createAsk({ exchange, clock, random, servers, may: where.may, ...hooks });
 	if (watching) {
-		watch = createWatch({ ask, clock, servers, own: where.own });
+		watch = createWatch({ ask, clock, servers, own: where.own, random });
 		back = createBack({ clock, random, ask, own: where.own });
 	}
 	const cuts = createCuts({ ranges, clock, random });
@@ -205,7 +213,16 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 		ds: null,
 		whole: false
 	};
-	const root = { ready: async () => rootCut, status: () => ({ intercepted: false }) };
+	if (forwarders !== undefined && forwarders !== "unset") forward.set(forwarders);
+	/** How often a walk asked for the root. */
+	const readies = [];
+	const root = {
+		ready: async () => {
+			readies.push(clock.now());
+			return rootCut;
+		},
+		status: () => ({ intercepted })
+	};
 	walk = createWalk({ ask, cuts, ranges, root, clock, random, store, where });
 	const engine = createEngine(zones);
 	const resolve = createResolve({ walk, start: where.start, hidden: where.hidden, clock });
@@ -242,7 +259,7 @@ export function createSite({ zones = [], tree = publicDns(), list = ["10.0.0.0/8
 		return out;
 	}
 
-	const site = { clock, exchange, store: real, servers, ranges, where, ask, watch, back, cuts, walk, engine, resolve, optionsFor, question, questions };
+	const site = { clock, exchange, store: real, servers, ranges, where, forward, readies, ask, watch, back, cuts, walk, engine, resolve, optionsFor, question, questions };
 	return site;
 }
 

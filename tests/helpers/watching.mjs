@@ -26,6 +26,7 @@ import { createRandom } from "./random.mjs";
 import { qname, respond } from "./walking.mjs";
 import { createAsk } from "../../src/lib/ask.mjs";
 import { createBack } from "../../src/lib/back.mjs";
+import { createForward } from "../../src/lib/forward.mjs";
 import { createRanges } from "../../src/lib/ranges.mjs";
 import { createServers } from "../../src/lib/servers.mjs";
 import { createStore } from "../../src/lib/store.mjs";
@@ -51,20 +52,23 @@ export const internet = (address) => ({ address, port: 53, origin: "public", rou
 
 /**
  * @param {object} [options] `may(question, server, call, real)` in place of where's, `clockOfWatch` another clock for the checks
- *   alone (its timers), `listen` for `own.set`
+ *   alone (its timers), `listen` for `own.set`, `forwarders` the list of the global ones
  */
-export function createRig({ seed = 1, may, clockOfWatch, listen } = {}) {
+export function createRig({ seed = 1, may, clockOfWatch, listen, forwarders } = {}) {
 	const clock = createClock();
 	const random = createRandom({ seed });
 	const exchange = createExchange({ clock });
 	const store = createStore({ clock, size: 4_000_000 });
-	const servers = createServers({ clock, random, store });
+	const servers = createServers({ clock, random, store, marked: (server) => back.has(server.address, server.port) });
 	let watch;
 	let back;
 	/** The `address` of a call, for `may`: what walk.question is in use. */
 	const asking = new WeakMap();
+	const ranges = createRanges({ list: ["10.0.0.0/8"] });
+	const forward = forwarders === undefined ? undefined : createForward({ ranges, own: { has: (server) => where.own.has(server) } });
 	const where = createWhere({
-		ranges: createRanges({ list: ["10.0.0.0/8"] }),
+		ranges,
+		forward,
 		question: (call) => asking.get(call),
 		asks: (server, address) => back.asks(server, address)
 	});
@@ -83,9 +87,10 @@ export function createRig({ seed = 1, may, clockOfWatch, listen } = {}) {
 		},
 		back: { sent: (...args) => back.sent(...args) }
 	});
-	watch = createWatch({ ask, clock: clockOfWatch?.(clock) ?? clock, servers, own: where.own });
+	forward?.set({ mode: "forward", to: forwarders });
+	watch = createWatch({ ask, clock: clockOfWatch?.(clock) ?? clock, servers, own: where.own, random });
 	back = createBack({ clock, random, ask, own: where.own });
-	return { clock, random, exchange, store, servers, where, ask, watch, back, asking };
+	return { clock, random, exchange, store, servers, where, forward, ask, watch, back, asking };
 }
 
 /**
