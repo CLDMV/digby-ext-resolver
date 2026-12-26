@@ -89,6 +89,13 @@ const entry = (signer, state) => ({
 	first: null
 });
 const value = (...keys) => ({ version: 1, seen: { start: null, boot: null, uptime: null }, keys });
+/** What was written of a key last, undefined when it isn't there. */
+const keptState = (kept, signer) => kept.value?.keys.find((each) => each.digest === entry(signer).digest)?.state;
+/** 14 keys that were revoked long ago, the first of them first, and a key nobody knows. */
+const many = (world) => {
+	const made = (id) => createSigner({ zone: ".", algorithm: 13, clock: world.clock, id });
+	return { olds: Array.from({ length: 14 }, (_, i) => made(`old${i}`)), fresh: made("fresh") };
+};
 /** No answer to the question for the keys. */
 const silent = (query, { type: wanted }) => (wanted === type.DNSKEY ? null : undefined);
 
@@ -97,6 +104,7 @@ describe("a new key", () => {
 		const { world, visit, a, b } = setup();
 		await visit(0, { keys: [a.key, b.key], by: [a] });
 		expect([of(world, a), of(world, b)], "K2: first sight").toEqual(["valid", "pending"]);
+		await visit(15);
 		await visit(29);
 		expect(of(world, b), "K2: after 29 days").toBe("pending");
 		await visit(31);
@@ -108,6 +116,8 @@ describe("a new key", () => {
 		const { world, visit, a, b } = setup();
 		world.zone.ttl = 40 * DAY;
 		await visit(0, { keys: [a.key, b.key], by: [a] });
+		await visit(10);
+		await visit(20);
 		await visit(31);
 		expect(of(world, b), "K2e: after 31 days").toBe("pending");
 		await visit(41);
@@ -118,6 +128,8 @@ describe("a new key", () => {
 	it("K2b: serves when only it signs, the old one missing and still trusted", async () => {
 		const { world, visit, a, b } = setup();
 		await visit(0, { keys: [a.key, b.key], by: [a] });
+		await visit(10);
+		await visit(20);
 		await visit(31);
 		await visit(32, { keys: [b.key], by: [b] });
 		expect([overall(world), of(world, a), of(world, b)], "K2b: without the old key").toEqual([["known", null], "missing", "valid"]);
@@ -133,6 +145,7 @@ describe("a new key", () => {
 	])("K3: stays pending when %s", async (_name, ahead, jump) => {
 		const { world, visit, a, b } = setup({ off: ahead * DAY });
 		await visit(0, { keys: [a.key, b.key], by: [a] });
+		await visit(8);
 		world.clock.shift(jump * DAY);
 		await visit(17);
 		expect([overall(world), of(world, b)], "K3: after 17 days").toEqual([["known", null], "pending"]);
@@ -237,11 +250,13 @@ describe("a pending key starts over", () => {
 	it("K6: when a valid set comes without it", async () => {
 		const { world, visit, a, b } = setup();
 		await visit(0, { keys: [a.key, b.key], by: [a] });
+		await visit(10);
 		await visit(20, { keys: [a.key] });
 		expect(of(world, b), "K6: not held").toBe(undefined);
 		await visit(21, { keys: [a.key, b.key] });
 		await visit(31);
 		expect(of(world, b), "K6: 31 days after the first sight").toBe("pending");
+		await visit(41);
 		await visit(52);
 		expect(of(world, b), "K6: 31 days after it came back").toBe("valid");
 		world.stop();
@@ -250,9 +265,11 @@ describe("a pending key starts over", () => {
 	it("K6b: not when the set without it is a recorded one from before it", async () => {
 		const { world, visit, a, b } = setup();
 		await visit(0, { keys: [a.key, b.key], by: [a] });
+		await visit(10);
 		const dates = () => ({ inception: REAL - DAY, expiration: world.real() + DAY });
 		await visit(20, { keys: [a.key], dates });
 		expect(of(world, b), "K6b: nothing changes").toBe("pending");
+		await visit(22, { keys: [a.key, b.key] });
 		await visit(31, { keys: [a.key, b.key] });
 		expect(of(world, b), "K6b: after 31 days").toBe("valid");
 		world.stop();
@@ -269,6 +286,8 @@ describe("a pending key starts over", () => {
 		world.zone.keyDates = () => ({ inception: REAL - DAY, expiration: world.real() + DAY });
 		await world.clock.run(25 * HOUR);
 		expect(of(world, b), "K6d: the second recorded set").toBe("pending");
+		await visit(16, { keys: [a.key, b.key] });
+		await visit(24);
 		await visit(31, { keys: [a.key, b.key] });
 		expect(of(world, b), "K6d: after 31 days").toBe("valid");
 		world.stop();
@@ -279,10 +298,25 @@ describe("a pending key starts over", () => {
 		await visit(0, { keys: [a.key, b.key, c.key], by: [a] });
 		await visit(10, { keys: [revoked(a), b.key, c.key], by: [c, own(a)] });
 		expect([of(world, a), of(world, b)], "K6c: a revoked").toEqual(["revoked", "pending"]);
+		await visit(20);
 		await visit(31);
 		expect(of(world, b), "K6c: 31 days after the first sight").toBe("pending");
 		await visit(41);
 		expect(of(world, b), "K6c: 31 days after it started over").toBe("valid");
+		world.stop();
+	});
+
+	it("K6e: when a set may have been missed while nobody looked", async () => {
+		const { world, visit, a, b } = setup();
+		await visit(0, { keys: [a.key, b.key], by: [a] });
+		// For 30 days the root served a alone, and this resolver was off.
+		await visit(31);
+		expect(of(world, b), "K6e: 31 days after the first sight").toBe("pending");
+		await visit(46);
+		await visit(60);
+		expect(of(world, b), "K6e: 29 days after it started over").toBe("pending");
+		await visit(62);
+		expect(of(world, b), "K6e: 31 days after it started over").toBe("valid");
 		world.stop();
 	});
 });
@@ -311,6 +345,44 @@ describe("what is stored", () => {
 		world.zone.answer = silent;
 		await visit(0);
 		expect([status(world).stored, of(world, a)], "K7e").toEqual(["unreadable", "valid"]);
+		world.stop();
+	});
+
+	it("K7f: a read that failed is tried again, and nothing is written before it works", async () => {
+		const { world, kept, visit, a, b } = setup({ ds: both });
+		kept.value = value(entry(a, "revoked"));
+		const { read } = kept;
+		let failing = true;
+		kept.read = async () => {
+			if (failing) throw new Error("locked");
+			return read();
+		};
+		world.zone.ttl = 3600;
+		await visit(0, { keys: [a.key, b.key], by: [b] });
+		expect([status(world).stored, of(world, a), kept.writes.length], "K7f: not read").toEqual(["unreadable", "valid", 0]);
+		failing = false;
+		await world.clock.run(HOUR + 1000);
+		expect([status(world).stored, of(world, a), of(world, b)], "K7f: read an hour later").toEqual([null, "revoked", "valid"]);
+		expect([kept.writes.length, keptState(kept, a)], "K7f: written then").toEqual([1, "revoked"]);
+		world.stop();
+	});
+
+	it("K7g: a late read is joined with what was learnt meanwhile", async () => {
+		const { world, kept, visit, a, b, c } = setup({ ds: both });
+		kept.value = value(entry(a, "valid"), entry(c, "valid"));
+		const { read } = kept;
+		let failing = true;
+		kept.read = async () => {
+			if (failing) throw new Error("locked");
+			return read();
+		};
+		world.zone.ttl = 3600;
+		await visit(0, { keys: [revoked(a), b.key], by: [b, own(a)] });
+		expect([of(world, a), of(world, c)], "K7g: not read").toEqual(["revoked", undefined]);
+		failing = false;
+		await world.clock.run(HOUR + 1000);
+		expect([a, b, c].map((each) => of(world, each)), "K7g: both").toEqual(["revoked", "valid", "valid"]);
+		expect(keptState(kept, a), "K7g: the revocation is stored").toBe("revoked");
 		world.stop();
 	});
 
@@ -447,6 +519,44 @@ describe("limits", () => {
 		const states = follow.status().keys.map((each) => each.state);
 		expect([states.length, states.filter((state) => state === "pending").length], "K40: held").toEqual([16, 15]);
 		expect(follow.status().keys[0].state, "K40: a still trusted").toBe("valid");
+		world.stop();
+	});
+
+	it("K40c: a new key takes the place of the key revoked longest ago that is neither built in nor in the set", async () => {
+		const { world, kept, visit, a, b } = setup({ ds: both });
+		const { olds, fresh } = many(world);
+		kept.value = value(entry(a, "valid"), ...[b, ...olds].map((each, i) => ({ ...entry(each, "revoked"), since: i + 1 })));
+		await visit(0, { keys: [a.key, revoked(olds[0]), fresh.key], by: [a] });
+		expect([b, olds[0], olds[1], olds[2], fresh].map((each) => keptState(kept, each)), "K40c").toEqual([
+			"revoked",
+			"revoked",
+			undefined,
+			"revoked",
+			"pending"
+		]);
+		expect([kept.value.keys.length, status(world).full], "K40c: still 16").toEqual([16, false]);
+		world.stop();
+	});
+
+	it("K40d: a new key isn't taken when none can go, and the status says so until one can", async () => {
+		const { world, kept, visit, a, b } = setup({ ds: both });
+		const { olds, fresh } = many(world);
+		kept.value = value(entry(a, "valid"), ...[b, ...olds].map((each, i) => ({ ...entry(each, "revoked"), since: i + 1 })));
+		await visit(0, { keys: [a.key, ...olds.map(revoked), fresh.key], by: [a] });
+		expect([keptState(kept, fresh), status(world).full], "K40d: no room").toEqual([undefined, true]);
+		await visit(1, { keys: [a.key, fresh.key] });
+		expect([keptState(kept, fresh), status(world).full], "K40d: room again").toEqual(["pending", false]);
+		world.stop();
+	});
+
+	it("K40e: waiting keys that are gone from the set make room", async () => {
+		const { world, kept, visit, a } = setup();
+		const { olds, fresh } = many(world);
+		const more = createSigner({ zone: ".", algorithm: 13, clock: world.clock, id: "more" });
+		await visit(0, { keys: [a.key, ...olds.map((each) => each.key), more.key, fresh.key], by: [a] });
+		expect([kept.value?.keys.length, keptState(kept, fresh), status(world).full], "K40e: full").toEqual([16, undefined, true]);
+		await visit(1, { keys: [a.key, fresh.key] });
+		expect([kept.value?.keys.length, keptState(kept, fresh), status(world).full], "K40e: the next set").toEqual([2, "pending", false]);
 		world.stop();
 	});
 

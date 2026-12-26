@@ -41,6 +41,7 @@ function generator(seed) {
 }
 
 const HOLD = 30 * DAY;
+const GAP = 15 * DAY;
 const signers = [];
 const keys = createKeys({ run: direct });
 const counts = {};
@@ -195,9 +196,12 @@ async function run(seed, honest) {
 			const vouching = delivered.by.filter(trusts);
 			if (inDate && vouching.length > 0) {
 				if (model.newest === null || delivered.start >= model.newest) {
+					const missed = model.newest !== null && delivered.start - model.newest > GAP;
+					if (missed) count("sets missed");
 					model.newest = delivered.start;
 					for (const [i, key] of [...model.keys]) {
-						if (key.state === "pending" && key.by.every((by) => model.keys.get(by)?.state === "revoked")) model.keys.delete(i);
+						const unvouched = key.state === "pending" && key.by.every((by) => model.keys.get(by)?.state === "revoked");
+						if (unvouched || (missed && key.state === "pending")) model.keys.delete(i);
 					}
 					const present = new Map(delivered.keys);
 					for (const [i, key] of [...model.keys]) {
@@ -264,6 +268,7 @@ describe("changes of the root's keys at random", () => {
 		expect(counts["state pending"]).toBeGreaterThan(0);
 		expect(counts["recorded or late sets"]).toBeGreaterThan(100);
 		expect(counts.restarts).toBeGreaterThan(100);
+		expect(counts["sets missed"]).toBeGreaterThan(0);
 	}, 120_000);
 
 	it("trusts a new key of an honest root 74 days after first sight at the latest, in 100 runs", async () => {

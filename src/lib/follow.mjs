@@ -72,10 +72,10 @@ function fit(entry) {
 }
 
 /** The stored value as a whole, or null when any of it doesn't fit: then none of it is used. */
-function unpack(value, most) {
+function unpack(value) {
 	if (value === null || typeof value !== "object" || value.version !== VERSION) return null;
 	const { seen, keys } = value;
-	if (seen === null || typeof seen !== "object" || !Array.isArray(keys) || keys.length > most) return null;
+	if (seen === null || typeof seen !== "object" || !Array.isArray(keys)) return null;
 	const { start, boot, uptime } = seen;
 	if (!orNull(start, Number.isFinite) || !orNull(boot, (name) => typeof name === "string") || !orNull(uptime, Number.isFinite)) return null;
 	const entries = keys.map(fit);
@@ -102,12 +102,17 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		}));
 	/** The keys by fingerprint: the built-in ones first, in their order. An entry is replaced, never changed. */
 	let held = new Map(builtin().map((entry) => [entry.digest, entry]));
+	const named = new Set(held.keys());
 	/** The newest valid set of the root: its start, and the machine's boot and uptime then. */
 	let newest = { start: null, boot: null, uptime: null };
 	/** The start as it was read or written last. */
 	let written = null;
 	/** What came of reading: null, "none" or "unreadable". A write that worked ends it. */
 	let stored = null;
+	/** The last read didn't work: what is stored isn't known, and nothing is written over it. */
+	let unread = false;
+	/** The newest set had a new key for which there was no room. */
+	let full = false;
 	/** A state changed since the last write; the last write didn't work. */
 	let changed = false;
 	let failed = false;
@@ -132,41 +137,74 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		changed = true;
 	}
 
+	/**
+	 * Is there room for one more key? When it is full, the key that was revoked longest ago goes that is neither built in nor in the
+	 * newest set, whose keys are `present`.
+	 */
+	function room(present) {
+		if (held.size < rules.held) return true;
+		const [oldest] = [...held.values()]
+			.filter(({ digest, state }) => state === "revoked" && !named.has(digest) && !present.has(digest))
+			.sort((one, other) => one.since - other.since);
+		if (oldest === undefined) return false;
+		drop(oldest);
+		return true;
+	}
+
+	/**
+	 * The keys held and those that were stored, as one. A key that either has as revoked is revoked, else one that either trusts is
+	 * trusted: so one that is built in now waits no longer. Which keys wait is said by the side that saw the newer set, `ahead` when
+	 * that is this one.
+	 */
+	function joined(theirs, ahead) {
+		const out = new Map();
+		for (const digest of new Set([...held.keys(), ...theirs.keys()])) {
+			const mine = held.get(digest);
+			const other = theirs.get(digest);
+			const [newer, older] = ahead ? [mine, other] : [other, mine];
+			const entry = [newer, older].find((each) => each?.state === "revoked") ?? [newer, older].find(stands) ?? newer;
+			if (entry !== undefined) out.set(digest, entry);
+		}
+		return out;
+	}
+
 	async function read() {
 		let value;
 		try {
 			value = (await memory.read?.()) ?? null;
 		} catch {
 			stored = "unreadable";
+			unread = true;
 			return;
 		}
+		unread = false;
 		if (value === null) {
 			stored = "none";
 			return;
 		}
-		// More can be held than the limit only when an update brought built-in keys.
-		const taken = unpack(value, rules.held + ds.length);
+		const taken = unpack(value);
 		if (taken === null) {
 			stored = "unreadable";
 			return;
 		}
-		const mine = new Map(builtin().map((entry) => [entry.digest, entry]));
-		for (const entry of taken.keys) {
-			// The release is trusted: a key that is built in now waits no longer. What else is stored counts, revoked above all.
-			if (!mine.has(entry.digest) || entry.state !== "pending") mine.set(entry.digest, entry);
-		}
-		held = mine;
-		newest = taken.seen;
-		written = newest.start;
+		stored = null;
+		// Sets may have been seen since a first read failed.
+		const { start } = taken.seen;
+		const ahead = newest.start !== null && (start === null || newest.start > start);
+		held = joined(new Map(taken.keys.map((entry) => [entry.digest, entry])), ahead);
+		if (!ahead) newest = taken.seen;
+		written = start;
 	}
 
 	/** What a pending key still has to pass: 30 days, or its TTL, on the clock, and 30 days between the starts of the two sets. */
 	const ripe = ({ at, start, ttl }, now, begun) => now - at >= Math.max(rules.hold, ttl) && begun - start >= rules.hold;
 
 	return Object.freeze({
-		/** Reads what was stored, once. Never rejects. */
+		/** Reads what was stored: once, but again after a read that failed. Never rejects. */
 		load() {
-			loading ??= read();
+			loading ??= read().finally(() => {
+				if (unread) loading = null;
+			});
 			return loading;
 		},
 
@@ -214,12 +252,14 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 		seen({ records, signatures, by }) {
 			const start = startOf(signatures);
 			if (older(start)) return;
+			// A key may have been withdrawn in a set in between, which nobody here saw.
+			const missed = newest.start !== null && start - newest.start > rules.gap;
 			if (start !== newest.start) newest = { start, boot: memory.boot?.() ?? null, uptime: memory.uptime?.() ?? null };
 			const now = time.wall();
 
-			// Whoever vouched for a waiting key is revoked: it starts over.
+			// A set was missed, or whoever vouched for a waiting key is trusted no more: it starts over.
 			for (const entry of [...held.values()]) {
-				if (entry.state === "pending" && entry.first.by.every((digest) => held.get(digest)?.state === "revoked")) drop(entry);
+				if (entry.state === "pending" && (missed || !entry.first.by.some((digest) => stands(held.get(digest))))) drop(entry);
 			}
 
 			/** The keys of the set by fingerprint; one that stands there without the REVOKE bit counts that way. */
@@ -244,19 +284,30 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 			}
 
 			const ttl = Math.max(...signatures.map((signature) => signature.originalTtl));
+			full = false;
 			for (const { tag, algorithm, digest, record } of present.values()) {
-				if (held.size >= rules.held) break;
 				// `load` takes no key with the REVOKE bit.
 				if (held.has(digest) || !(record.data.flags & flag.sep) || keys.load([record]).length === 0) continue;
+				if (!room(present)) {
+					full = true;
+					break;
+				}
 				put({ tag, algorithm, digest }, "pending", { at: now, start, ttl, by: [...by] });
 			}
 		},
 
 		/**
 		 * Writes what has to be written, after an exchange: a state that changed, the newest start when it has moved far enough, and
-		 * whatever a failed write left. A write that fails costs nothing but what it would have saved.
+		 * whatever a failed write left. A write that fails costs nothing but what it would have saved. While what is stored couldn't be
+		 * read, that is tried again instead: it may hold a revocation.
 		 */
 		keep() {
+			if (unread) {
+				this.load().then(() => {
+					if (!unread) this.keep();
+				});
+				return;
+			}
 			if (typeof memory.write !== "function") return;
 			if (!changed && !failed && !(newest.start !== null && due(written, newest.start))) return;
 			changed = false;
@@ -279,9 +330,10 @@ export function createFollow({ keys, verify, time, memory = {}, ds }) {
 				);
 		},
 
-		/** @returns {{ stored: null|"none"|"unreadable"|"failed", keys: { tag: number, algorithm: number, digest: string, state: string, since: number|null }[] }} */
+		/** @returns {{ stored: null|"none"|"unreadable"|"failed", full: boolean, keys: { tag: number, algorithm: number, digest: string, state: string, since: number|null }[] }} */
 		status: () => ({
 			stored: failed ? "failed" : stored,
+			full,
 			keys: [...held.values()].map(({ tag, algorithm, digest, state, since }) => ({ tag, algorithm, digest, state, since }))
 		})
 	});

@@ -502,13 +502,14 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 		},
 
 		/**
-		 * @returns {{ state: "none"|"known"|"lost", reason: string|null, since: number|null, stored: null|"none"|"unreadable"|"failed",
+		 * @returns {{ state: "none"|"known"|"lost", reason: string|null, since: number|null, stored: null|"none"|"unreadable"|"failed", full: boolean,
 		 *   anchors: { tag: number, algorithm: number, signed: boolean, state: string, since: number|null }[] }} `since` in Unix seconds;
-		 *   `signed`: this key signed the set in hand; `stored`: what is wrong with the stored keys
+		 *   `signed`: this key signed the set in hand; `stored`: what is wrong with the stored keys; `full`: the newest
+		 *   set has a new key that isn't followed, since too many are held
 		 */
 		status() {
 			const set = inDate();
-			const { stored, keys: held } = follow.status();
+			const { stored, full, keys: held } = follow.status();
 			const anchors = held.map(({ tag, algorithm, digest, state, since }) => ({
 				tag,
 				algorithm,
@@ -516,12 +517,12 @@ export function createAnchors({ ask, root, keys, verify, time, store, random, la
 				state,
 				since
 			}));
-			if (set !== null) return { state: "known", reason: null, since: last.state === "known" ? last.since : null, stored, anchors };
-			if (last.state !== "known") return { ...last, stored, anchors };
+			if (set !== null) return { state: "known", reason: null, since: last.state === "known" ? last.since : null, stored, full, anchors };
+			if (last.state !== "known") return { ...last, stored, full, anchors };
 			// The set has ended, or its keys were revoked, since the round that brought it.
 			const { now, reason, vouched } = counting(kept().signatures);
 			const since = reason === "expired" ? near(vouched[0].expiration, now) : null;
-			return { state: "none", reason, since, stored, anchors };
+			return { state: "none", reason, since, stored, full, anchors };
 		}
 	});
 }
