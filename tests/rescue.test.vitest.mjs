@@ -1,0 +1,348 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-resolver
+ *	@Filename: tests/rescue.test.vitest.mjs
+ *	@Date: 2026-12-25T21:00:00-08:00 (1798261200)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T21:00:00-08:00 (1798261200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The names of the time servers while the clock is wrong (CLDMV/digby#16): a listed name is answered when each of its
+ * signatures has a moment between the root line and Digby's time, unauthenticated, for a short time and with nothing kept. Every other
+ * question is as strict as ever. The tree's signatures began an hour before `REAL` and end a day after it, unless a row gives them
+ * other dates; nothing is sent to a time server.
+ */
+
+import { describe, expect, it } from "vitest";
+import { view } from "../src/lib/view.mjs";
+import { createMemory, DAY } from "./helpers/anchors.mjs";
+import { wire } from "./helpers/codec.mjs";
+import { createRandom } from "./helpers/random.mjs";
+import { came, createWorld, INTERFACES, policy, REAL, ROOT, tree, watched } from "./helpers/resolving.mjs";
+import { type } from "./helpers/sign.mjs";
+
+const HOUR = 3_600;
+const YEAR = 365 * DAY;
+const EXAMPLE = "203.0.113.5";
+const PLAIN = "203.0.113.9";
+
+/** Each signature's dates, or its octets, as `pick` says: `[inception, expiration]` from `REAL`, "wrong", or nothing to leave it. */
+const resigned = (pick) => (records, signer) =>
+	records.map((each) => {
+		if (each.type !== type.RRSIG) return each;
+		const made = pick(each.name.toLowerCase(), each.data.typeCovered);
+		if (made === undefined) return each;
+		if (made === "wrong") return { ...each, data: { ...each.data, signature: each.data.signature.map((octet, i) => (i === 0 ? octet ^ 1 : octet)) } };
+		const set = records.filter((other) => other.type === each.data.typeCovered && wire.domain.equal(other.name, each.name));
+		return signer.sign(set, { inception: REAL + made[0], expiration: REAL + made[1] });
+	});
+
+/** The names of example.com. with a signature of their own, and what each is for. */
+const NAMES = {
+	time: 84,
+	"below.time": 85,
+	target: 86,
+	bad: 87,
+	old: 88,
+	late: 89,
+	soon: 90,
+	later: 91,
+	r1: 101,
+	r2: 102,
+	r3: 103,
+	r4: 104,
+	r5: 105,
+	r6: 106
+};
+
+/**
+ * The tree. `dates` gives each zone's `pick` for {@link resigned}; a name of `NAMES` is below example.com., `alias` a CNAME to `target`,
+ * and `ntp.plain.com.` lies in the unsigned zone.
+ */
+function texts(dates = {}) {
+	const lines = Object.entries(NAMES).map(([name, last]) => `${name} A 203.0.113.${last}`);
+	const out = tree({
+		"example.com.": { at: EXAMPLE, zone: `${lines.join("\n")}\nwww A 203.0.113.80\nalias CNAME target`, sign: { algorithm: 13 } },
+		"plain.com.": { at: PLAIN, zone: "ntp A 203.0.113.95" }
+	});
+	for (const [zone, pick] of Object.entries(dates)) out[zone] = { ...out[zone], sign: { ...out[zone].sign, after: resigned(pick) } };
+	return out;
+}
+
+/** The dates the rows about one name use: all of example.com.'s signatures of that name. */
+const named = (table) => (name) => table[name.slice(0, -".example.com.".length)];
+
+const LISTED = ["time.example.com", "ntp.plain.com", "alias.example.com", "bad.example.com", "old.example.com", "late.example.com"];
+const RS = ["r1", "r2", "r3", "r4", "r5", "r6"].map((name) => `${name}.example.com`);
+
+/** A world whose machine is `off` seconds wrong, with `listed` as the time servers. */
+async function wrongBy(off, { listed = LISTED, next, start = true, ...options } = {}) {
+	const world = createWorld({ texts: texts(), ...options });
+	world.clock.shift(off);
+	world.resolver.measured({ reading: null, servers: listed });
+	if (start) await world.start(next);
+	/** `[addresses, authenticated]` or the code, and the TTLs, of one question to its end. */
+	world.got = async (name, more) => came(await world.question(name, more));
+	world.ttls = async (name, more) => (await world.question(name, more)).value.answers.map((record) => record.ttl);
+	return world;
+}
+
+const failed = (result) => expect(result, JSON.stringify(result)).toHaveLength(1);
+const rescued = (world) => world.resolver.status().clock.rescued.map((each) => each.name);
+
+/** The zone example.com.'s signatures that ended before the line, and half an hour after it. */
+const ENDED = named({ old: [-10 * DAY, -HOUR - DAY], late: [-10 * DAY, -HOUR / 2], bad: "wrong" });
+
+describe("the names of the time servers while the clock is wrong", () => {
+	it("K10b: 20 days ahead answers a listed name, and no other, and takes no wrong or old signature", async () => {
+		const world = await wrongBy(20 * DAY, { texts: texts({ "example.com.": ENDED }) });
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
+		expect(Math.max(...(await world.ttls("time.example.com.")))).toBeLessThanOrEqual(60);
+		expect(await world.got("alias.example.com.")).toEqual([["203.0.113.86"], false]);
+		for (const name of ["below.time.example.com.", "target.example.com.", "bad.example.com.", "old.example.com.", "www.example.com."]) {
+			failed(await world.got(name));
+		}
+	});
+
+	it("K10b2: a right clock answers a signature that ended after the line, and none that ended before it", async () => {
+		const world = await wrongBy(0, { texts: texts({ "example.com.": ENDED }) });
+		failed(await world.got("old.example.com."));
+		expect(await world.got("late.example.com.")).toEqual([["203.0.113.89"], false]);
+		expect(Math.max(...(await world.ttls("late.example.com.")))).toBeLessThanOrEqual(60);
+	});
+
+	it.each([2, 8, 12])("K10d: %i days ahead at a start, then two servers agree", async (days) => {
+		const dates = {
+			".": (name, covered) => (covered === type.DNSKEY ? [-20 * DAY, 10 * DAY] : [-HOUR, 13 * DAY]),
+			"com.": () => [-20 * DAY, 7 * DAY],
+			"example.com.": () => [-20 * DAY, 2 * DAY - HOUR]
+		};
+		const world = await wrongBy(days * DAY, { texts: texts(dates) });
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], false]);
+		expect(await world.got("ntp.plain.com.")).toEqual([["203.0.113.95"], false]);
+		const base = world.clock.wall() * 1000 - world.clock.now();
+		world.resolver.measured({ reading: { offset: days * DAY * 1000, servers: 2, since: 1, base, waiting: null }, servers: LISTED });
+		world.resolver.look();
+		await world.clock.run(0);
+		expect(await world.got("time.example.com.")).toEqual([["203.0.113.84"], true]);
+		expect(await world.got("www.example.com.")).toEqual([["203.0.113.80"], true]);
+	});
+
+	it("K10c: a right clock and old signed answers, also with the root's old records, and after a restart", async () => {
+		const known = (start) => (clock) => {
+			const memory = createMemory(clock);
+			memory.value = { start, end: REAL + DAY, uptime: 500, boot: "boot-1" };
+			return { clock: memory };
+		};
+		const replayed = await wrongBy(0, { texts: texts({ "example.com.": ENDED }) });
+		failed(await replayed.got("old.example.com."));
+		expect(replayed.resolver.status().clock.state).toBe("right");
+		const past = () => [-10 * DAY, -2 * DAY];
+		const all = { ".": past, "com.": past, "example.com.": past };
+		for (const start of [REAL - DAY, REAL - HOUR]) {
+			const world = await wrongBy(0, { texts: texts(all), memory: known(start) });
+			failed(await world.got("time.example.com."));
+			expect(world.resolver.status().clock.state).toBe("right");
+			expect(rescued(world)).toEqual([]);
+		}
+	});
+
+	it("K10f: 5 years behind answers a listed name signed an hour after the root, and no other", async () => {
+		const dates = { "example.com.": named({ soon: [0, DAY], later: [0, DAY] }) };
+		const world = await wrongBy(-5 * YEAR, { texts: texts(dates), listed: ["soon.example.com"] });
+		expect(await world.got("soon.example.com.")).toEqual([["203.0.113.90"], false]);
+		failed(await world.got("later.example.com."));
+	});
+
+	it("K10g: nothing of the late way is kept", async () => {
+		const world = await wrongBy(20 * DAY);
+		const asked = async (name) => {
+			const since = world.mark();
+			const result = await world.got(name);
+			return { result, sent: world.sent(since).filter((line) => !line.includes(" . ")) };
+		};
+		const first = await asked("time.example.com.");
+		expect(first.sent.length).toBeGreaterThan(0);
+		const second = await asked("time.example.com.");
+		expect(second.result).toEqual([["203.0.113.84"], false]);
+		expect(second.sent).toEqual(first.sent);
+		failed((await asked("www.example.com.")).result);
+	});
+
+	it("K10g: after a late answer a right clock is as strict as before", async () => {
+		const world = await wrongBy(0, { texts: texts({ "example.com.": named({ late: [-10 * DAY, -HOUR / 2], old: [-10 * DAY, -HOUR / 2] }) }), listed: ["late.example.com"] });
+		expect(await world.got("late.example.com.")).toEqual([["203.0.113.89"], false]);
+		failed(await world.got("old.example.com."));
+		expect(await world.got("www.example.com.")).toEqual([["203.0.113.80"], true]);
+	});
+
+	it.each([
+		["no SOA yet", { tree: { drop: [{ at: ROOT, type: "SOA" }] } }, {}],
+		["permissive", { next: policy({ validation: "permissive" }) }, {}],
+		["off", { next: policy({ validation: "off" }) }, {}],
+		["the client's CD", {}, { dnssec: { wanted: true, unchecked: true } }],
+		["a list of addresses only", { listed: ["10.0.10.9", "2001:db8::1"] }, {}]
+	])("K10h: is as it was with %s", async (label, options, more) => {
+		const dates = { "example.com.": ENDED };
+		const result = async (listed) => {
+			const world = await wrongBy(0, { texts: texts(dates), ...options, listed: listed ?? options.listed ?? LISTED });
+			const out = await world.question("late.example.com.", more);
+			return [came(out), out.value?.answers.map((record) => record.ttl) ?? null];
+		};
+		expect(await result()).toEqual(await result([]));
+	});
+
+	it("K10i: a question before the first round has ended is answered when it ends", async () => {
+		const dates = {
+			".": (name, covered) => (covered === type.DNSKEY ? [-20 * DAY, 10 * DAY] : [-HOUR, 13 * DAY]),
+			"com.": () => [-20 * DAY, 7 * DAY],
+			"example.com.": () => [-20 * DAY, 2 * DAY - HOUR]
+		};
+		const world = await wrongBy(12 * DAY, { texts: texts(dates), start: false });
+		world.hold = true;
+		await world.start();
+		const out = watched(world.resolve("time.example.com."));
+		await world.clock.run(0);
+		expect(out.done).toBe(null);
+		await world.release();
+		expect(came(out.done)).toEqual([["203.0.113.84"], false]);
+	});
+
+	it("K18b: the newest list counts at the next question", async () => {
+		const world = await wrongBy(0, { texts: texts({ "example.com.": ENDED }), listed: ["www.example.com"] });
+		failed(await world.got("late.example.com."));
+		world.resolver.measured({ reading: null, servers: ["LATE.example.com."] });
+		expect(await world.got("late.example.com.")).toEqual([["203.0.113.89"], false]);
+		world.resolver.measured({ reading: null, servers: [] });
+		failed(await world.got("late.example.com."));
+	});
+
+	it("lists the last rescued names, each once, for administrators only", async () => {
+		const ended = Object.fromEntries(RS.map((name) => [name.slice(0, 2), [-10 * DAY, -HOUR / 2]]));
+		const world = await wrongBy(0, { texts: texts({ "example.com.": named(ended) }), listed: RS });
+		for (const name of RS) await world.got(`${name}.`);
+		expect(rescued(world)).toEqual(["r6", "r5", "r4", "r3", "r2"].map((name) => `${name}.example.com.`));
+		world.clock.advance(2_000);
+		await world.got("R3.example.com.");
+		expect(rescued(world)).toEqual(["r3", "r6", "r5", "r4", "r2"].map((name) => `${name}.example.com.`));
+		const status = world.resolver.status();
+		expect(status.clock.rescued[0].at).toBeGreaterThan(status.clock.rescued[1].at);
+		expect(status.clock.rescued[0].at).toBeLessThanOrEqual(world.resolver.now());
+		const seen = (who) => view(status, { problem: null, stale: false }, who).clock;
+		expect(seen("admin").rescued).toEqual(status.clock.rescued);
+		for (const who of ["everybody", "health"]) expect(seen(who)).not.toHaveProperty("rescued");
+	});
+
+	it("goes the ordinary way below a domain whose check is off", async () => {
+		const world = await wrongBy(20 * DAY, { start: false });
+		world.listen();
+		const from = REAL + 20 * DAY - 100;
+		const exceptions = [{ name: "example.com.", kind: "unchecked", from, until: from + DAY, sample: "time.example.com.", note: "" }];
+		world.resolver.apply({ policy: policy(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
+		await world.clock.run(0);
+		const out = await world.question("time.example.com.");
+		expect(came(out)).toEqual([["203.0.113.84"], false]);
+		expect(out.value.unchecked).toEqual(["example.com."]);
+		expect(rescued(world)).toEqual([]);
+	});
+});
+
+/* ---- the random run ---- */
+
+/** The windows a signature can have, from `REAL`. */
+const WINDOWS = {
+	good: [-30 * DAY, 30 * DAY],
+	short: [-30 * DAY, DAY],
+	old: [-30 * DAY, -2 * DAY],
+	recent: [-30 * DAY, -HOUR / 2],
+	soon: [0, 30 * DAY],
+	future: [4 * DAY, 30 * DAY]
+};
+const OFF = [0, 2 * DAY, 8 * DAY, 20 * DAY, -5 * YEAR];
+/** The signatures on the way to a name of example.com.: the zone that signs, the owner and the type. */
+const WAY = [
+	[".", ".", type.DNSKEY],
+	[".", "com.", type.DS],
+	["com.", "com.", type.DNSKEY],
+	["com.", "example.com.", type.DS],
+	["example.com.", "example.com.", type.DNSKEY],
+	["example.com.", "time.example.com.", type.A]
+];
+
+/** `runs` random worlds, each beside one with no time server. `fault` signs the root's SOA two weeks earlier than the check believes. */
+async function random(runs, fault = false) {
+	const counts = { same: 0, rescued: 0, refused: 0, listed: 0, violations: 0, missed: 0 };
+	for (let seed = 1; seed <= runs; seed++) {
+		const pick = createRandom({ seed });
+		const window = () => (pick.int(10) < 6 ? "good" : Object.keys(WINDOWS)[pick.int(Object.keys(WINDOWS).length)]);
+		const chosen = WAY.map(() => window());
+		const off = OFF[pick.int(OFF.length)];
+		const listed = pick.int(5) > 0;
+		const dates = {};
+		for (const zone of [".", "com.", "example.com."]) {
+			dates[zone] = (name, covered) => {
+				if (covered === type.SOA && zone === ".") return fault ? [-HOUR - 14 * DAY, 13 * DAY] : [-HOUR, 13 * DAY];
+				// The same dates for the name that isn't listed.
+				const owner = name === "www.example.com." ? "time.example.com." : name;
+				const at = WAY.findIndex(([signs, of, kind]) => signs === zone && of === owner && kind === covered);
+				return at === -1 ? WINDOWS.good : WINDOWS[chosen[at]];
+			};
+		}
+		const run = async (servers) => {
+			const world = await wrongBy(off, { texts: texts(dates), listed: servers });
+			const ask = async (name) => {
+				const out = await world.question(name);
+				return { result: came(out), ttls: out.value?.answers.map((record) => record.ttl) ?? null };
+			};
+			const state = world.resolver.status().clock.state;
+			return { listed: await ask("time.example.com."), other: await ask("www.example.com."), state, now: world.resolver.now() };
+		};
+		const servers = listed ? ["time.example.com"] : [];
+		const [got, plain] = [await run(servers), await run([])];
+		const why = `seed ${seed}: ${chosen.join(" ")} off ${off / DAY} days, ${JSON.stringify([got, plain])}`;
+		expect(got.other, why).toEqual(plain.other);
+		// The span as the design says it, from the true dates.
+		const from = REAL - HOUR;
+		const to = got.state === "root" ? from + 50_400 : got.now;
+		const proven = WINDOWS[chosen[0]][0] <= -HOUR + 300 && WINDOWS[chosen[0]][1] >= -HOUR - 300;
+		const fits = chosen.every((each) => REAL + WINDOWS[each][1] >= from - 300 && REAL + WINDOWS[each][0] <= to + 300);
+		if (listed) counts.listed++;
+		if (plain.listed.result.length === 2 || !listed) {
+			counts.same++;
+			expect(got.listed, why).toEqual(plain.listed);
+		} else if (got.listed.result.length === 2) {
+			counts.rescued++;
+			const right = proven && fits && got.listed.result[1] === false && got.listed.ttls.every((ttl) => ttl <= 60);
+			if (!right) counts.violations++;
+			if (!fault) expect(right, why).toBe(true);
+		} else {
+			counts.refused++;
+			if (proven && fits) counts.missed++;
+			if (!fault) expect(proven && fits, why).toBe(false);
+		}
+	}
+	return counts;
+}
+
+describe("random dates in every link", () => {
+	it("answers a listed name exactly when its way fits the span, and every other name as before", async () => {
+		const counts = await random(300);
+		console.log(`rescue random: ${JSON.stringify(counts)}`);
+		expect(counts.rescued).toBeGreaterThan(20);
+		expect(counts.refused).toBeGreaterThan(20);
+		expect(counts.same).toBeGreaterThan(20);
+	}, 120_000);
+
+	it("finds a span that starts two weeks too early", async () => {
+		const counts = await random(60, true);
+		console.log(`rescue random with the fault: ${JSON.stringify(counts)}`);
+		expect(counts.violations).toBeGreaterThan(0);
+	}, 60_000);
+});
