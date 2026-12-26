@@ -73,6 +73,8 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	const time = createTime({ clock, memory: read === undefined ? memory.clock : { ...memory.clock, read: bounded } });
 	const keys = createKeys({ run });
 
+	/** The way to send, or null: `use` changes it. */
+	let sending = exchange;
 	const nothing = { policy: null, ranges: undefined, interfaces: null, listeners: null };
 	let wanted = nothing;
 	let stopped = false;
@@ -85,7 +87,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	/** Why there is no set, the first that fits, or null: there can be one. */
 	function missing() {
 		if (stopped) return "stopped";
-		if (!exchange) return "network";
+		if (!sending) return "network";
 		if (!wanted.listeners?.length) return "listeners";
 		if (wanted.interfaces === null) return "addresses";
 		return wanted.policy === null ? "policy" : null;
@@ -119,7 +121,7 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 		current = null;
 		if (made === null) return;
 		const { policy, ranges, interfaces, listeners } = wanted;
-		const graph = createGraph({ exchange, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run });
+		const graph = createGraph({ exchange: sending, clock, random, time, keys, policy, ranges, interfaces, listeners, later, ds, hints, run });
 		current = { graph, made, ended: false, timer: null };
 		graph.start();
 	}
@@ -165,6 +167,13 @@ export function createResolver({ exchange, clock, random, memory = {}, later, wa
 	}
 
 	return Object.freeze({
+		/** The way to send, when it comes after the start or goes. */
+		use(next) {
+			if (next === sending) return;
+			sending = next;
+			update(true);
+		},
+
 		/** What is wanted now. `policy: null`: none can be used. Interfaces that are no list, or an empty one, leave the last. */
 		apply({ policy, ranges, interfaces }) {
 			stopped = false;
