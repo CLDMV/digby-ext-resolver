@@ -42,7 +42,7 @@ To change an entry's kind, empty the other kind's fields. There are at most 64 e
 
 The permission `digby.resolver.edit` covers writing the record and the entries, `resolver.flush` and `resolver.forward.test`. A caller that may only read is refused all three, an administrator's read-only key too. Who may set the time servers, rummage decides.
 
-`resolver.resolve` and `resolver.listeners.*` are for the server extension. After the resolver starts again, the server has to pass its listeners again. `resolver.listeners.own()` gives a function for the queries that arrive, `(bytes, from)`; the server takes it again before it passes the listeners.
+`resolver.resolve` and `resolver.listeners.*` are for the server extension. After the resolver starts again, the server has to pass its listeners again. `resolver.listeners.own()` gives a function for the queries that arrive, `(bytes, from)`, another one after each start; the server takes it again before it passes the listeners.
 
 ## Time servers
 

@@ -148,6 +148,25 @@ describe("D12: the server is told", () => {
 		expect(seen).toEqual(["unready"]);
 	});
 
+	it("without waiting for a server or a check, whatever the calls under the old rule are at", async () => {
+		const world = await excepting({ tree: { drop: [OTHER] } });
+		await world.entries([off("broken.com.")]);
+		await world.clock.run(0);
+		const told = [];
+		world.resolver.follow(({ names }) => told.push(names));
+		const calls = ["a", "b", "c"].map((label) => watched(world.resolve(`${label}.other.com.`)));
+		await world.clock.run(0);
+		world.hold = true;
+		calls.push(watched(world.resolve("www.example.com.")));
+		await world.clock.run(0);
+		expect([calls.map((call) => call.done), world.held.length > 0]).toEqual([[null, null, null, null], true]);
+		const at = world.clock.now();
+		await world.entries([]);
+		await world.clock.run(0);
+		expect([told, calls.map((call) => call.done?.error?.code), world.clock.now() - at]).toEqual([[["broken.com."]], Array(4).fill("unready"), 0]);
+		await world.release();
+	});
+
 	it("goes on to the others when one of them fails, and stops for one that ended", async () => {
 		const { world, told, end, change } = await followed();
 		const later = [];
