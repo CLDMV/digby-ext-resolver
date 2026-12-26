@@ -21,7 +21,6 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { createRescue } from "../src/lib/rescue.mjs";
 import { createTime } from "../src/lib/time.mjs";
 import { dated } from "../src/lib/verify.mjs";
 import { view } from "../src/lib/view.mjs";
@@ -276,7 +275,7 @@ describe("the names of the time servers while the clock is wrong", () => {
 /** `createRescue` on its own: what it asks, in which order, and what it gives back. */
 function stood({ known = true, span = { from: 1, to: 2 }, entry = null, strict, late } = {}) {
 	const asked = [];
-	const rescue = createRescue({
+	const parts = {
 		strict: async () => {
 			asked.push("strict");
 			return strict();
@@ -294,8 +293,13 @@ function stood({ known = true, span = { from: 1, to: 2 }, entry = null, strict, 
 		},
 		note: () => asked.push("note"),
 		clock: { now: () => 0 }
-	});
-	return { asked, run: (options = {}) => rescue({ name: "time.example.com." }, options) };
+	};
+	// Imported where it is used, so that the rows about the resolver still load without this file of its own.
+	const run = async (options = {}) => {
+		const { createRescue } = await import("../src/lib/rescue.mjs");
+		return createRescue(parts)({ name: "time.example.com." }, options);
+	};
+	return { asked, run };
 }
 const refusal = (code, which) => () => {
 	throw Object.assign(new Error(which), { code });
