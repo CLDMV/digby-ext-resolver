@@ -224,7 +224,8 @@ export function createGraph({
 			});
 			return state.state === "secure" ? { ok: true, reason: null } : { ok: false, reason: state.reason };
 		} catch (error) {
-			if (life.signal.aborted || (error.code !== "timeout" && error.code !== "unreachable")) throw error;
+			// "address": nobody may be asked, as for a name of the house while there is no forwarder (homes.mjs).
+			if (life.signal.aborted || !["timeout", "unreachable", "address"].includes(error.code)) throw error;
 			return { ok: false, reason: "silent" };
 		}
 	}
