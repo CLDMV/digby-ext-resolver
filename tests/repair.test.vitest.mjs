@@ -94,11 +94,13 @@ describe("D4: the check is on again when the domain is repaired", () => {
 	});
 
 	it("needs the name that had failed to be good too", async () => {
-		const site = await due({ rows: [entry({ sample: "host.lost.com." })] });
-		await site.used("host.lost.com.");
-		const hidden = site.world.exchange.calls.length;
-		await site.turn();
-		expect(site.world.sent(hidden).some((each) => each.endsWith(" host.lost.com. AAAA"))).toBe(false);
+		const site = await due();
+		await site.owner({ broken: "www.lost.com." });
+		for (let i = 0; i < 3; i++) {
+			const sent = await site.turn();
+			expect(sent.some((each) => each.toLowerCase().endsWith(" www.lost.com. a"))).toBe(true);
+			await site.hour();
+		}
 		expect(site.removed).toEqual([]);
 	});
 

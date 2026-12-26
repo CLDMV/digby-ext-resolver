@@ -21,13 +21,16 @@
 import { createRepair } from "../../src/lib/repair.mjs";
 import { settle } from "./asking.mjs";
 import { createWorld, INTERFACES, policy, tree } from "./resolving.mjs";
-import { delegate, REAL, SIGN, type, wrong } from "./trusting.mjs";
+import { delegate, REAL, SIGN, signs, type, wrong } from "./trusting.mjs";
 
 export const LOST = "203.0.113.30";
 export const HOUR = 3_600_000;
 
 /** Every signature but those over the DNSKEY set is wrong. */
 const spoiled = (records) => records.flatMap((each) => (each.type === type.RRSIG && each.data.typeCovered !== type.DNSKEY ? wrong(each, 1) : [each]));
+
+/** The A set of this name has a wrong signature. */
+const one = (records, name) => records.flatMap((each) => (signs(each, type.A, name) ? wrong(each, 1) : [each]));
 
 /** An entry for `lost.com.`, its check off for six days, with the name that had failed. */
 export const entry = (more = {}) => ({
@@ -44,7 +47,7 @@ export const entry = (more = {}) => ({
 
 /**
  * @param {object} [options] `rows` the entries; `more` goes to createWorld; `remove` stands in for the delete
- * @returns {Promise<object>} `world`, `state` (`broken`, `signed`, `silent`), `rows`, `removed`, `warned` and the helpers below
+ * @returns {Promise<object>} `world`, `state` (`broken`: true, or the one name whose A set is, `signed`, `silent`), `rows`, `removed`, `warned` and the helpers below
  */
 export async function repairing({ rows = [entry()], how = {}, remove, ...more } = {}) {
 	const state = { broken: true, signed: true, silent: false };
@@ -57,7 +60,11 @@ export async function repairing({ rows = [entry()], how = {}, remove, ...more } 
 		"lost.com.": {
 			at: LOST,
 			zone: "www A 203.0.113.141\nhost A 203.0.113.142",
-			sign: { algorithm: 13, ds: (signer) => (state.signed ? [signer.ds(2)] : []), after: (records) => (state.broken ? spoiled(records) : records) }
+			sign: {
+				algorithm: 13,
+				ds: (signer) => (state.signed ? [signer.ds(2)] : []),
+				after: (records) => (state.broken === true ? spoiled(records) : state.broken ? one(records, state.broken) : records)
+			}
 		}
 	});
 	const world = await createWorld({
