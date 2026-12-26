@@ -33,6 +33,7 @@ import {
 	createWorld,
 	forwardTo,
 	FWD,
+	INTERFACES,
 	LISTENERS,
 	OURS,
 	ROOT,
@@ -376,6 +377,19 @@ describe("what is learnt, and what runs", () => {
 		await world.question("r2.com.");
 		expect(naming(world.sent(mark), "r2.com.")).not.toEqual([]);
 		expect(outward(world, mark)).toEqual([]);
+	});
+
+	it("F38b: the own set has entries of its own: a name only the forwarders were asked for isn't for the repair check", async () => {
+		const world = await signed();
+		const now = Math.floor(world.clock.wall() / 1000);
+		const exceptions = [{ name: "example.com.", kind: "unchecked", from: now, until: now + 86_400, sample: "secret.example.com." }];
+		world.resolver.apply({ policy: BOTH(), ranges: ["10.0.0.0/8"], interfaces: INTERFACES, exceptions });
+		await world.clock.run(0);
+		await world.question("secret.example.com.");
+		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(true);
+		world.down.add(FWD).add(SECOND);
+		await until(world);
+		expect(world.resolver.direct("example.com.", "secret.example.com.")).toBe(false);
 	});
 
 	it("F39: calls that are on their way when it starts end the old way", async () => {
