@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest";
 import { wire } from "./helpers/codec.mjs";
 import { settle } from "./helpers/asking.mjs";
 import { checksOf, clientsOf, forwarder, reached } from "./helpers/forwarding.mjs";
+import { qname } from "./helpers/walking.mjs";
 import { createRig, internet, question, serve, settled, types, until } from "./helpers/watching.mjs";
 import { createSite, got, publicDns } from "./helpers/zones.mjs";
 
@@ -154,7 +155,9 @@ describe("whom a forwarded question goes to", () => {
 		const from = rig.exchange.calls.length;
 		const out = await ask(rig, "four");
 		expect([listOf(rig).map((each) => rig.servers.down(each)), out.error?.code, out.took]).toEqual([[true, true], "timeout", 400]);
-		expect([clientsOf(rig, from).map((call) => [call.to.address, call.timeout]), rig.store.entries().length]).toEqual([
+		// A check of the second, which never answered one, asks for the root's SOA and may fall in this time.
+		const asked = clientsOf(rig, from).filter((call) => qname(call.data) === name("four"));
+		expect([asked.map((call) => [call.to.address, call.timeout]), rig.store.entries().length]).toEqual([
 			[
 				[A, 200],
 				[B, 200]

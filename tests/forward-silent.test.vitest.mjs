@@ -137,6 +137,35 @@ describe("a forwarder that drops made-up names and dies", () => {
 		expect(await each(rig, ["f", "g", "h", "i", "j"])).toEqual([false, false, false, false, true]);
 	});
 
+	it("comes back the same way when it was off from the start", async () => {
+		const rig = createRig({ forwarders: [{ address: A }] });
+		const state = Object.assign(forwarder(rig, A), { checks: "ignore", up: false });
+		await ask(rig, "first");
+		await rig.clock.run(10_000);
+		const before = is(rig);
+		state.up = true;
+		await rig.clock.run(5_500);
+		expect([before, is(rig)]).toEqual([DOWN, UP]);
+	});
+
+	it("holds no name after a reply, nor one that was asked before it", async () => {
+		const { rig, state } = await known();
+		const held = () => rig.servers.watched.find(listOf(rig)[0]).quiet?.names.size ?? null;
+		state.up = false;
+		await each(rig, FIVE.slice(0, 4));
+		const four = held();
+		state.up = true;
+		state.dead.add(name("slow"));
+		const slow = start(rig, "slow");
+		await rig.clock.run(100);
+		await ask(rig, "back");
+		const none = held();
+		// The first wait for the slow one is over, a second one isn't.
+		await rig.clock.run(1_450);
+		expect([four, none, held()]).toEqual([4, null, null]);
+		await settled(rig, slow);
+	});
+
 	it("is up with the first reply to a client, not the fifth", async () => {
 		const { rig, state } = await known();
 		state.up = false;
@@ -200,9 +229,14 @@ describe("forwarders that are not judged by their names", () => {
 		await rig.clock.run(10_000);
 		const labels = [..."abcdefgh"];
 		for (const label of labels) state.dead.add(name(label));
-		const seen = await each(rig, labels);
-		// Nothing is held of its names at all.
-		expect([seen, rig.servers.watched.find(listOf(rig)[0]).quiet ?? null]).toEqual([Array(8).fill(false), null]);
+		const seen = [];
+		for (const label of labels) {
+			await ask(rig, label);
+			// Nothing is held of its names at all, also before the next check is answered.
+			seen.push([is(rig).down, rig.servers.watched.find(listOf(rig)[0]).quiet ?? null]);
+			await rig.clock.run(3_000);
+		}
+		expect(seen).toEqual(Array(8).fill([false, null]));
 	});
 });
 
