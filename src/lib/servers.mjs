@@ -371,8 +371,14 @@ export function createServers({ clock, random, store, probe, marked, total: ceil
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);
-			if (!enough(held.names) || isDown(held)) return;
+			if (!enough(held.names) || isDown(held)) return false;
 			change(call, server, (value) => ({ ...value, trial: true, until: clock.now() + time }));
+			return true;
+		},
+
+		/** The question that took the trial was never written: the server's rest is over, and the trial is there to take. */
+		unclaim(call, server) {
+			change(call, server, (value) => ({ ...value, trial: false, until: clock.now() }));
 		},
 
 		/** A reply came: its time (RFC 6298 2), and the silences are over. Nothing is kept about a forwarder. */

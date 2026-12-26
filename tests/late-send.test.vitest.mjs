@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { decode, record, types } from "./helpers/asking.mjs";
+import { decode, held, record, types } from "./helpers/asking.mjs";
 import { createWorld, ROOT, tree } from "./helpers/resolving.mjs";
 import { createRootWorld, hijacked, HINTED4, HINTED6, packet, primingReply, rootServer, serveAll, watch } from "./helpers/root.mjs";
 
@@ -240,6 +240,19 @@ describe("a connection that is still being set up", () => {
 		await redirect(world);
 		await world.clock.run(1000);
 		expect([out.value, call.exchanges, to(world.written, SERVER).length]).toEqual([SHUT, 1, 1]);
+	});
+
+	it("L14: gives back the trial of a server that has rested", async () => {
+		const world = setup({ delay: { [`udp ${SERVER.address}`]: 100 } });
+		const before = world.call();
+		for (const name of ["a.example.net.", "b.example.net.", "c.example.net."]) world.servers.silent(before, SERVER, name);
+		await world.clock.run(61_000);
+		const out = ask(world, SERVER, { transport: "udp" });
+		await world.clock.run(10);
+		await redirect(world);
+		await world.clock.run(1000);
+		const noted = held(world, SERVER);
+		expect([out.value, noted?.names.length, noted?.trial]).toEqual([SHUT, 3, false]);
 	});
 
 	it("L13: the resolver itself hands the signal to every question to a server of the internet, but the root's own", async () => {
