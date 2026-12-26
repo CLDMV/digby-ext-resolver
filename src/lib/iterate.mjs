@@ -474,7 +474,7 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 	 * The walk for one name. `said` is every `address` question asked on the way, `cuts` the cuts it stood at, from the first to the
 	 * last. In a walk that is `apart` their origins say none: what is read there mustn't be filed as public.
 	 */
-	async function walk(state, { name, type, start: given = null, apart = false, accept, again, denied }, depth, self) {
+	async function walk(state, { name, type, start: given = null, apart = false, accept, again, denied, known: kept }, depth, self) {
 		alive(state);
 		const { call } = state;
 		// A walk without a start goes to the public DNS. Where that begins is asked here only, once for the call: a change of the
@@ -572,6 +572,16 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			genuine();
 			if (steps > allowed) throw rejection("limit", `${full} needs too many steps`, { steps: true });
 			if (visit === null) {
+				// A kept proof may settle the whole name here, before anything is asked at this cut or looked up for it.
+				if (kept !== undefined) {
+					const proof = await kept(cut.zone);
+					alive(state);
+					genuine();
+					if (proof !== null) {
+						const { zone, origin, entry } = cut;
+						return { kept: proof, reply: null, server: null, zone, origin, entry, from: null, said: [], cuts: [] };
+					}
+				}
 				visit = open(state, half, cut, start, apart, depth, self);
 				visits.push(visit);
 			}
@@ -689,13 +699,15 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 		 * whole name, and one that `accept` took.
 		 * @param {object} call from `run`
 		 * @param {{ name: string, type: number, start?: object | null, accept?: (reply: object, server: object, zone: string) => boolean,
-		 *   apart?: boolean, again?: { server: object }, denied?: (found: object) => Promise<boolean> }} request
+		 *   apart?: boolean, again?: { server: object }, denied?: (found: object) => Promise<boolean>,
+		 *   known?: (zone: string) => Promise<object | null> }} request
 		 *   `start` is `{ zone, list, names, origin, from, takes }`: the servers to begin with, and the zone the walk never leaves upwards.
 		 *   `takes`, null for a client inside, says of a server that is found later whether it may be asked. A name may have `given`,
 		 *   what `address` said of it.
 		 *   `apart`: the call has a route and this walk leaves it; its origin is given as `none`. `again`: the reply of this server was
 		 *   of no use (ask.cut). `denied`: a shortened name got NXDOMAIN; true says the whole name is proven not to exist, and the walk
-		 *   ends with that reply, which `accept` has not seen
+		 *   ends with that reply, which `accept` has not seen. `known`: asked at each cut the walk comes to, before anything goes to its
+		 *   servers; what it gives ends the walk, as `kept`, with `reply` and `server` null
 		 * @returns {Promise<{ reply: object, server: object, zone: string, area: string, origin: string, entry: object | null | undefined,
 		 *   from: object | null, said: object[], cuts: { zone: string, ds: object | null, origin: string, entry: object | null | undefined }[]
 		 *   }>} `entry` is the cut's: undefined where there is none, null when it wasn't kept. `itself: true` beside them: a route's zone

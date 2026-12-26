@@ -11,6 +11,8 @@ So far this is the answering itself (`src/lib/answer.mjs`). The engine doesn't c
 - For a name that has no such records, the zone's SOA, which says how long that may be remembered.
 - DNSSEC records only for a client that asked for them, or when they are the type that was asked for.
 
+For a signed zone, the resolver may also answer that a name doesn't exist, or has no records of a type, from proofs it has kept (see [the memory](memory.md#proofs-that-a-name-doesnt-exist)). Such an answer is marked as checked and nobody is asked for it; nothing uses this in the running service yet.
+
 ## How a chain is followed
 
 A name can be an alias of another (`CNAME`), and a whole branch of the tree can be moved elsewhere (`DNAME`). The resolver follows these until it reaches a name that has what was asked, or doesn't.

@@ -61,7 +61,7 @@ export const limits = freeze({
 		gap: 10_000
 	},
 	// How long something is kept. Seconds, like a TTL.
-	keep: { least: 60, most: 86_400, negative: 3_600, health: 900 },
+	keep: { least: 60, most: 86_400, negative: 3_600, health: 900, proof: 10_800 },
 	// Priming the root. Milliseconds: `empty` between rounds while there is no set, and between checks of a shut family while no
 	// family is seen to be redirected; `pause` after a failed round with a set, and `pause.first` is also the minute between checks of
 	// a shut family and between checks started by a reply of a top-level domain's server; `check` is the time of one check of a
@@ -79,6 +79,9 @@ export const limits = freeze({
 	},
 	// QNAME minimisation. Counts of labels and steps.
 	minimise: { single: 4, most: 10 },
+	// Kept proofs that names don't exist: the memory of their own is one part in `part` of the whole, and `records` are the NSEC
+	// records of one zone. Counts.
+	proofs: { part: 8, records: 64 },
 	// The names that failed their check, kept for whoever looks. A count.
 	bogus: { list: 20 },
 	// DNSSEC checking. Counts; `tolerance` is in seconds. `covers`: NSEC records looked at that cover the same name.

@@ -138,10 +138,10 @@ function way(how, name) {
 /**
  * @param {object} options `walk` from iterate.mjs; `verify`, `keys`, `denial`, `store`, `anchors` as their files make them; `clock`
  *   the one `verify` was made with: `{ now, wall }`. `hidden` from where.mjs; without it no zone of ours is checked for a client
- *   outside
+ *   outside. `proofs` from proof.mjs: a zone's kept proofs go when its keys do
  * @returns {Readonly<object>}
  */
-export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden }) {
+export function createTrust({ walk, verify, keys, denial, store, clock, anchors, hidden, proofs }) {
 	/** Does it write nothing to the memory, and drop nothing there? */
 	const alone = (work, how) => Boolean(work.call.isolated) || how.apart === true;
 	const handle = (work, how) => {
@@ -382,6 +382,8 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 		]) {
 			for (const origin of drop) handle(work, at.how).drop(kind, name, { origin });
 		}
+		// Its proofs rest on those keys. Only where public keys go: a question for a route, or one apart, takes nothing away.
+		if (!alone(work, at.how) && at.own.drop.includes("public")) proofs?.drop(work.call, name);
 		work.parents.delete(id);
 		work.dnskeys.delete(id);
 	}
@@ -999,15 +1001,15 @@ export function createTrust({ walk, verify, keys, denial, store, clock, anchors,
 
 		/**
 		 * @returns {Promise<{ state: string, reason: string|null, zone: string, verdict: "nxdomain"|"nodata"|null, optout: boolean,
-		 *   cut: boolean|null, sets: object[], final: boolean }>}
+		 *   cut: boolean|null, sets: object[], final: boolean, origin: string }>} `origin`: of the keys the proof was good with
 		 */
 		async denies(work, { name, type, found, how = {} }) {
 			live(work);
 			const to = judged(work, how, found, name);
-			if (to === null) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [] };
+			if (to === null) return { ...off, zone: found.zone, verdict: null, optout: false, cut: null, sets: [], origin: "none" };
 			absorb(work, to, found);
-			const { state, reason, zone, verdict, optout, cut, sets: used, final } = await deny(work, to, { name, type, found });
-			return { state, reason, zone, verdict, optout, cut, sets: used, final };
+			const { state, reason, zone, verdict, optout, cut, sets: used, final, origin } = await deny(work, to, { name, type, found });
+			return { state, reason, zone, verdict, optout, cut, sets: used, final, origin: origin ?? "none" };
 		},
 
 		/** @returns {Promise<{ state: string, reason: string|null, zone: string, optout: boolean, sets: object[], final: boolean }>} */

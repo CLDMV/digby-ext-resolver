@@ -28,14 +28,13 @@
 
 import { redirects, rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
+import { fold } from "./cut.mjs";
 import { limits } from "./limits.mjs";
 import { sets } from "./sets.mjs";
 
 /** The codes of design 3.4. Anything else is `failed`. */
 const CODES = new Set(["timeout", "unreachable", "bogus", "read-only", "limit", "busy", "unready", "address", "failed", "loop"]);
 
-/** A name as `stop`, `hidden` and `address` get it: folded as the engine folds its names. */
-export const fold = (name) => wire().domain.canonical(name).toLowerCase();
 
 /** For CNAME and ANY the records at the name itself are the answer, and nothing is followed. */
 function followed(type) {
@@ -310,11 +309,11 @@ function denialOf(message, name, area) {
  *   a chain (where.mjs); without it a question with a route fails. `hidden(name, options)`: may this name not go out, nor be given to
  *   this client? Without it nothing is hidden. `minimise` is the setting.
  *   `trust` from trust.mjs; without it nothing is checked. `validation`: "on" (with `trust`), "permissive",
- *   "off". `clock` dates the lists of names that failed
+ *   "off". `clock` dates the lists of names that failed. `proofs` from proof.mjs; without it no proof is kept or used
  * @returns {((question: { name: string, type: number, class: number }, options: object) => Promise<object>) &
  *   { bogus: (side?: { lan?: boolean }) => object[] }}
  */
-export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on" }) {
+export function createResolve({ walk, clock, start = unrouted, hidden = () => false, minimise = true, trust, validation = "on", proofs }) {
 	const mode = trust === undefined ? "off" : validation;
 	/**
 	 * `{ name, zone, reason, at }`, the newest first, one list for each side: a client outside can't push out what failed inside.
@@ -330,6 +329,13 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 		failed.unshift(Object.freeze({ name, zone, reason, at: clock.wall() }));
 		if (failed.length > limits.bogus.list) failed.pop();
 	}
+
+	/**
+	 * Is this walk open for proofs, to keep them and to answer from them? Only a checked one that has no route and leaves none, and
+	 * never one of an isolated call (design 9.11).
+	 */
+	const open = (call, work, begin) =>
+		proofs !== undefined && work !== null && !call.isolated && begin.start === null && begin.apart !== true;
 
 	/** The chain of one call, from the question's name to where it ends. `work` is `trust`'s for the call, null when nothing is checked. */
 	async function chain(call, question, options, work) {
@@ -368,8 +374,16 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 							}
 							return gone;
 						};
-			const at = await walk.find(call, { name, type, start: begin.start, apart: begin.apart, accept, again, denied });
-			return { at, how, links: reading.links, last: reading.found, proof };
+			const proving = open(call, work, begin);
+			// Not for DS, which decides about trust, not for the second try after a failed check, and not where servers have to answer.
+			const known =
+				proving && !again && options.fresh !== true && type !== types.DS
+					? (zone) => proofs.known(call, { zone, name, type, address: reach.address })
+					: undefined;
+			const at = await walk.find(call, { name, type, start: begin.start, apart: begin.apart, accept, again, denied, known });
+			// Answered from a kept proof: there is no reply.
+			if (at.kept !== undefined) return { at, how, links: [], last: {}, proof: null };
+			return { at, how, links: reading.links, last: reading.found, proof, proving };
 		}
 
 		/** What a reply has at its `place`th step: a link, or what settles the name. */
@@ -451,15 +465,27 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 			if (out.state === "bogus") return { bogus: out };
 			let soa = { ttl: 0, proofs: [], checks: [] };
 			let held = [];
+			/** The SOA as it may be kept: checked, of the zone that proved, signed by it and not made from a wildcard. */
+			let kept = null;
 			if (denial.soa !== undefined) {
 				const authority = sets(spoken(reply.message.authorities, area));
 				const set = authority.find((each) => each.type === types.SOA && domain.equal(each.name, denial.soa.name));
 				soa = await judgedSet(got, set);
 				if (soa.bogus !== undefined) return soa;
 				held = timed([...set.records, ...set.signatures], soa.ttl);
+				const [check] = soa.checks;
+				if (!soa.expanded && proven(check) && domain.equal(check.zone, out.zone) && domain.equal(set.name, out.zone)) {
+					const { signature, labels } = check;
+					kept = { name: set.name, records: set.records, ttl: soa.ttl, signature, labels };
+				}
 			}
 			// No proof set was used in a zone that isn't signed: the reply as it is. Else only what was looked at.
 			const authorities = [...held, ...(out.verdict === null && out.sets.length === 0 ? denial.records : used(got, out.sets))];
+			// The one place a proof is kept: it and its SOA have both been checked here and come from this one reply.
+			if (got.proving && kept !== null && proven(out) && out.verdict !== null && out.origin === "public") {
+				const { origin, said: questions, entry } = got.at;
+				proofs.keep(call, { zone: out.zone, sets: out.sets, soa: kept, origin, said: questions, entry, address: reach.address });
+			}
 			return { authorities, proofs: soa.proofs, rcode: rcodeOf(out, reply), checks: [out, ...soa.checks] };
 		}
 
@@ -478,6 +504,12 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 
 		/** The step as far as it can be judged. "permissive" lets through what it couldn't finish checking. */
 		async function judged(got, place, name) {
+			const proof = got.at.kept;
+			// From a kept proof: it was checked when it was kept, and there is nothing else to read.
+			if (proof !== undefined) {
+				const rcode = rcodeOf({ state: "secure", verdict: proof.verdict }, null);
+				return { authorities: proof.records, rcode, checks: [{ state: "secure" }] };
+			}
 			if (work === null) return asCame(got, place, name);
 			try {
 				return await genuine(got, place, name);
@@ -540,7 +572,7 @@ export function createResolve({ walk, clock, start = unrouted, hidden = () => fa
 				got = await fetch(name);
 				place = 0;
 			}
-			if (got.links[place] === undefined) {
+			if (got.links[place] === undefined && got.at.kept === undefined) {
 				if (got.last === null) {
 					got = null;
 					continue;

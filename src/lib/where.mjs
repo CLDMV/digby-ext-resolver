@@ -26,7 +26,7 @@
  * The strict side counts: what can't be decided goes nowhere. No message names a rule or an address.
  */
 
-import { fold } from "./answer.mjs";
+import { fold } from "./cut.mjs";
 import { rejection } from "./ask.mjs";
 import { wire } from "./codec.mjs";
 import { limits } from "./limits.mjs";
