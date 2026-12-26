@@ -52,9 +52,9 @@ export const kinds = Object.freeze({
 const TOO_LARGE = Symbol("too large");
 
 /** The rule of one kind. An unknown kind is a mistake in the calling code. */
-function ruleOf(kind) {
-	if (!Object.hasOwn(kinds, kind)) throw new TypeError(`store: unknown kind ${String(kind)}`);
-	return kinds[kind];
+function ruleOf(rules, kind) {
+	if (!Object.hasOwn(rules, kind)) throw new TypeError(`store: unknown kind ${String(kind)}`);
+	return rules[kind];
 }
 
 /** A plain object, of this realm or another. */
@@ -189,9 +189,10 @@ export function usable(half, kind, key, { address, origins }) {
 }
 
 /**
- * @param {{ clock: { now: () => number }, size: number }} options `clock.now()` is monotonic milliseconds, `size` is in octets
+ * @param {{ clock: { now: () => number }, size: number, rules?: object }} options `clock.now()` is monotonic milliseconds, `size` is in
+ *   octets, `rules` are the kinds this store has, in the form of `kinds`
  */
-export function createStore({ clock, size }) {
+export function createStore({ clock, size, rules = kinds }) {
 	// `plain` and `top` hold the records of one side, each in the order of use, the longest unused first.
 	const side = () => ({ limit: 0, used: 0, topUsed: 0, plain: new Map(), top: new Map() });
 	const sides = { inside: side(), outside: side() };
@@ -250,7 +251,7 @@ export function createStore({ clock, size }) {
 			 * @throws {TypeError} for an `under` of the other side, or of an origin this one can't hang below: a mistake in the calling code
 			 */
 			put(kind, key, { origin, value, ttl, said = [], under }) {
-				const rule = ruleOf(kind);
+				const rule = ruleOf(rules, kind);
 				if (isolated) return null;
 				if (!Number.isFinite(ttl)) throw new TypeError("store: ttl is a finite number of seconds");
 				if (under === null) return null;
@@ -298,7 +299,7 @@ export function createStore({ clock, size }) {
 			 * @returns {object | null} the first live entry in the order of `wanted`, or null
 			 */
 			get(kind, key, { origins: wanted }) {
-				const rule = ruleOf(kind);
+				const rule = ruleOf(rules, kind);
 				const name = keyOf(key);
 				for (const origin of wanted) {
 					if (!origins.kept(origin)) continue;
@@ -320,7 +321,7 @@ export function createStore({ clock, size }) {
 			},
 
 			drop(kind, key, { origin }) {
-				ruleOf(kind);
+				ruleOf(rules, kind);
 				if (isolated) return;
 				const id = idOf(kind, keyOf(key), origin);
 				remove(own, own.top.has(id) ? own.top : own.plain, id);
@@ -364,7 +365,7 @@ export function createStore({ clock, size }) {
 
 		/** Both sides. A filter that is left out matches everything; `since` takes what was put at or after that clock time. */
 		clear({ origin, kinds: wanted, since } = {}) {
-			if (wanted !== undefined) for (const kind of wanted) ruleOf(kind);
+			if (wanted !== undefined) for (const kind of wanted) ruleOf(rules, kind);
 			for (const each of both) {
 				for (const map of [each.plain, each.top]) {
 					for (const [id, record] of map) {
@@ -387,7 +388,7 @@ export function createStore({ clock, size }) {
 		status() {
 			const entries = {};
 			for (const [name, each] of Object.entries(sides)) {
-				entries[name] = Object.fromEntries(Object.keys(kinds).map((kind) => [kind, 0]));
+				entries[name] = Object.fromEntries(Object.keys(rules).map((kind) => [kind, 0]));
 				for (const map of [each.plain, each.top]) for (const { entry } of map.values()) entries[name][entry.kind]++;
 			}
 			return { size: sides.inside.used + sides.outside.used + rootSize, limit, entries };
