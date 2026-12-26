@@ -39,6 +39,20 @@ A missing reply proves nothing. A question for a DS or for keys that gets no ans
 - **A server of our own zone:** while it is down it is passed over, or, when all of the zone are down, waited for only briefly (`asking.md`). A lookup that needs it fails soon.
 - **The public DNS is out of reach:** a zone under **public** needs its DS from outside, so its names can be looked up only while what was fetched is still kept. After that, and after a restart, they fail until the public DNS answers again, also when the zone's own server is in the house. A zone under **signed** goes on as before for an unsigned reply when nothing is known of it, and needs no public server while its keys are kept and hold. A signed reply for which no DS is kept needs it from outside, and the lookup fails when nobody answers.
 
+## An administrator's entries for one domain
+
+An entry changes how one domain and everything below it is checked, by whole labels, and nothing outside it. There are two kinds (the record is described in [settings.md](settings.md#entries-for-one-domain)). Where several entries hold a name, the closest one counts.
+
+**The check is off** for a while, seven days at most. Nothing at or below the name is checked: an answer goes out as it came, is never marked as authenticated, and lists the entries that were used in `unchecked`. Its TTLs are no longer than the entry has left, so that what a client keeps runs out by the end of the entry at the latest. The DS record of the domain belongs to the zone above and stays checked. A call with `strict` is checked as if there were no such entry. Nothing that wasn't checked is remembered.
+
+**Own keys** are the top of the domain's chain. No zone above is asked for its DS and no signature of a zone above counts for anything at or below the name; the root's keys aren't waited for. Behind a route, a name at or below an entry is checked in full for every client, whatever the route says about checking. Own keys don't follow a change of the zone's keys: enter the new key before the old one goes.
+
+An entry holds for the check Digby makes. A client that checks for itself still refuses such a domain.
+
+No proof of absence is kept or used for a name with an entry. When an entry is added, changed, taken away or runs out, what was learnt is forgotten and calls that were under way are ended (`unready`).
+
+A stored entry that can't be read makes things stricter, never looser: one that may have held keys counts as keys with no key in it, so everything below its name fails; one that only switched the check off counts for nothing.
+
 ## What is remembered, and for how long
 
 - A zone's keys: as long as the lowest of the set's lifetime, its signature's, and the DS set they rest on.

@@ -23,9 +23,24 @@ A field that isn't known is refused. A record that can't be used, or a second re
 
 The list of forwarders is judged only in the mode `forward`. It has to pass `resolver.forward.test` when the list, the mode or the checking changes.
 
+## Entries for one domain
+
+Records of the type `resolver-trust`, one per name. What they do is described in [trust.md](trust.md#an-administrators-entries-for-one-domain).
+
+| Field | Values |
+|---|---|
+| `name` | a full name with its final dot, not the root |
+| `kind` | `unchecked` (the check is off) or `keys` |
+| `note` | free text |
+| `from`, `until` | `unchecked` only, in seconds. Digby sets `from` itself when the entry is saved. `until` is after it, by 7 days at most |
+| `sample` | `unchecked` only: a name at or below `name`, or null |
+| `keys` | `keys` only: 1 to 8 lines, each a DS record as `tag algorithm digest-type hex`, or a whole DS or DNSKEY record of that name. Algorithms Digby can check, digest types 2 and 4, no revoked key |
+
+To change an entry's kind, empty the other kind's fields. There are at most 64 entries. Saving one needs a running resolver (`stopped` otherwise), for Digby's time. Until the entries have been read once, the resolver is unready (`policy`); when they can't be read later, the last ones stay in use.
+
 ## Who may change what
 
-The permission `digby.resolver.edit` covers writing the record, `resolver.flush` and `resolver.forward.test`. A caller that may only read is refused all three, an administrator's read-only key too. Who may set the time servers, rummage decides.
+The permission `digby.resolver.edit` covers writing the record and the entries, `resolver.flush` and `resolver.forward.test`. A caller that may only read is refused all three, an administrator's read-only key too. Who may set the time servers, rummage decides.
 
 `resolver.resolve` and `resolver.listeners.*` are for the server extension. After the resolver starts again, the server has to pass its listeners again.
 
