@@ -168,7 +168,7 @@ describe("whom a forwarded question goes to", () => {
 		const { rig } = rigFor([A]);
 		const dead = internet("203.0.113.10");
 		serve(rig, "203.0.113.11");
-		await rig.clock.run(1);
+		await rig.clock.run(5);
 		const call = rig.ask.begin({ lan: true });
 		for (const each of ["a.", "b.", "c."]) rig.servers.silent(call, dead, each);
 		const noted = () => rig.store.entries().filter((entry) => entry.kind === "server" && entry.key.includes("203.0.113.10")).length;
