@@ -318,7 +318,7 @@ describe("the design's rows", () => {
 		for (let address = 1; address <= 30; address++) {
 			const to = server(`198.51.100.${address}`);
 			serve(world, to, silent);
-			for (let i = 0; i < 50; i++) calls.push(world.ask.one(world.call(), question(to)));
+			for (let i = 0; i < 50; i++) calls.push(world.ask.one(world.call(), question(to, { name: `n${i}.example.com.` })));
 		}
 		const more = server("198.51.100.31");
 		serve(world, more, answer);
