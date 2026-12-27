@@ -63,8 +63,11 @@ describe("resolver.listeners.own, composed", () => {
 		// Names go to the forwarder: the stand-in has nobody at the real root's addresses, so without one every name waits for the root.
 		// Checking is off, since the built-in keys don't sign the stand-in's tree.
 		await t.save({ mode: "forward", forward: { to: [{ address: FWD }] }, validation: "off" });
-		await t.tick();
-		expect(await t.status()).toMatchObject({ mode: "forward", reason: null });
+		// The news of a save may come after a turn that already runs, and is read at the next one.
+		await vi.waitFor(async () => {
+			await t.tick();
+			expect(await t.status()).toMatchObject({ mode: "forward", reason: null });
+		});
 		const { answers } = await t.api.resolver.resolve(question("www.example.com."), ASKING);
 		expect(answers.map((record) => record.data.address)).toEqual(["203.0.113.80"]);
 
