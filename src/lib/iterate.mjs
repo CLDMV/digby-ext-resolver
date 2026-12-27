@@ -241,7 +241,10 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 	 * The lookups of one cut: a few at once, each only when asked for. The first host that yields an address goes back at once, the
 	 * others go on and are there for the next time. A host that is being looked up already isn't looked up again: it is waited for,
 	 * unless that would be waiting for this walk itself. At the end `ended` says what it came to.
-	 * @returns {() => Promise<object[] | null | false>}
+	 *
+	 * The caller may be told before a lookup is waited for (`waits`), and may give up while it waits (`closed`): then nothing is taken
+	 * from the lookups, and what they found is there for the next call.
+	 * @returns {(caller?: { waits?: () => void, closed?: () => boolean }) => Promise<object[] | null | false>}
 	 */
 	function further(state, half, cut, start, apart, visit, depth, self) {
 		const running = new Set();
@@ -367,9 +370,10 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			return (stop !== null && stop.at !== key) || visit.origin === "none" || visit.missing ? false : null;
 		}
 
-		return async function more() {
+		return async function more({ waits, closed } = {}) {
 			for (;;) {
 				alive(state);
+				if (closed?.()) return [];
 				if (found.length > 0) {
 					const batch = found.splice(0);
 					visit.servers.push(...batch);
@@ -385,8 +389,10 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 					if (other !== undefined && waitsFor(other, self)) tally.stops.set(next.host, UNASKED);
 					else wait(other ?? begin(next), next);
 				}
-				if (running.size > 0) await Promise.race(running);
-				else if (found.length === 0 && !again()) return ended();
+				if (running.size > 0) {
+					waits?.();
+					await Promise.race(running);
+				} else if (found.length === 0 && !again()) return ended();
 			}
 		};
 	}
@@ -505,8 +511,8 @@ export function createWalk({ ask, cuts, ranges, root, store, where }) {
 			const { accept } = asked;
 			const request = { ...asked, accept: accept && ((reply, server, zone) => accept(reply, server, areaOf(server, zone))) };
 			if (!apart) return ask.cut(call, { ...request, list: [...visit.servers], origin: visit.origin, more: visit.more });
-			const more = async () => {
-				const found = await visit.more();
+			const more = async (caller) => {
+				const found = await visit.more(caller);
 				return Array.isArray(found) ? found.map(unnoted) : found;
 			};
 			const out = await ask.cut(call, { ...request, list: visit.servers.map(unnoted), origin: "none", more });

@@ -96,7 +96,8 @@ export function createRootWorld({ seed = 1, hints = HINTS, ipv6, notice } = {}) 
 		gate: {
 			shut: (family) => root.family.shut(family),
 			held: (family) => root.family.held(family),
-			settled: (family, options) => root.family.settled(family, options)
+			settled: (family, options) => root.family.settled(family, options),
+			unsent: (family) => root.family.unsent?.(family)
 		}
 	});
 	/** How often each was called, so that a row can see a call that was never ended. */
