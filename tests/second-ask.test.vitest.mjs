@@ -11,6 +11,8 @@ import { answered, basic, createWorld, kept, look, qname, types } from "./helper
 
 const KNOWN = "203.0.113.5";
 const OTHER = "203.0.113.40";
+/** The servers of the root and of net. */
+const ABOVE = ["198.51.100.1", "198.51.100.2"];
 const SLOW = ["203.0.113.31", "203.0.113.32", "203.0.113.33", "203.0.113.34"];
 const NAME = "www.example.net.";
 /** A name that example.net. is asked for in two steps: SHORT first. */
@@ -57,12 +59,15 @@ const marks = (world) => kept(world, "failed").filter((line) => line.startsWith(
 /** Counts the questions that leave while the same one is still out to the same address. */
 function doubled(world) {
 	const flying = new Set();
-	const count = { twice: 0 };
+	const count = { twice: 0, at: [] };
 	for (const transport of ["udp", "tcp"]) {
 		const real = world.exchange[transport];
 		world.exchange[transport] = Object.assign((options) => {
 			const key = `${transport} ${options.to.address} ${qname(options.data)}`;
-			if (flying.has(key)) count.twice++;
+			if (flying.has(key)) {
+				count.twice++;
+				count.at.push(options.to.address);
+			}
 			flying.add(key);
 			return real(options).finally(() => flying.delete(key));
 		}, real);
@@ -259,7 +264,8 @@ describe("lost packets and lookups at random", () => {
 			const out = await look(world, deep ? DEEP : NAME, { isolated });
 			const label = `seed ${seed}`;
 			expect(out, label).not.toBeNull();
-			expect(count.twice, label).toBe(0);
+			// Two lookups of hosts in an isolated call share nothing: each asks the zones above by itself.
+			expect(isolated ? count.at.filter((address) => !ABOVE.includes(address)) : count.at, label).toEqual([]);
 			expect(world.exchange.calls.length, label).toBeLessThanOrEqual(80);
 			expect(world.clock.pending(), label).toBe(0);
 			if (lose <= 1) expect(answered(out), label).toEqual(["203.0.113.80"]);
