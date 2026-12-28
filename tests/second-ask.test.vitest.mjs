@@ -161,7 +161,8 @@ describe("one lost packet", () => {
 		const world = setup({ hosts: ["u1", "u2", "u3", "u4"], lose: 1, delay: { ...delay, [KNOWN]: 100 } });
 		await lingering(world);
 		const looked = new Set(SLOW.flatMap((each) => sent(world, each)).map((call) => qname(call.data)));
-		expect([...looked].sort()).toEqual(["u1.slow.net.", "u2.slow.net."]);
+		// Which hosts is drawn by chance. Two are looked up at once, and no third one begins.
+		expect(looked.size).toBe(2);
 	});
 
 	it("S10: gives one of two silent servers its second question beside the lookup", async () => {

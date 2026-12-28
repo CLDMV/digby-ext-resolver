@@ -368,6 +368,12 @@ export function createServers({ clock, random, store, probe, marked, total: ceil
 			return Math.min(time * 2 ** (call.silent.get(idOf(server)) ?? 0) * trips, call.timeout);
 		},
 
+		/**
+		 * Is the server noted as down, of either kind: a configured one by its checks, one of the internet by the names it left
+		 * unanswered, while it rests.
+		 */
+		unwell: (call, server) => gone(server) || isDown(read(call, server)),
+
 		/** A server that was down and has rested is being tried: the others leave it last while that runs. */
 		claim(call, server, time) {
 			const held = read(call, server);

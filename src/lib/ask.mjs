@@ -807,7 +807,7 @@ export function createAsk({ exchange, clock, random, servers, may, notice, gate,
 		function waits() {
 			if (seconded || closed()) return;
 			const waiting = short ? unheard : pool;
-			const due = waiting.filter((server) => tries.get(server) === 1 && !servers.down(server) && !over(server));
+			const due = waiting.filter((server) => tries.get(server) === 1 && !servers.unwell(call, server) && !over(server));
 			if (due.length === 0) return;
 			seconded = true;
 			asking = chosen(due);
