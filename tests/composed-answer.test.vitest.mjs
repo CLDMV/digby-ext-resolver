@@ -16,11 +16,11 @@ import { createTree } from "./helpers/tree.mjs";
 import { spoil } from "./helpers/trusting.mjs";
 
 const ROOTS = HINTS.flatMap((hint) => hint.addresses);
-/** What the server gives with a question of somebody inside: a name of the public DNS, and none of its own zones. */
+/** What the server gives with a question of somebody inside. `address` says null: none of its own zones holds the name server. */
 const ASKING = Object.freeze({
 	lan: true,
 	route: null,
-	address: () => undefined,
+	address: () => null,
 	stop: () => false,
 	dnssec: { wanted: true, unchecked: false }
 });

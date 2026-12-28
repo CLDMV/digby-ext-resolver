@@ -24,7 +24,7 @@ import { ADMIN, compose, FWD, LISTEN, standIn } from "./helpers/composed.mjs";
 
 const PACKET = new Uint8Array(12);
 /** What the server gives with a question of somebody inside: a name of the public DNS, and none of its own zones. */
-const ASKING = Object.freeze({ lan: true, route: null, address: () => undefined, stop: () => false });
+const ASKING = Object.freeze({ lan: true, route: null, address: () => null, stop: () => false });
 const question = (name) => ({ name, type: 1, class: 1 });
 /** Does this packet ask for `name`? The resolver mixes capital letters in. */
 const asksFor = (name) => (each) => wire.decode(each.data).questions[0].name.toLowerCase() === name;
